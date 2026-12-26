@@ -1,0 +1,2629 @@
+namespace bloodquake
+
+pub const SCREEN_W: u64 = 320
+pub const SCREEN_H: u64 = 200
+pub const VIEW_H: u64 = 176
+pub const FB_BYTES: u64 = 256000 // 320 * 200 * 4 RGBA
+
+priv const SCREEN_W_I64: i64 = 320
+priv const VIEW_H_I64: i64 = 176
+priv const HALF_W: f64 = 160.0
+priv const HALF_H: f64 = 88.0
+priv const PROJ_X: f64 = 160.0
+priv const PROJ_Y: f64 = 160.0
+priv const TOP_SLOPE: f64 = 0.55 // HALF_H / PROJ_Y = 88.0 / 160.0
+priv const NEAR_Z: f64 = 2.0
+priv const VIEWMODEL_NEAR_Z: f64 = 1.0
+priv const SPAN_SUBDIV: u64 = 16
+priv const VIEW_PIXELS: u64 = 56320 // 320 * 176
+
+/// 320x200 RGBA8888 software framebuffer (alpha pre-initialized to 255).
+pub struct Framebuffer {
+    pub rgba: Vec<u8>
+}
+
+pub fn Framebuffer.new() -> Framebuffer {
+    let rgba = Vec.filled<u8>(FB_BYTES, 0)
+    let p: u64 = 3
+    while p < FB_BYTES {
+        rgba[p] = 255
+        p = p + 4
+    }
+    Framebuffer { rgba }
+}
+
+pub fn Framebuffer.clear(mut fb: Framebuffer, r: u8, g: u8, b: u8) -> () {
+    let total = SCREEN_W * SCREEN_H
+    let p: u64 = 0
+    for _ in 0..total {
+        fb.rgba[p] = r
+        fb.rgba[p + 1] = g
+        fb.rgba[p + 2] = b
+        fb.rgba[p + 3] = 255
+        p = p + 4
+    }
+}
+
+pub fn Framebuffer.set_pixel(mut fb: Framebuffer, x: u64, y: u64, r: u8, g: u8, b: u8) -> () {
+    if x >= SCREEN_W || y >= SCREEN_H {
+        return
+    }
+    let idx = (y * SCREEN_W + x) * 4
+    fb.rgba[idx] = r
+    fb.rgba[idx + 1] = g
+    fb.rgba[idx + 2] = b
+    fb.rgba[idx + 3] = 255
+}
+
+pub fn Framebuffer.hash_fnv1a(fb: Framebuffer) -> u64 {
+    let h = fnv1a_init()
+    for i in 0..fb.rgba.len() {
+        h = fnv1a_update(h, fb.rgba[i])
+    }
+    h
+}
+
+/// Active moving brush submodel (e.g., `func_door`, `func_plat`, `func_button`).
+@derive(Copy)
+pub struct RenderSubmodel {
+    pub model_idx: u64
+    pub origin: Vec3
+    pub visible: bool = true
+}
+
+/// World-space 3D `.mdl` alias entity (enemies, pickups, projectiles).
+pub struct RenderEntity {
+    pub model_id: i32
+    pub origin: Vec3
+    pub yaw: f64
+    pub pitch: f64 = 0.0
+    pub frame: u64 = 0
+    pub skin: u64 = 0
+    pub scale: f64 = 1.0
+    pub fullbright: bool = false
+    pub fallback_kind: u8 = 0
+}
+
+/// First-person view weapon `.mdl` overlay state.
+@derive(Copy)
+pub struct RenderViewWeapon {
+    pub model_id: i32 = -1
+    pub frame: u64 = 0
+    pub skin: u64 = 0
+    pub bob_x: f64 = 0.0
+    pub bob_y: f64 = 0.0
+    pub kick_pitch: f64 = 0.0
+    pub muzzle_flash: bool = false
+}
+
+/// Status bar, weapon slots, screen flashes, and transient message HUD state.
+pub struct HudState {
+    pub health: i32 = 100
+    pub armor: i32 = 0
+    pub armor_type: u8 = 0
+    pub ammo: i32 = 25
+    pub shells: i32 = 25
+    pub nails: i32 = 0
+    pub rockets: i32 = 0
+    pub cells: i32 = 0
+    pub active_weapon: u8 = 2
+    pub owned_weapons: u32 = 6
+    pub items_mask: u32 = 0
+    pub pain_flash: f64 = 0.0
+    pub pickup_flash: f64 = 0.0
+    pub show_crosshair: bool = true
+    pub alive: bool = true
+    pub kills: u32 = 0
+    pub total_monsters: u32 = 0
+    pub level_name: str = ""
+    pub message: str = ""
+    pub message_timer: f64 = 0.0
+}
+
+/// Complete scene snapshot rendered by `render_frame`.
+pub struct RenderScene {
+    pub cam_pos: Vec3
+    pub cam_yaw: f64
+    pub cam_pitch: f64
+    pub time: f64 = 0.0
+    pub underwater_contents: i32 = -1
+    pub submodels: Vec<RenderSubmodel> = []
+    pub entities: Vec<RenderEntity> = []
+    pub view_weapon: RenderViewWeapon = RenderViewWeapon {}
+    pub hud: HudState = HudState {}
+}
+
+/// 3D camera-space polygon vertex used during frustum clipping.
+@derive(Copy)
+pub struct ClipVert {
+    pub cx: f64
+    pub cy: f64
+    pub cz: f64
+    pub s: f64
+    pub t: f64
+    pub shade: f64
+}
+
+@derive(Copy)
+priv struct ScreenVert {
+    sx: f64
+    sy: f64
+    inv_z: f64
+    u_oz: f64
+    v_oz: f64
+    shade: f64
+}
+
+@derive(Copy)
+priv struct FrustumPlane {
+    nx: f64
+    ny: f64
+    nz: f64
+    dist: f64
+}
+
+priv struct CameraCtx {
+    pos: Vec3
+    fwd: Vec3
+    right: Vec3
+    up: Vec3
+    time: f64
+    p_near: FrustumPlane
+    p_left: FrustumPlane
+    p_right: FrustumPlane
+    p_top: FrustumPlane
+    p_bot: FrustumPlane
+}
+
+priv struct HudPicCache {
+    valid: bool
+    wad_entries: u64
+    wad_bytes: u64
+    sbar: i32
+    num: Vec<i32>
+    num_minus: i32
+    anum: Vec<i32>
+    anum_minus: i32
+    face: Vec<i32>
+    face_p: Vec<i32>
+    armor: Vec<i32>
+    ammo: Vec<i32>
+    conchars: i32
+    pics: Vec<QPic>
+}
+
+/// Pre-allocated per-frame scratch buffers (zero steady-state heap allocations per frame).
+pub struct RenderScratch {
+    zbuf: Vec<f64>
+    pvs_buf: Vec<u8>
+    bsp_stack: Vec<i32>
+    face_seen: Vec<u32>
+    frame_stamp: u32
+    clip_a: Vec<ClipVert>
+    clip_b: Vec<ClipVert>
+    proj_verts: Vec<ScreenVert>
+    face_lm: Vec<i64>
+    lightstyles: Vec<i64>
+    mdl_cam: Vec<ClipVert>
+    turb_sin: Vec<i64>
+    col_kx: Vec<f64>
+    row_ky: Vec<f64>
+    warp_rgb: Vec<u8>
+    warp_x_off: Vec<i64>
+    warp_y_off: Vec<i64>
+    base_rgb: Vec<u32>
+    shaded_rgb: Vec<u32>
+    pal_valid: bool
+    pal_sig: u64
+    hud_pics: HudPicCache
+}
+
+priv fn empty_hud_pic_cache() -> HudPicCache {
+    HudPicCache {
+        valid: false
+        wad_entries: 0
+        wad_bytes: 0
+        sbar: -1
+        num: Vec.filled<i32>(10, -1)
+        num_minus: -1
+        anum: Vec.filled<i32>(10, -1)
+        anum_minus: -1
+        face: Vec.filled<i32>(5, -1)
+        face_p: Vec.filled<i32>(5, -1)
+        armor: Vec.filled<i32>(3, -1)
+        ammo: Vec.filled<i32>(4, -1)
+        conchars: -1
+        pics: []
+    }
+}
+
+pub fn RenderScratch.new() -> RenderScratch {
+    let turb_sin: Vec<i64> = Vec.with_capacity<i64>(256)
+    for i in 0..256 {
+        let ang = i.to_f64() * TAU / 256.0
+        turb_sin.push(floor_i64(8.0 * det_sin(ang) * 65536.0))
+    }
+    let col_kx: Vec<f64> = Vec.with_capacity<f64>(SCREEN_W)
+    for x in 0..SCREEN_W {
+        col_kx.push((x.to_f64() + 0.5 - HALF_W) / PROJ_X)
+    }
+    let row_ky: Vec<f64> = Vec.with_capacity<f64>(VIEW_H)
+    for y in 0..VIEW_H {
+        row_ky.push((HALF_H - (y.to_f64() + 0.5)) / PROJ_Y)
+    }
+    RenderScratch {
+        zbuf: Vec.filled<f64>(VIEW_PIXELS, 0.0)
+        pvs_buf: Vec.filled<u8>(1024, 255)
+        bsp_stack: Vec.with_capacity<i32>(256)
+        face_seen: []
+        frame_stamp: 1
+        clip_a: Vec.with_capacity<ClipVert>(64)
+        clip_b: Vec.with_capacity<ClipVert>(64)
+        proj_verts: Vec.with_capacity<ScreenVert>(64)
+        face_lm: Vec.filled<i64>(1024, 32768)
+        lightstyles: Vec.filled<i64>(64, 264)
+        mdl_cam: Vec.with_capacity<ClipVert>(1024)
+        turb_sin
+        col_kx
+        row_ky
+        warp_rgb: Vec.filled<u8>(VIEW_PIXELS * 3, 0)
+        warp_x_off: Vec.filled<i64>(VIEW_H, 0)
+        warp_y_off: Vec.filled<i64>(SCREEN_W, 0)
+        base_rgb: Vec.filled<u32>(256, 0)
+        shaded_rgb: Vec.filled<u32>(64 * 256, 0)
+        pal_valid: false
+        pal_sig: 0
+        hud_pics: empty_hud_pic_cache()
+    }
+}
+
+/// Evaluates an authentic Quake 1 lightstyle (0..11) at `time` seconds.
+/// Returns fixed-point brightness where `'a'` = 0, `'m'` = 264 (~1.0), `'z'` = 550 (~2.0).
+pub fn eval_lightstyle(style: u8, time: f64) -> i64 {
+    if style == 255 {
+        return 0
+    }
+    let pattern = lightstyle_pattern(style)
+    let n = pattern.len()
+    if n == 0 {
+        return 264
+    }
+    let safe_t = if time == time { time } else { 0.0 }
+    let idx = mod_pos_i64(floor_i64(safe_t * 10.0), n.to_i64())
+    let ch = pattern.byte(idx)
+    if ch < 'a' {
+        return 0
+    }
+    (ch - 'a').to_i64() * 22
+}
+
+priv fn lightstyle_pattern(style: u8) -> str {
+    if style == 0 { return "m" }
+    if style == 1 { return "mmnmmommommnonmmonqnmmo" }
+    if style == 2 { return "abcdefghijklmnopqrstuvwxyzyxwvutsrqponmlkjihgfedcba" }
+    if style == 3 { return "mmmmmaaaaammmmmaaaaaabcdefgabcdefg" }
+    if style == 4 { return "mamamamamama" }
+    if style == 5 { return "jklmnopqrstuvwxyzyxwvutsrqponmlkj" }
+    if style == 6 { return "nmonqnmomnmomomno" }
+    if style == 7 { return "mmmaaaabcdefgmmmmaaaammmaamm" }
+    if style == 8 { return "mmmaaammmaaammmabcdefaaaammmmabcdefmmmaaaa" }
+    if style == 9 { return "aaaaaaaazzzzzzzz" }
+    if style == 10 { return "mmamammmmammamamaaamammma" }
+    if style == 11 { return "abcdefghijklmnopqrrqponmlkjihgfedcba" }
+    "m"
+}
+
+/// Clips a camera-space polygon against the near plane `cz >= near_z`.
+pub fn clip_poly_near(src: Vec<ClipVert>, near_z: f64, mut dst: Vec<ClipVert>) -> () {
+    dst.clear()
+    let n = src.len()
+    if n == 0 {
+        return
+    }
+    let prev = src[n - 1]
+    let prev_d = prev.cz - near_z
+    for i in 0..n {
+        let cur = src[i]
+        let cur_d = cur.cz - near_z
+        if prev_d >= 0.0 {
+            if cur_d >= 0.0 {
+                dst.push(cur)
+            } else {
+                let denom = prev_d - cur_d
+                let t = if abs_f64(denom) > 0.0000001 { prev_d / denom } else { 0.0 }
+                dst.push(lerp_clip_vert(prev, cur, clamp_f64(t, 0.0, 1.0)))
+            }
+        } else if cur_d >= 0.0 {
+            let denom = cur_d - prev_d
+            let t = if abs_f64(denom) > 0.0000001 { (-prev_d) / denom } else { 0.0 }
+            dst.push(lerp_clip_vert(prev, cur, clamp_f64(t, 0.0, 1.0)))
+            dst.push(cur)
+        }
+        prev = cur
+        prev_d = cur_d
+    }
+}
+
+priv fn clip_poly_plane(src: Vec<ClipVert>, plane_id: u8, mut dst: Vec<ClipVert>) -> () {
+    dst.clear()
+    let n = src.len()
+    if n == 0 {
+        return
+    }
+    let prev = src[n - 1]
+    let prev_d = clip_plane_dist(prev, plane_id)
+    for i in 0..n {
+        let cur = src[i]
+        let cur_d = clip_plane_dist(cur, plane_id)
+        if prev_d >= 0.0 {
+            if cur_d >= 0.0 {
+                dst.push(cur)
+            } else {
+                let denom = prev_d - cur_d
+                let t = if abs_f64(denom) > 0.0000001 { prev_d / denom } else { 0.0 }
+                dst.push(lerp_clip_vert(prev, cur, clamp_f64(t, 0.0, 1.0)))
+            }
+        } else if cur_d >= 0.0 {
+            let denom = cur_d - prev_d
+            let t = if abs_f64(denom) > 0.0000001 { (-prev_d) / denom } else { 0.0 }
+            dst.push(lerp_clip_vert(prev, cur, clamp_f64(t, 0.0, 1.0)))
+            dst.push(cur)
+        }
+        prev = cur
+        prev_d = cur_d
+    }
+}
+
+priv fn clip_plane_dist(v: ClipVert, plane_id: u8) -> f64 {
+    if plane_id == 0 { return v.cx + v.cz } // left: cx >= -cz
+    if plane_id == 1 { return v.cz - v.cx } // right: cx <= cz
+    if plane_id == 2 { return v.cz * TOP_SLOPE - v.cy } // top: cy <= cz * TOP_SLOPE
+    v.cz * TOP_SLOPE + v.cy // bottom: cy >= -cz * TOP_SLOPE
+}
+
+priv fn lerp_clip_vert(a: ClipVert, b: ClipVert, t: f64) -> ClipVert {
+    ClipVert {
+        cx: a.cx + (b.cx - a.cx) * t
+        cy: a.cy + (b.cy - a.cy) * t
+        cz: a.cz + (b.cz - a.cz) * t
+        s: a.s + (b.s - a.s) * t
+        t: a.t + (b.t - a.t) * t
+        shade: a.shade + (b.shade - a.shade) * t
+    }
+}
+
+/// Full 3D perspective-correct Quake 1 software renderer (320x200 RGBA + 1/z Z-buffer + HUD).
+pub fn render_frame(
+    bsp: BspMap,
+    assets: QuakeAssets,
+    models: Vec<MdlModel>,
+    scene: RenderScene,
+    mut scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    // Guard against NaN camera inputs so wasm32 float->int conversions can never trap.
+    if !(scene.cam_pos.x == scene.cam_pos.x)
+        || !(scene.cam_pos.y == scene.cam_pos.y)
+        || !(scene.cam_pos.z == scene.cam_pos.z)
+        || !(scene.cam_yaw == scene.cam_yaw)
+        || !(scene.cam_pitch == scene.cam_pitch)
+    {
+        return
+    }
+    let safe_time = if scene.time == scene.time { scene.time } else { 0.0 }
+
+    // 1. Ensure palette/colormap LUTs and WAD2 HUD pic cache are fresh
+    ensure_palette_luts(assets, mut scratch)
+    ensure_hud_pic_cache(assets.wad, mut scratch)
+
+    // 2. Clear 3D viewport (0..VIEW_H) and 1/z depth buffer
+    for i in 0..VIEW_PIXELS {
+        scratch.zbuf[i] = 0.0
+    }
+    let vp_bytes = VIEW_PIXELS * 4
+    let p: u64 = 0
+    while p < vp_bytes {
+        fb.rgba[p] = 18
+        fb.rgba[p + 1] = 16
+        fb.rgba[p + 2] = 22
+        fb.rgba[p + 3] = 255
+        p = p + 4
+    }
+
+    // 3. Evaluate all 64 Quake lightstyles once per frame
+    for s in 0..64 {
+        scratch.lightstyles[s] = eval_lightstyle(s.to_u8(), safe_time)
+    }
+
+    // 4. Build camera basis and world-space view frustum planes
+    let cam = build_camera_ctx(scene.cam_pos, scene.cam_yaw, scene.cam_pitch, safe_time)
+
+    // 5. Bump monotonic face-seen stamp (O(1) deduplication across leaves)
+    ensure_face_seen(bsp.faces.len(), mut scratch)
+
+    // 6. World BSP model 0 traversal with PVS visibility + frustum AABB culling
+    render_bsp_world(bsp, cam, mut scratch, mut fb)
+
+    // 7. Active brush submodels (func_door, func_plat, func_button, etc.)
+    for sub in scene.submodels {
+        if sub.visible && sub.model_idx > 0 && sub.model_idx < bsp.models.len() {
+            render_bsp_submodel(bsp, sub.model_idx, sub.origin, cam, mut scratch, mut fb)
+        }
+    }
+
+    // 8. World-space 3D .mdl entities (enemies, pickups, rockets)
+    for ent in scene.entities {
+        render_world_entity(models, ent, cam, mut scratch, mut fb)
+    }
+
+    // 9. First-person view weapon (.mdl in camera space, depth-isolated above world)
+    render_view_weapon(models, scene.view_weapon, safe_time, mut scratch, mut fb)
+
+    // 10. Underwater screen warp & tint when camera is submerged
+    if scene.underwater_contents == CONTENTS_WATER
+        || scene.underwater_contents == CONTENTS_SLIME
+        || scene.underwater_contents == CONTENTS_LAVA
+    {
+        apply_underwater_warp(scene.underwater_contents, safe_time, mut scratch, mut fb)
+    }
+
+    // 11. Pain / pickup viewport flash tint
+    if scene.hud.pain_flash > 0.01 || scene.hud.pickup_flash > 0.01 {
+        apply_screen_flash(scene.hud.pain_flash, scene.hud.pickup_flash, mut fb)
+    }
+
+    // 12. Subtle crosshair & transient HUD message / level label
+    if scene.hud.show_crosshair && scene.hud.alive {
+        draw_crosshair(mut fb)
+    }
+    draw_viewport_overlays(scene.hud, scratch, mut fb)
+
+    // 13. Quake status bar (y = 176..200)
+    draw_status_bar(scene.hud, scratch, mut fb)
+}
+
+priv fn build_camera_ctx(pos: Vec3, yaw: f64, pitch: f64, time: f64) -> CameraCtx {
+    let basis = angles_to_basis(yaw, pitch, 0.0)
+    let fwd = basis.forward
+    let right = basis.right
+    let up = basis.up
+
+    let p_near = FrustumPlane {
+        nx: fwd.x
+        ny: fwd.y
+        nz: fwd.z
+        dist: fwd.dot(pos) + NEAR_Z
+    }
+    let ln = fwd.add(right)
+    let p_left = FrustumPlane {
+        nx: ln.x
+        ny: ln.y
+        nz: ln.z
+        dist: ln.dot(pos)
+    }
+    let rn = fwd.sub(right)
+    let p_right = FrustumPlane {
+        nx: rn.x
+        ny: rn.y
+        nz: rn.z
+        dist: rn.dot(pos)
+    }
+    let tn = fwd.scale(TOP_SLOPE).sub(up)
+    let p_top = FrustumPlane {
+        nx: tn.x
+        ny: tn.y
+        nz: tn.z
+        dist: tn.dot(pos)
+    }
+    let bn = fwd.scale(TOP_SLOPE).add(up)
+    let p_bot = FrustumPlane {
+        nx: bn.x
+        ny: bn.y
+        nz: bn.z
+        dist: bn.dot(pos)
+    }
+
+    CameraCtx {
+        pos
+        fwd
+        right
+        up
+        time
+        p_near
+        p_left
+        p_right
+        p_top
+        p_bot
+    }
+}
+
+priv fn aabb_in_frustum(
+    cam: CameraCtx,
+    min_x: f64,
+    min_y: f64,
+    min_z: f64,
+    max_x: f64,
+    max_y: f64,
+    max_z: f64
+) -> bool {
+    if !aabb_in_plane(cam.p_near, min_x, min_y, min_z, max_x, max_y, max_z) { return false }
+    if !aabb_in_plane(cam.p_left, min_x, min_y, min_z, max_x, max_y, max_z) { return false }
+    if !aabb_in_plane(cam.p_right, min_x, min_y, min_z, max_x, max_y, max_z) { return false }
+    if !aabb_in_plane(cam.p_top, min_x, min_y, min_z, max_x, max_y, max_z) { return false }
+    aabb_in_plane(cam.p_bot, min_x, min_y, min_z, max_x, max_y, max_z)
+}
+
+priv fn aabb_in_plane(
+    p: FrustumPlane,
+    min_x: f64,
+    min_y: f64,
+    min_z: f64,
+    max_x: f64,
+    max_y: f64,
+    max_z: f64
+) -> bool {
+    let px = if p.nx >= 0.0 { max_x } else { min_x }
+    let py = if p.ny >= 0.0 { max_y } else { min_y }
+    let pz = if p.nz >= 0.0 { max_z } else { min_z }
+    px * p.nx + py * p.ny + pz * p.nz >= p.dist - 2.0
+}
+
+priv fn ensure_face_seen(num_faces: u64, mut scratch: RenderScratch) -> () {
+    if scratch.face_seen.len() < num_faces {
+        scratch.face_seen.reserve(num_faces - scratch.face_seen.len())
+        while scratch.face_seen.len() < num_faces {
+            scratch.face_seen.push(0)
+        }
+    }
+    scratch.frame_stamp = scratch.frame_stamp + 1
+    if scratch.frame_stamp == 0 {
+        for elem in mut scratch.face_seen {
+            elem = 0
+        }
+        scratch.frame_stamp = 1
+    }
+}
+
+priv fn compute_palette_sig(assets: QuakeAssets) -> u64 {
+    let h = fnv1a_init()
+    let pr = assets.palette.rgb
+    h = fnv1a_u32(h, pr.len().to_u32())
+    if pr.len() >= 768 {
+        h = fnv1a_update(h, pr[0])
+        h = fnv1a_update(h, pr[37])
+        h = fnv1a_update(h, pr[300])
+        h = fnv1a_update(h, pr[767])
+    }
+    let cm = assets.colormap.table
+    h = fnv1a_u32(h, cm.len().to_u32())
+    if cm.len() >= 16384 {
+        h = fnv1a_update(h, cm[0])
+        h = fnv1a_update(h, cm[4096])
+        h = fnv1a_update(h, cm[8192])
+        h = fnv1a_update(h, cm[16383])
+    }
+    h
+}
+
+priv fn quake_gamma_u8(v: u8) -> u8 {
+    let f = v.to_f64()
+    clamp_u8_i64(floor_i64(f * 0.68 + det_sqrt(f) * 5.12 + 0.5))
+}
+
+priv fn ensure_palette_luts(assets: QuakeAssets, mut scratch: RenderScratch) -> () {
+    let sig = compute_palette_sig(assets)
+    if scratch.pal_valid && scratch.pal_sig == sig {
+        return
+    }
+    let pr = assets.palette.rgb
+    if pr.len() >= 768 {
+        for i in 0..256 {
+            let off = i * 3
+            let r = quake_gamma_u8(pr[off]).to_u32()
+            let g = quake_gamma_u8(pr[off + 1]).to_u32()
+            let b = quake_gamma_u8(pr[off + 2]).to_u32()
+            scratch.base_rgb[i] = r | (g << 8) | (b << 16)
+        }
+    } else if assets.palette.rgba.len() >= 256 {
+        for i in 0..256 {
+            let c = assets.palette.rgba[i]
+            let r = quake_gamma_u8(unpack_r(c)).to_u32()
+            let g = quake_gamma_u8(unpack_g(c)).to_u32()
+            let b = quake_gamma_u8(unpack_b(c)).to_u32()
+            scratch.base_rgb[i] = r | (g << 8) | (b << 16)
+        }
+    } else {
+        for i in 0..256 {
+            let v = quake_gamma_u8(i.to_u8()).to_u32()
+            scratch.base_rgb[i] = v | (v << 8) | (v << 16)
+        }
+    }
+
+    let cm = assets.colormap.table
+    if cm.len() >= 16384 {
+        for row in 0..64 {
+            let base = row << 8
+            for c in 0..256 {
+                let mapped = cm[base + c].to_u64()
+                scratch.shaded_rgb[base + c] = scratch.base_rgb[mapped]
+            }
+        }
+    } else {
+        // Fallback linear brightness ramp if colormap is missing/short
+        for row in 0..64 {
+            let base = row << 8
+            let scale_i = clamp_i64((64 - row.to_i64()) * 256 / 36, 12, 320)
+            for c in 0..256 {
+                let rgb = scratch.base_rgb[c]
+                let r = clamp_u8_i64(((rgb & 255).to_i64() * scale_i) >> 8).to_u32()
+                let g = clamp_u8_i64((((rgb >> 8) & 255).to_i64() * scale_i) >> 8).to_u32()
+                let b = clamp_u8_i64((((rgb >> 16) & 255).to_i64() * scale_i) >> 8).to_u32()
+                scratch.shaded_rgb[base + c] = r | (g << 8) | (b << 16)
+            }
+        }
+    }
+
+    scratch.pal_valid = true
+    scratch.pal_sig = sig
+}
+
+priv fn add_cached_pic(wad: Wad2, upper: str, lower: str, mut pics: Vec<QPic>) -> i32 {
+    if wad.get_qpic(upper) is .Some(pic) {
+        let id = pics.len().to_i32()
+        pics.push(move pic)
+        return id
+    }
+    if wad.get_qpic(lower) is .Some(pic) {
+        let id = pics.len().to_i32()
+        pics.push(move pic)
+        return id
+    }
+    -1
+}
+
+priv fn ensure_hud_pic_cache(wad: Wad2, mut scratch: RenderScratch) -> () {
+    if scratch.hud_pics.valid
+        && scratch.hud_pics.wad_entries == wad.entries.len()
+        && scratch.hud_pics.wad_bytes == wad.bytes.len()
+    {
+        return
+    }
+    let hc = empty_hud_pic_cache()
+    hc.wad_entries = wad.entries.len()
+    hc.wad_bytes = wad.bytes.len()
+    hc.valid = true
+    if wad.entries.is_empty() {
+        scratch.hud_pics = hc
+        return
+    }
+
+    let pics: Vec<QPic> = []
+    hc.sbar = add_cached_pic(wad, "SBAR", "sbar", mut pics)
+    for d in 0..10 {
+        hc.num[d] = add_cached_pic(wad, "NUM_$d", "num_$d", mut pics)
+        hc.anum[d] = add_cached_pic(wad, "ANUM_$d", "anum_$d", mut pics)
+    }
+    hc.num_minus = add_cached_pic(wad, "NUM_MINUS", "num_minus", mut pics)
+    hc.anum_minus = add_cached_pic(wad, "ANUM_MINUS", "anum_minus", mut pics)
+    for f in 0..5 {
+        let idx = f + 1
+        hc.face[f] = add_cached_pic(wad, "FACE$idx", "face$idx", mut pics)
+        hc.face_p[f] = add_cached_pic(wad, "FACE_P$idx", "face_p$idx", mut pics)
+    }
+    hc.armor[0] = add_cached_pic(wad, "SB_ARMOR1", "sb_armor1", mut pics)
+    hc.armor[1] = add_cached_pic(wad, "SB_ARMOR2", "sb_armor2", mut pics)
+    hc.armor[2] = add_cached_pic(wad, "SB_ARMOR3", "sb_armor3", mut pics)
+    hc.ammo[0] = add_cached_pic(wad, "SB_SHELLS", "sb_shells", mut pics)
+    hc.ammo[1] = add_cached_pic(wad, "SB_NAILS", "sb_nails", mut pics)
+    hc.ammo[2] = add_cached_pic(wad, "SB_ROCKET", "sb_rocket", mut pics)
+    hc.ammo[3] = add_cached_pic(wad, "SB_CELLS", "sb_cells", mut pics)
+
+    if wad.get_conchars() is .Some(cc) {
+        hc.conchars = pics.len().to_i32()
+        pics.push(move cc)
+    }
+    hc.pics = pics
+    scratch.hud_pics = hc
+}
+
+priv fn render_bsp_world(
+    bsp: BspMap,
+    cam: CameraCtx,
+    mut scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    if bsp.models.is_empty() || bsp.faces.is_empty() {
+        return
+    }
+    let world = bsp.models[0]
+    let world_origin = vec3_zero()
+
+    if bsp.nodes.is_empty() || bsp.leaves.is_empty() {
+        // Fallback when map has no BSP node tree: render world model faces directly
+        let start = world.first_face.to_u64()
+        let end = min_u64(start + world.num_faces.to_u64(), bsp.faces.len())
+        for fi in start..end {
+            render_bsp_face(bsp, fi, world_origin, cam, mut scratch, mut fb)
+        }
+        return
+    }
+
+    // Find camera leaf and decompress PVS
+    let cam_leaf = bsp.find_leaf(cam.pos)
+    let use_pvs = cam_leaf > 0
+        && cam_leaf < bsp.leaves.len()
+        && bsp.leaves[cam_leaf].visofs >= 0
+        && !bsp.visibility.is_empty()
+    if use_pvs {
+        bsp.decompress_pvs_into(cam_leaf, mut scratch.pvs_buf)
+    }
+
+    // Front-to-back iterative BSP traversal (maximizes early-Z rejection)
+    scratch.bsp_stack.clear()
+    let root = world.headnode0
+    if root >= 0 && root.to_u64() < bsp.nodes.len() {
+        scratch.bsp_stack.push(root)
+    } else {
+        scratch.bsp_stack.push(0)
+    }
+
+    let budget = bsp.nodes.len() * 2 + bsp.leaves.len() + 64
+    let stamp = scratch.frame_stamp
+    while !scratch.bsp_stack.is_empty() && budget > 0 {
+        budget = budget - 1
+        let node_id = scratch.bsp_stack.pop() catch { NotFound { .. } => break }
+        if node_id < 0 {
+            let leaf_idx = (-(node_id + 1)).to_u64()
+            if leaf_idx == 0 || leaf_idx >= bsp.leaves.len() {
+                continue
+            }
+            if use_pvs && !is_leaf_visible(scratch.pvs_buf, leaf_idx) {
+                continue
+            }
+            let leaf = bsp.leaves[leaf_idx]
+            if !aabb_in_frustum(
+                cam,
+                leaf.min_x.to_f64(), leaf.min_y.to_f64(), leaf.min_z.to_f64(),
+                leaf.max_x.to_f64(), leaf.max_y.to_f64(), leaf.max_z.to_f64()
+            ) {
+                continue
+            }
+            let fm = leaf.first_marksurface.to_u64()
+            let nm = leaf.num_marksurfaces.to_u64()
+            for m in 0..nm {
+                let ms_idx = fm + m
+                if ms_idx >= bsp.marksurfaces.len() {
+                    break
+                }
+                let fi = bsp.marksurfaces[ms_idx].to_u64()
+                if fi < scratch.face_seen.len() && scratch.face_seen[fi] != stamp {
+                    scratch.face_seen[fi] = stamp
+                    render_bsp_face(bsp, fi, world_origin, cam, mut scratch, mut fb)
+                }
+            }
+            continue
+        }
+
+        let n_idx = node_id.to_u64()
+        if n_idx >= bsp.nodes.len() {
+            continue
+        }
+        let node = bsp.nodes[n_idx]
+        if !aabb_in_frustum(
+            cam,
+            node.min_x.to_f64(), node.min_y.to_f64(), node.min_z.to_f64(),
+            node.max_x.to_f64(), node.max_y.to_f64(), node.max_z.to_f64()
+        ) {
+            continue
+        }
+
+        let p_idx = node.plane_idx.to_u64()
+        let dist = if p_idx < bsp.planes.len() {
+            bsp.planes[p_idx].dist_to(cam.pos)
+        } else {
+            1.0
+        }
+        // Push far child first so near child pops first (front-to-back!)
+        if dist >= 0.0 {
+            scratch.bsp_stack.push(node.child1.to_i32())
+            scratch.bsp_stack.push(node.child0.to_i32())
+        } else {
+            scratch.bsp_stack.push(node.child0.to_i32())
+            scratch.bsp_stack.push(node.child1.to_i32())
+        }
+    }
+}
+
+priv fn render_bsp_submodel(
+    bsp: BspMap,
+    model_idx: u64,
+    origin: Vec3,
+    cam: CameraCtx,
+    mut scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    let m = bsp.models[model_idx]
+    let total_off = m.origin.add(origin)
+    if !aabb_in_frustum(
+        cam,
+        m.mins.x + total_off.x, m.mins.y + total_off.y, m.mins.z + total_off.z,
+        m.maxs.x + total_off.x, m.maxs.y + total_off.y, m.maxs.z + total_off.z
+    ) {
+        return
+    }
+    let start = m.first_face.to_u64()
+    let end = min_u64(start + m.num_faces.to_u64(), bsp.faces.len())
+    for fi in start..end {
+        render_bsp_face(bsp, fi, total_off, cam, mut scratch, mut fb)
+    }
+}
+
+priv fn render_bsp_face(
+    bsp: BspMap,
+    face_idx: u64,
+    model_origin: Vec3,
+    cam: CameraCtx,
+    mut scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    if face_idx >= bsp.faces.len() {
+        return
+    }
+    let face = bsp.faces[face_idx]
+    let num_edges = face.num_edges.to_u64()
+    if num_edges < 3 {
+        return
+    }
+
+    // Plane backface culling in model-local space
+    let plane_idx = face.plane_idx.to_u64()
+    if plane_idx < bsp.planes.len() {
+        let local_cam = cam.pos.sub(model_origin)
+        let d = bsp.planes[plane_idx].dist_to(local_cam)
+        if face.side == 0 {
+            if d <= 0.001 { return }
+        } else if d >= -0.001 {
+            return
+        }
+    }
+
+    let ti_idx = face.texinfo_idx.to_u64()
+    if ti_idx >= bsp.texinfos.len() {
+        return
+    }
+    let ti = bsp.texinfos[ti_idx]
+    let tex_idx_i = ti.miptex
+    let has_tex = tex_idx_i >= 0 && tex_idx_i.to_u64() < bsp.textures.len()
+    let is_sky = has_tex && bsp.textures[tex_idx_i.to_u64()].is_sky
+    let is_liquid = has_tex && bsp.textures[tex_idx_i.to_u64()].is_liquid
+
+    // Build camera-space polygon from surfedges
+    scratch.clip_a.clear()
+    let fe = face.first_edge.to_u64()
+    let any_in_front = false
+    for i in 0..num_edges {
+        let se_idx = fe + i
+        if se_idx >= bsp.surfedges.len() {
+            return
+        }
+        let se = bsp.surfedges[se_idx]
+        let v_idx: u64 = if se >= 0 {
+            let ei = se.to_u64()
+            if ei >= bsp.edges.len() { return }
+            bsp.edges[ei].v0.to_u64()
+        } else {
+            let ei = (-se).to_u64()
+            if ei >= bsp.edges.len() { return }
+            bsp.edges[ei].v1.to_u64()
+        }
+        if v_idx >= bsp.vertices.len() {
+            return
+        }
+        let local_v = bsp.vertices[v_idx]
+        let world_v = local_v.add(model_origin)
+        let rel = world_v.sub(cam.pos)
+        let cz = rel.dot(cam.fwd)
+        if cz >= NEAR_Z {
+            any_in_front = true
+        }
+        let cx = rel.dot(cam.right)
+        let cy = rel.dot(cam.up)
+        let s = local_v.dot(ti.s_axis) + ti.s_offset
+        let t = local_v.dot(ti.t_axis) + ti.t_offset
+        scratch.clip_a.push(ClipVert { cx, cy, cz, s, t, shade: 0.0 })
+    }
+    if !any_in_front {
+        return
+    }
+
+    // Clip polygon against near plane + 4 frustum planes in 3D camera space
+    clip_poly_near(scratch.clip_a, NEAR_Z, mut scratch.clip_b)
+    if scratch.clip_b.len() < 3 { return }
+    clip_poly_plane(scratch.clip_b, 0, mut scratch.clip_a)
+    if scratch.clip_a.len() < 3 { return }
+    clip_poly_plane(scratch.clip_a, 1, mut scratch.clip_b)
+    if scratch.clip_b.len() < 3 { return }
+    clip_poly_plane(scratch.clip_b, 2, mut scratch.clip_a)
+    if scratch.clip_a.len() < 3 { return }
+    clip_poly_plane(scratch.clip_a, 3, mut scratch.clip_b)
+    if scratch.clip_b.len() < 3 { return }
+
+    // Project clipped vertices to screen space
+    scratch.proj_verts.clear()
+    let nv = scratch.clip_b.len()
+    for i in 0..nv {
+        let cv = scratch.clip_b[i]
+        let inv_z = 1.0 / cv.cz
+        let sx = clamp_f64(HALF_W + cv.cx * PROJ_X * inv_z, 0.0, SCREEN_W.to_f64())
+        let sy = clamp_f64(HALF_H - cv.cy * PROJ_Y * inv_z, 0.0, VIEW_H.to_f64())
+        scratch.proj_verts.push(ScreenVert {
+            sx
+            sy
+            inv_z
+            u_oz: cv.s * inv_z
+            v_oz: cv.t * inv_z
+            shade: 0.0
+        })
+    }
+
+    // Prepare combined lightmap for normal textured surfaces
+    let has_lm = false
+    if !is_sky && !is_liquid && face.lightofs >= 0 && face.lm_w > 0 && face.lm_h > 0 {
+        has_lm = build_face_lightmap(bsp, face, mut scratch)
+    }
+
+    // Triangulate convex clipped polygon as fan (v0, v[i], v[i+1])
+    let v0 = scratch.proj_verts[0]
+    for i in 1..(nv - 1) {
+        let v1 = scratch.proj_verts[i]
+        let v2 = scratch.proj_verts[i + 1]
+        if is_sky {
+            raster_tri_sky(bsp.textures[tex_idx_i.to_u64()], v0, v1, v2, cam, mut scratch, mut fb)
+        } else if is_liquid {
+            raster_tri_liquid(bsp.textures[tex_idx_i.to_u64()], v0, v1, v2, cam.time, mut scratch, mut fb)
+        } else if has_tex {
+            raster_tri_bsp(bsp.textures[tex_idx_i.to_u64()], face, has_lm, v0, v1, v2, mut scratch, mut fb)
+        } else {
+            raster_tri_flat(v0, v1, v2, 110, 104, 96, mut scratch, mut fb)
+        }
+    }
+}
+
+/// Combines up to 4 Quake lightmap styles for one face into `scratch.face_lm` (values in 0..65280).
+priv fn build_face_lightmap(bsp: BspMap, face: BspFace, mut scratch: RenderScratch) -> bool {
+    let lm_w = face.lm_w.to_u64()
+    let lm_h = face.lm_h.to_u64()
+    let lm_size = lm_w * lm_h
+    if lm_size == 0 || lm_size > 4096 || face.lightofs < 0 {
+        return false
+    }
+    let base_off = face.lightofs.to_u64()
+    if base_off + lm_size > bsp.lightmaps.len() {
+        return false
+    }
+    if scratch.face_lm.len() < lm_size {
+        scratch.face_lm.reserve(lm_size - scratch.face_lm.len())
+        while scratch.face_lm.len() < lm_size {
+            scratch.face_lm.push(0)
+        }
+    }
+    for i in 0..lm_size {
+        scratch.face_lm[i] = 0
+    }
+
+    let styles_used: u64 = 0
+    let s0 = face.style0
+    let s1 = face.style1
+    let s2 = face.style2
+    let s3 = face.style3
+
+    if s0 != 255 {
+        let mult = scratch.lightstyles[(s0 & 63).to_u64()]
+        if base_off + lm_size <= bsp.lightmaps.len() {
+            for i in 0..lm_size {
+                scratch.face_lm[i] = scratch.face_lm[i] + bsp.lightmaps[base_off + i].to_i64() * mult
+            }
+            styles_used = 1
+        }
+    }
+    if s1 != 255 && styles_used == 1 {
+        let off = base_off + lm_size
+        if off + lm_size <= bsp.lightmaps.len() {
+            let mult = scratch.lightstyles[(s1 & 63).to_u64()]
+            for i in 0..lm_size {
+                scratch.face_lm[i] = scratch.face_lm[i] + bsp.lightmaps[off + i].to_i64() * mult
+            }
+            styles_used = 2
+        }
+    }
+    if s2 != 255 && styles_used == 2 {
+        let off = base_off + lm_size * 2
+        if off + lm_size <= bsp.lightmaps.len() {
+            let mult = scratch.lightstyles[(s2 & 63).to_u64()]
+            for i in 0..lm_size {
+                scratch.face_lm[i] = scratch.face_lm[i] + bsp.lightmaps[off + i].to_i64() * mult
+            }
+            styles_used = 3
+        }
+    }
+    if s3 != 255 && styles_used == 3 {
+        let off = base_off + lm_size * 3
+        if off + lm_size <= bsp.lightmaps.len() {
+            let mult = scratch.lightstyles[(s3 & 63).to_u64()]
+            for i in 0..lm_size {
+                scratch.face_lm[i] = scratch.face_lm[i] + bsp.lightmaps[off + i].to_i64() * mult
+            }
+            styles_used = 4
+        }
+    }
+    styles_used > 0
+}
+
+/// Bilinearly samples `scratch.face_lm` and returns a Quake colormap row in `[0.0, 63.0]`.
+priv fn sample_face_light_cm(face: BspFace, has_lm: bool, s: f64, t: f64, face_lm: Vec<i64>) -> f64 {
+    if !has_lm {
+        return 24.0
+    }
+    let lw = face.lm_w.to_u64()
+    let lh = face.lm_h.to_u64()
+    if lw == 0 || lh == 0 {
+        return 24.0
+    }
+    let max_ls = (lw - 1).to_f64()
+    let max_lt = (lh - 1).to_f64()
+    let ls = clamp_f64((s - face.tex_min_s.to_f64()) * 0.0625, 0.0, max_ls)
+    let lt = clamp_f64((t - face.tex_min_t.to_f64()) * 0.0625, 0.0, max_lt)
+
+    let x0 = floor_i64(ls).to_u64()
+    let y0 = floor_i64(lt).to_u64()
+    let x1 = if x0 + 1 < lw { x0 + 1 } else { x0 }
+    let y1 = if y0 + 1 < lh { y0 + 1 } else { y0 }
+    let fx = ls - x0.to_f64()
+    let fy = lt - y0.to_f64()
+
+    let r0 = y0 * lw
+    let r1 = y1 * lw
+    let v00 = face_lm[r0 + x0].to_f64()
+    let v10 = face_lm[r0 + x1].to_f64()
+    let v01 = face_lm[r1 + x0].to_f64()
+    let v11 = face_lm[r1 + x1].to_f64()
+    let top = v00 + (v10 - v00) * fx
+    let bot = v01 + (v11 - v01) * fx
+    let bl = top + (bot - top) * fy
+
+    // Smooth tone-mapped Quake lightmap-to-colormap curve: preserves rich radial gradients on both
+    // real Quake maps (lm ~40..110) and bright demo/overbright hotspots (lm ~140..255) without flat clipping.
+    let lum = max_f64(bl, 0.0) / 640.0
+    clamp_f64((63.0 * 32.0) / (32.0 + lum), 0.0, 62.0)
+}
+
+priv fn sort_tri_verts(a: ScreenVert, b: ScreenVert, c: ScreenVert) -> (ScreenVert, ScreenVert, ScreenVert) {
+    let v0 = a
+    let v1 = b
+    let v2 = c
+    if v1.sy < v0.sy {
+        let tmp = v0
+        v0 = v1
+        v1 = tmp
+    }
+    if v2.sy < v1.sy {
+        let tmp = v1
+        v1 = v2
+        v2 = tmp
+    }
+    if v1.sy < v0.sy {
+        let tmp = v0
+        v0 = v1
+        v1 = tmp
+    }
+    (v0, v1, v2)
+}
+
+priv fn select_mip_level(tex: BspTexture, z: f64) -> (u64, u64, u64, u64) {
+    let w0 = tex.width.to_u64()
+    let h0 = tex.height.to_u64()
+    let plen = tex.pixels.len()
+    if z >= 880.0 && w0 >= 8 && h0 >= 8 {
+        let w = w0 >> 3
+        let h = h0 >> 3
+        if tex.mip3_off + w * h <= plen {
+            return (3, w, h, tex.mip3_off)
+        }
+    }
+    if z >= 440.0 && w0 >= 4 && h0 >= 4 {
+        let w = w0 >> 2
+        let h = h0 >> 2
+        if tex.mip2_off + w * h <= plen {
+            return (2, w, h, tex.mip2_off)
+        }
+    }
+    if z >= 220.0 && w0 >= 2 && h0 >= 2 {
+        let w = w0 >> 1
+        let h = h0 >> 1
+        if tex.mip1_off + w * h <= plen {
+            return (1, w, h, tex.mip1_off)
+        }
+    }
+    (0, w0, h0, tex.mip0_off)
+}
+
+priv fn raster_tri_bsp(
+    tex: BspTexture,
+    face: BspFace,
+    has_lm: bool,
+    a: ScreenVert,
+    b: ScreenVert,
+    c: ScreenVert,
+    mut scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    let w0 = tex.width.to_u64()
+    let h0 = tex.height.to_u64()
+    if w0 == 0 || h0 == 0 || tex.mip0_off + w0 * h0 > tex.pixels.len() {
+        raster_tri_flat(a, b, c, 128, 112, 96, mut scratch, mut fb)
+        return
+    }
+
+    // Sort vertices by sy ascending: v0.sy <= v1.sy <= v2.sy
+    let (v0, v1, v2) = sort_tri_verts(a, b, c)
+
+    let total_dy = v2.sy - v0.sy
+    if total_dy < 0.001 {
+        return
+    }
+
+    let area = (v1.sx - v0.sx) * (v2.sy - v0.sy) - (v2.sx - v0.sx) * (v1.sy - v0.sy)
+    if abs_f64(area) < 0.01 {
+        return
+    }
+    let inv_area = 1.0 / area
+    let dy20 = v2.sy - v0.sy
+    let dy10 = v1.sy - v0.sy
+
+    let d_iz_dx = ((v1.inv_z - v0.inv_z) * dy20 - (v2.inv_z - v0.inv_z) * dy10) * inv_area
+    let d_uoz_dx = ((v1.u_oz - v0.u_oz) * dy20 - (v2.u_oz - v0.u_oz) * dy10) * inv_area
+    let d_voz_dx = ((v1.v_oz - v0.v_oz) * dy20 - (v2.v_oz - v0.v_oz) * dy10) * inv_area
+
+    let y_start = clamp_i64(ceil_i64(v0.sy - 0.5), 0, VIEW_H_I64)
+    let y_end = clamp_i64(ceil_i64(v2.sy - 0.5), 0, VIEW_H_I64)
+    if y_start >= y_end {
+        return
+    }
+
+    let inv_dy20 = 1.0 / total_dy
+    let dy_top = v1.sy - v0.sy
+    let dy_bot = v2.sy - v1.sy
+    let is_pow2_w = (w0 & (w0 - 1)) == 0
+    let is_pow2_h = (h0 & (h0 - 1)) == 0
+
+    for yi in y_start..y_end {
+        let y = yi.to_u64()
+        let py = yi.to_f64() + 0.5
+        let t_long = clamp_f64((py - v0.sy) * inv_dy20, 0.0, 1.0)
+        let x_long = v0.sx + (v2.sx - v0.sx) * t_long
+        let iz_long = v0.inv_z + (v2.inv_z - v0.inv_z) * t_long
+        let uoz_long = v0.u_oz + (v2.u_oz - v0.u_oz) * t_long
+        let voz_long = v0.v_oz + (v2.v_oz - v0.v_oz) * t_long
+
+        let x_short: f64 = 0.0
+        let iz_short: f64 = 0.0
+        let uoz_short: f64 = 0.0
+        let voz_short: f64 = 0.0
+        if py < v1.sy && dy_top > 0.0001 {
+            let t_s = clamp_f64((py - v0.sy) / dy_top, 0.0, 1.0)
+            x_short = v0.sx + (v1.sx - v0.sx) * t_s
+            iz_short = v0.inv_z + (v1.inv_z - v0.inv_z) * t_s
+            uoz_short = v0.u_oz + (v1.u_oz - v0.u_oz) * t_s
+            voz_short = v0.v_oz + (v1.v_oz - v0.v_oz) * t_s
+        } else if dy_bot > 0.0001 {
+            let t_s = clamp_f64((py - v1.sy) / dy_bot, 0.0, 1.0)
+            x_short = v1.sx + (v2.sx - v1.sx) * t_s
+            iz_short = v1.inv_z + (v2.inv_z - v1.inv_z) * t_s
+            uoz_short = v1.u_oz + (v2.u_oz - v1.u_oz) * t_s
+            voz_short = v1.v_oz + (v2.v_oz - v1.v_oz) * t_s
+        } else {
+            continue
+        }
+
+        let xl = x_long
+        let xr = x_short
+        let izl = iz_long
+        let uozl = uoz_long
+        let vozl = voz_long
+        if xl > xr {
+            xl = x_short
+            xr = x_long
+            izl = iz_short
+            uozl = uoz_short
+            vozl = voz_short
+        }
+
+        let x0_i = clamp_i64(ceil_i64(xl - 0.5), 0, SCREEN_W_I64)
+        let x1_i = clamp_i64(ceil_i64(xr - 0.5), 0, SCREEN_W_I64)
+        if x0_i >= x1_i {
+            continue
+        }
+
+        let x = x0_i.to_u64()
+        let x1 = x1_i.to_u64()
+        let dx_sub = (x0_i.to_f64() + 0.5) - xl
+        let cur_iz = max_f64(izl + d_iz_dx * dx_sub, 0.000001)
+        let cur_uoz = uozl + d_uoz_dx * dx_sub
+        let cur_voz = vozl + d_voz_dx * dx_sub
+
+        let z_cur = 1.0 / cur_iz
+        let s_cur = cur_uoz * z_cur
+        let t_cur = cur_voz * z_cur
+        let lm_cur = sample_face_light_cm(face, has_lm, s_cur, t_cur, scratch.face_lm)
+
+        let row_base = y * SCREEN_W
+        while x < x1 {
+            let rem = x1 - x
+            let seg = if rem > SPAN_SUBDIV { SPAN_SUBDIV } else { rem }
+            let seg_f = seg.to_f64()
+            let next_iz = max_f64(cur_iz + d_iz_dx * seg_f, 0.000001)
+            let next_uoz = cur_uoz + d_uoz_dx * seg_f
+            let next_voz = cur_voz + d_voz_dx * seg_f
+            let z_next = 1.0 / next_iz
+            let s_next = next_uoz * z_next
+            let t_next = next_voz * z_next
+            let lm_next = sample_face_light_cm(face, has_lm, s_next, t_next, scratch.face_lm)
+
+            let z_mid = 0.5 * (z_cur + z_next)
+            let (mip, mw, mh, moff) = select_mip_level(tex, z_mid)
+            let mip_scale = if mip == 0 {
+                1.0
+            } else if mip == 1 {
+                0.5
+            } else if mip == 2 {
+                0.25
+            } else {
+                0.125
+            }
+            let inv_seg = 1.0 / seg_f
+            let u_fp = floor_i64(s_cur * mip_scale * 65536.0)
+            let v_fp = floor_i64(t_cur * mip_scale * 65536.0)
+            let du_fp = floor_i64((s_next - s_cur) * mip_scale * inv_seg * 65536.0)
+            let dv_fp = floor_i64((t_next - t_cur) * mip_scale * inv_seg * 65536.0)
+            let lm_fp = floor_i64(lm_cur * 65536.0)
+            let dlm_fp = floor_i64((lm_next - lm_cur) * inv_seg * 65536.0)
+
+            let pix_iz = cur_iz
+            let z_idx = row_base + x
+            let p = z_idx * 4
+
+            if is_pow2_w && is_pow2_h {
+                let w_mask = (mw - 1).to_i64()
+                let h_mask = (mh - 1).to_i64()
+                for _ in 0..seg {
+                    if pix_iz > scratch.zbuf[z_idx] {
+                        scratch.zbuf[z_idx] = pix_iz
+                        let tx = ((u_fp >> 16) & w_mask).to_u64()
+                        let ty = ((v_fp >> 16) & h_mask).to_u64()
+                        let raw = tex.pixels[moff + ty * mw + tx].to_u64()
+                        let cm_row = clamp_i64(lm_fp >> 16, 0, 63).to_u64()
+                        let rgb = scratch.shaded_rgb[(cm_row << 8) + raw]
+                        fb.rgba[p] = (rgb & 255).to_u8()
+                        fb.rgba[p + 1] = ((rgb >> 8) & 255).to_u8()
+                        fb.rgba[p + 2] = ((rgb >> 16) & 255).to_u8()
+                    }
+                    pix_iz = pix_iz + d_iz_dx
+                    u_fp = u_fp + du_fp
+                    v_fp = v_fp + dv_fp
+                    lm_fp = lm_fp + dlm_fp
+                    z_idx = z_idx + 1
+                    p = p + 4
+                }
+            } else {
+                let mw_i = mw.to_i64()
+                let mh_i = mh.to_i64()
+                for _ in 0..seg {
+                    if pix_iz > scratch.zbuf[z_idx] {
+                        scratch.zbuf[z_idx] = pix_iz
+                        let tx = mod_pos_i64(u_fp >> 16, mw_i)
+                        let ty = mod_pos_i64(v_fp >> 16, mh_i)
+                        let raw = tex.pixels[moff + ty * mw + tx].to_u64()
+                        let cm_row = clamp_i64(lm_fp >> 16, 0, 63).to_u64()
+                        let rgb = scratch.shaded_rgb[(cm_row << 8) + raw]
+                        fb.rgba[p] = (rgb & 255).to_u8()
+                        fb.rgba[p + 1] = ((rgb >> 8) & 255).to_u8()
+                        fb.rgba[p + 2] = ((rgb >> 16) & 255).to_u8()
+                    }
+                    pix_iz = pix_iz + d_iz_dx
+                    u_fp = u_fp + du_fp
+                    v_fp = v_fp + dv_fp
+                    lm_fp = lm_fp + dlm_fp
+                    z_idx = z_idx + 1
+                    p = p + 4
+                }
+            }
+
+            x = x + seg
+            cur_iz = next_iz
+            cur_uoz = next_uoz
+            cur_voz = next_voz
+            z_cur = z_next
+            s_cur = s_next
+            t_cur = t_next
+            lm_cur = lm_next
+        }
+    }
+}
+
+/// Rasterizes animated Quake liquid faces (`*water`, `*lava`, `*slime`, `*tele`) with sinusoidal UV warp.
+priv fn raster_tri_liquid(
+    tex: BspTexture,
+    a: ScreenVert,
+    b: ScreenVert,
+    c: ScreenVert,
+    time: f64,
+    mut scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    let w0 = tex.width.to_u64()
+    let h0 = tex.height.to_u64()
+    if w0 == 0 || h0 == 0 || tex.mip0_off + w0 * h0 > tex.pixels.len() {
+        raster_tri_flat(a, b, c, 40, 80, 140, mut scratch, mut fb)
+        return
+    }
+
+    let (v0, v1, v2) = sort_tri_verts(a, b, c)
+
+    let total_dy = v2.sy - v0.sy
+    if total_dy < 0.001 { return }
+    let area = (v1.sx - v0.sx) * (v2.sy - v0.sy) - (v2.sx - v0.sx) * (v1.sy - v0.sy)
+    if abs_f64(area) < 0.01 { return }
+    let inv_area = 1.0 / area
+    let dy20 = v2.sy - v0.sy
+    let dy10 = v1.sy - v0.sy
+
+    let d_iz_dx = ((v1.inv_z - v0.inv_z) * dy20 - (v2.inv_z - v0.inv_z) * dy10) * inv_area
+    let d_uoz_dx = ((v1.u_oz - v0.u_oz) * dy20 - (v2.u_oz - v0.u_oz) * dy10) * inv_area
+    let d_voz_dx = ((v1.v_oz - v0.v_oz) * dy20 - (v2.v_oz - v0.v_oz) * dy10) * inv_area
+
+    let y_start = clamp_i64(ceil_i64(v0.sy - 0.5), 0, VIEW_H_I64)
+    let y_end = clamp_i64(ceil_i64(v2.sy - 0.5), 0, VIEW_H_I64)
+    if y_start >= y_end { return }
+
+    let cm_row: u64 = if tex.tex_kind == TEX_LAVA {
+        8
+    } else if tex.tex_kind == TEX_TELE {
+        12
+    } else if tex.tex_kind == TEX_SLIME {
+        18
+    } else {
+        24
+    }
+    let cm_base = cm_row << 8
+    let time_phase = floor_i64(time * 96.0)
+    let moff = tex.mip0_off
+    let mw_i = w0.to_i64()
+    let mh_i = h0.to_i64()
+    let is_pow2 = (w0 & (w0 - 1)) == 0 && (h0 & (h0 - 1)) == 0
+    let w_mask = (w0 - 1).to_i64()
+    let h_mask = (h0 - 1).to_i64()
+
+    let inv_dy20 = 1.0 / total_dy
+    let dy_top = v1.sy - v0.sy
+    let dy_bot = v2.sy - v1.sy
+
+    for yi in y_start..y_end {
+        let y = yi.to_u64()
+        let py = yi.to_f64() + 0.5
+        let t_long = clamp_f64((py - v0.sy) * inv_dy20, 0.0, 1.0)
+        let x_long = v0.sx + (v2.sx - v0.sx) * t_long
+        let iz_long = v0.inv_z + (v2.inv_z - v0.inv_z) * t_long
+        let uoz_long = v0.u_oz + (v2.u_oz - v0.u_oz) * t_long
+        let voz_long = v0.v_oz + (v2.v_oz - v0.v_oz) * t_long
+
+        let x_short: f64 = 0.0
+        let iz_short: f64 = 0.0
+        let uoz_short: f64 = 0.0
+        let voz_short: f64 = 0.0
+        if py < v1.sy && dy_top > 0.0001 {
+            let t_s = clamp_f64((py - v0.sy) / dy_top, 0.0, 1.0)
+            x_short = v0.sx + (v1.sx - v0.sx) * t_s
+            iz_short = v0.inv_z + (v1.inv_z - v0.inv_z) * t_s
+            uoz_short = v0.u_oz + (v1.u_oz - v0.u_oz) * t_s
+            voz_short = v0.v_oz + (v1.v_oz - v0.v_oz) * t_s
+        } else if dy_bot > 0.0001 {
+            let t_s = clamp_f64((py - v1.sy) / dy_bot, 0.0, 1.0)
+            x_short = v1.sx + (v2.sx - v1.sx) * t_s
+            iz_short = v1.inv_z + (v2.inv_z - v1.inv_z) * t_s
+            uoz_short = v1.u_oz + (v2.u_oz - v1.u_oz) * t_s
+            voz_short = v1.v_oz + (v2.v_oz - v1.v_oz) * t_s
+        } else {
+            continue
+        }
+
+        let xl = x_long
+        let xr = x_short
+        let izl = iz_long
+        let uozl = uoz_long
+        let vozl = voz_long
+        if xl > xr {
+            xl = x_short
+            xr = x_long
+            izl = iz_short
+            uozl = uoz_short
+            vozl = voz_short
+        }
+
+        let x0_i = clamp_i64(ceil_i64(xl - 0.5), 0, SCREEN_W_I64)
+        let x1_i = clamp_i64(ceil_i64(xr - 0.5), 0, SCREEN_W_I64)
+        if x0_i >= x1_i { continue }
+
+        let x = x0_i.to_u64()
+        let x1 = x1_i.to_u64()
+        let dx_sub = (x0_i.to_f64() + 0.5) - xl
+        let cur_iz = max_f64(izl + d_iz_dx * dx_sub, 0.000001)
+        let cur_uoz = uozl + d_uoz_dx * dx_sub
+        let cur_voz = vozl + d_voz_dx * dx_sub
+
+        let z_cur = 1.0 / cur_iz
+        let s_cur = cur_uoz * z_cur
+        let t_cur = cur_voz * z_cur
+        let row_base = y * SCREEN_W
+
+        while x < x1 {
+            let rem = x1 - x
+            let seg = if rem > SPAN_SUBDIV { SPAN_SUBDIV } else { rem }
+            let seg_f = seg.to_f64()
+            let next_iz = max_f64(cur_iz + d_iz_dx * seg_f, 0.000001)
+            let next_uoz = cur_uoz + d_uoz_dx * seg_f
+            let next_voz = cur_voz + d_voz_dx * seg_f
+            let z_next = 1.0 / next_iz
+            let s_next = next_uoz * z_next
+            let t_next = next_voz * z_next
+
+            let inv_seg = 1.0 / seg_f
+            let u_fp = floor_i64(s_cur * 65536.0)
+            let v_fp = floor_i64(t_cur * 65536.0)
+            let du_fp = floor_i64((s_next - s_cur) * inv_seg * 65536.0)
+            let dv_fp = floor_i64((t_next - t_cur) * inv_seg * 65536.0)
+
+            let pix_iz = cur_iz
+            let z_idx = row_base + x
+            let p = z_idx * 4
+
+            for _ in 0..seg {
+                if pix_iz > scratch.zbuf[z_idx] {
+                    scratch.zbuf[z_idx] = pix_iz
+                    let ui = u_fp >> 16
+                    let vi = v_fp >> 16
+                    let warp_u = ui + (scratch.turb_sin[((vi * 2 + time_phase) & 255).to_u64()] >> 16)
+                    let warp_v = vi + (scratch.turb_sin[((ui * 2 + time_phase) & 255).to_u64()] >> 16)
+                    let tx: u64 = if is_pow2 { (warp_u & w_mask).to_u64() } else { mod_pos_i64(warp_u, mw_i) }
+                    let ty: u64 = if is_pow2 { (warp_v & h_mask).to_u64() } else { mod_pos_i64(warp_v, mh_i) }
+                    let raw = tex.pixels[moff + ty * w0 + tx].to_u64()
+                    let rgb = scratch.shaded_rgb[cm_base + raw]
+                    fb.rgba[p] = (rgb & 255).to_u8()
+                    fb.rgba[p + 1] = ((rgb >> 8) & 255).to_u8()
+                    fb.rgba[p + 2] = ((rgb >> 16) & 255).to_u8()
+                }
+                pix_iz = pix_iz + d_iz_dx
+                u_fp = u_fp + du_fp
+                v_fp = v_fp + dv_fp
+                z_idx = z_idx + 1
+                p = p + 4
+            }
+
+            x = x + seg
+            cur_iz = next_iz
+            cur_uoz = next_uoz
+            cur_voz = next_voz
+            z_cur = z_next
+            s_cur = s_next
+            t_cur = t_next
+        }
+    }
+}
+
+/// Rasterizes scrolling two-layer Quake sky (`sky*`, 256x128: front half transparent index 0 over back half).
+priv fn raster_tri_sky(
+    tex: BspTexture,
+    a: ScreenVert,
+    b: ScreenVert,
+    c: ScreenVert,
+    cam: CameraCtx,
+    mut scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    let tw = tex.width.to_u64()
+    let th = tex.height.to_u64()
+    let has_dual_sky = tw >= 256 && th >= 128 && tex.mip0_off + tw * th <= tex.pixels.len()
+    let has_any_sky = tw > 0 && th > 0 && tex.mip0_off + tw * th <= tex.pixels.len()
+
+    let (v0, v1, v2) = sort_tri_verts(a, b, c)
+
+    let total_dy = v2.sy - v0.sy
+    if total_dy < 0.001 { return }
+    let area = (v1.sx - v0.sx) * (v2.sy - v0.sy) - (v2.sx - v0.sx) * (v1.sy - v0.sy)
+    if abs_f64(area) < 0.01 { return }
+    let inv_area = 1.0 / area
+    let d_iz_dx = ((v1.inv_z - v0.inv_z) * (v2.sy - v0.sy) - (v2.inv_z - v0.inv_z) * (v1.sy - v0.sy)) * inv_area
+
+    let y_start = clamp_i64(ceil_i64(v0.sy - 0.5), 0, VIEW_H_I64)
+    let y_end = clamp_i64(ceil_i64(v2.sy - 0.5), 0, VIEW_H_I64)
+    if y_start >= y_end { return }
+
+    let scroll_back = floor_i64(cam.time * 8.0 * 65536.0)
+    let scroll_front = floor_i64(cam.time * 16.0 * 65536.0)
+    let moff = tex.mip0_off
+    let inv_dy20 = 1.0 / total_dy
+    let dy_top = v1.sy - v0.sy
+    let dy_bot = v2.sy - v1.sy
+
+    for yi in y_start..y_end {
+        let y = yi.to_u64()
+        let py = yi.to_f64() + 0.5
+        let t_long = clamp_f64((py - v0.sy) * inv_dy20, 0.0, 1.0)
+        let x_long = v0.sx + (v2.sx - v0.sx) * t_long
+        let iz_long = v0.inv_z + (v2.inv_z - v0.inv_z) * t_long
+
+        let x_short: f64 = 0.0
+        let iz_short: f64 = 0.0
+        if py < v1.sy && dy_top > 0.0001 {
+            let t_s = clamp_f64((py - v0.sy) / dy_top, 0.0, 1.0)
+            x_short = v0.sx + (v1.sx - v0.sx) * t_s
+            iz_short = v0.inv_z + (v1.inv_z - v0.inv_z) * t_s
+        } else if dy_bot > 0.0001 {
+            let t_s = clamp_f64((py - v1.sy) / dy_bot, 0.0, 1.0)
+            x_short = v1.sx + (v2.sx - v1.sx) * t_s
+            iz_short = v1.inv_z + (v2.inv_z - v1.inv_z) * t_s
+        } else {
+            continue
+        }
+
+        let xl = x_long
+        let xr = x_short
+        let izl = iz_long
+        if xl > xr {
+            xl = x_short
+            xr = x_long
+            izl = iz_short
+        }
+
+        let x0_i = clamp_i64(ceil_i64(xl - 0.5), 0, SCREEN_W_I64)
+        let x1_i = clamp_i64(ceil_i64(xr - 0.5), 0, SCREEN_W_I64)
+        if x0_i >= x1_i { continue }
+
+        let x = x0_i.to_u64()
+        let x1 = x1_i.to_u64()
+        let dx_sub = (x0_i.to_f64() + 0.5) - xl
+        let cur_iz = max_f64(izl + d_iz_dx * dx_sub, 0.000001)
+        let ky = scratch.row_ky[y]
+        let base_dx = cam.fwd.x + cam.up.x * ky
+        let base_dy = cam.fwd.y + cam.up.y * ky
+        let base_dz = cam.fwd.z + cam.up.z * ky
+        let row_base = y * SCREEN_W
+
+        let (su_cur, sv_cur) = sky_uv_at(base_dx, base_dy, base_dz, cam.right, scratch.col_kx[x])
+
+        while x < x1 {
+            let rem = x1 - x
+            let seg = if rem > SPAN_SUBDIV { SPAN_SUBDIV } else { rem }
+            let x_end_col = if x + seg < SCREEN_W { x + seg } else { SCREEN_W - 1 }
+            let (su_next, sv_next) = sky_uv_at(base_dx, base_dy, base_dz, cam.right, scratch.col_kx[x_end_col])
+
+            let inv_seg = 1.0 / seg.to_f64()
+            let u_fp = floor_i64(su_cur * 65536.0)
+            let v_fp = floor_i64(sv_cur * 65536.0)
+            let du_fp = floor_i64((su_next - su_cur) * inv_seg * 65536.0)
+            let dv_fp = floor_i64((sv_next - sv_cur) * inv_seg * 65536.0)
+
+            let pix_iz = cur_iz
+            let z_idx = row_base + x
+            let p = z_idx * 4
+
+            for _ in 0..seg {
+                if pix_iz > scratch.zbuf[z_idx] {
+                    scratch.zbuf[z_idx] = pix_iz
+                    if has_dual_sky {
+                        let fu = (((u_fp + scroll_front) >> 16) & 127).to_u64()
+                        let fv = (((v_fp + scroll_front) >> 16) & 127).to_u64()
+                        let front_c = tex.pixels[moff + fv * tw + fu]
+                        let col_idx = if front_c != 0 {
+                            front_c.to_u64()
+                        } else {
+                            let bu = ((((u_fp + scroll_back) >> 16) & 127).to_u64()) + 128
+                            let bv = (((v_fp + scroll_back) >> 16) & 127).to_u64()
+                            tex.pixels[moff + bv * tw + bu].to_u64()
+                        }
+                        let rgb = scratch.base_rgb[col_idx]
+                        fb.rgba[p] = (rgb & 255).to_u8()
+                        fb.rgba[p + 1] = ((rgb >> 8) & 255).to_u8()
+                        fb.rgba[p + 2] = ((rgb >> 16) & 255).to_u8()
+                    } else if has_any_sky {
+                        let bu = mod_pos_i64((u_fp + scroll_back) >> 16, tw.to_i64())
+                        let bv = mod_pos_i64((v_fp + scroll_back) >> 16, th.to_i64())
+                        let rgb = scratch.base_rgb[tex.pixels[moff + bv * tw + bu].to_u64()]
+                        fb.rgba[p] = (rgb & 255).to_u8()
+                        fb.rgba[p + 1] = ((rgb >> 8) & 255).to_u8()
+                        fb.rgba[p + 2] = ((rgb >> 16) & 255).to_u8()
+                    } else {
+                        // Procedural brooding Quake purple-slate sky fallback
+                        let grad = clamp_u8_i64(42 + (VIEW_H_I64 - yi) / 3)
+                        fb.rgba[p] = grad
+                        fb.rgba[p + 1] = clamp_u8_i64(grad.to_i64() - 10)
+                        fb.rgba[p + 2] = clamp_u8_i64(grad.to_i64() + 18)
+                    }
+                }
+                pix_iz = pix_iz + d_iz_dx
+                u_fp = u_fp + du_fp
+                v_fp = v_fp + dv_fp
+                z_idx = z_idx + 1
+                p = p + 4
+            }
+
+            x = x + seg
+            cur_iz = max_f64(cur_iz + d_iz_dx * seg.to_f64(), 0.000001)
+            su_cur = su_next
+            sv_cur = sv_next
+        }
+    }
+}
+
+priv fn sky_uv_at(base_dx: f64, base_dy: f64, base_dz: f64, right: Vec3, kx: f64) -> (f64, f64) {
+    let dx = base_dx + right.x * kx
+    let dy = base_dy + right.y * kx
+    let dz = (base_dz + right.z * kx) * 3.0
+    let len = det_sqrt(dx * dx + dy * dy + dz * dz)
+    if len < 0.0001 {
+        return (0.0, 0.0)
+    }
+    let scale = 378.0 / len // 6 * 63 (authentic Quake sky dome projection)
+    (dx * scale, dy * scale)
+}
+
+priv fn raster_tri_flat(
+    a: ScreenVert,
+    b: ScreenVert,
+    c: ScreenVert,
+    r: u8,
+    g: u8,
+    bl: u8,
+    mut scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    let (v0, v1, v2) = sort_tri_verts(a, b, c)
+
+    let total_dy = v2.sy - v0.sy
+    if total_dy < 0.001 { return }
+    let area = (v1.sx - v0.sx) * (v2.sy - v0.sy) - (v2.sx - v0.sx) * (v1.sy - v0.sy)
+    if abs_f64(area) < 0.01 { return }
+    let d_iz_dx = ((v1.inv_z - v0.inv_z) * (v2.sy - v0.sy) - (v2.inv_z - v0.inv_z) * (v1.sy - v0.sy)) / area
+
+    let y_start = clamp_i64(ceil_i64(v0.sy - 0.5), 0, VIEW_H_I64)
+    let y_end = clamp_i64(ceil_i64(v2.sy - 0.5), 0, VIEW_H_I64)
+    let inv_dy20 = 1.0 / total_dy
+    let dy_top = v1.sy - v0.sy
+    let dy_bot = v2.sy - v1.sy
+
+    for yi in y_start..y_end {
+        let y = yi.to_u64()
+        let py = yi.to_f64() + 0.5
+        let t_long = clamp_f64((py - v0.sy) * inv_dy20, 0.0, 1.0)
+        let x_long = v0.sx + (v2.sx - v0.sx) * t_long
+        let iz_long = v0.inv_z + (v2.inv_z - v0.inv_z) * t_long
+
+        let x_short: f64 = 0.0
+        let iz_short: f64 = 0.0
+        if py < v1.sy && dy_top > 0.0001 {
+            let t_s = clamp_f64((py - v0.sy) / dy_top, 0.0, 1.0)
+            x_short = v0.sx + (v1.sx - v0.sx) * t_s
+            iz_short = v0.inv_z + (v1.inv_z - v0.inv_z) * t_s
+        } else if dy_bot > 0.0001 {
+            let t_s = clamp_f64((py - v1.sy) / dy_bot, 0.0, 1.0)
+            x_short = v1.sx + (v2.sx - v1.sx) * t_s
+            iz_short = v1.inv_z + (v2.inv_z - v1.inv_z) * t_s
+        } else {
+            continue
+        }
+
+        let xl = x_long
+        let xr = x_short
+        let izl = iz_long
+        if xl > xr {
+            xl = x_short
+            xr = x_long
+            izl = iz_short
+        }
+        let x0_i = clamp_i64(ceil_i64(xl - 0.5), 0, SCREEN_W_I64)
+        let x1_i = clamp_i64(ceil_i64(xr - 0.5), 0, SCREEN_W_I64)
+        if x0_i >= x1_i { continue }
+
+        let dx_sub = (x0_i.to_f64() + 0.5) - xl
+        let pix_iz = izl + d_iz_dx * dx_sub
+        let z_idx = y * SCREEN_W + x0_i.to_u64()
+        let p = z_idx * 4
+        let count = (x1_i - x0_i).to_u64()
+        for _ in 0..count {
+            if pix_iz > scratch.zbuf[z_idx] {
+                scratch.zbuf[z_idx] = pix_iz
+                fb.rgba[p] = r
+                fb.rgba[p + 1] = g
+                fb.rgba[p + 2] = bl
+            }
+            pix_iz = pix_iz + d_iz_dx
+            z_idx = z_idx + 1
+            p = p + 4
+        }
+    }
+}
+
+priv fn render_world_entity(
+    models: Vec<MdlModel>,
+    ent: RenderEntity,
+    cam: CameraCtx,
+    mut scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    if ent.model_id < 0 || ent.model_id.to_u64() >= models.len() {
+        render_fallback_entity(ent, cam, mut scratch, mut fb)
+        return
+    }
+    let mdl = models[ent.model_id.to_u64()]
+    if mdl.frames.is_empty() || mdl.tris.is_empty() || mdl.skins.is_empty() {
+        render_fallback_entity(ent, cam, mut scratch, mut fb)
+        return
+    }
+
+    let scale = if ent.scale > 0.01 { ent.scale } else { 1.0 }
+    let radius = max_f64(mdl.bounding_radius * scale, 32.0)
+    // Frustum sphere check
+    let rel = ent.origin.sub(cam.pos)
+    let cz_center = rel.dot(cam.fwd)
+    if cz_center + radius < NEAR_Z {
+        return
+    }
+    let cx_center = rel.dot(cam.right)
+    let cy_center = rel.dot(cam.up)
+    if abs_f64(cx_center) - radius > cz_center + radius {
+        return
+    }
+    if abs_f64(cy_center) - radius > cz_center * TOP_SLOPE + radius {
+        return
+    }
+
+    let frame_idx = ent.frame % mdl.frames.len()
+    let skin_idx = ent.skin % mdl.skins.len()
+    let frame = mdl.frames[frame_idx]
+    let skin = mdl.skins[skin_idx]
+    let sw = mdl.skin_width.to_u64()
+    let sh = mdl.skin_height.to_u64()
+    if sw == 0 || sh == 0 || skin.len() < sw * sh {
+        return
+    }
+
+    // Entity local axes (Quake MDL: +X forward, +Y left, +Z up)
+    let eb = angles_to_basis(ent.yaw, ent.pitch, 0.0)
+    let ex = eb.forward
+    let ey = eb.right.neg() // left = -right
+    let ez = eb.up
+
+    // Directional light vector in world space
+    let light_dir = vec3(0.45, 0.35, 0.82)
+    let base_cm: f64 = if ent.fullbright { 8.0 } else { 30.0 }
+
+    scratch.mdl_cam.clear()
+    for v in frame.verts {
+        let lp = v.pos.scale(scale)
+        let wp = ent.origin.add(ex.scale(lp.x)).add(ey.scale(lp.y)).add(ez.scale(lp.z))
+        let d = wp.sub(cam.pos)
+        let cx = d.dot(cam.right)
+        let cy = d.dot(cam.up)
+        let cz = d.dot(cam.fwd)
+
+        let n_local = mdl_normal(v.normal_idx)
+        let n_world = ex.scale(n_local.x).add(ey.scale(n_local.y)).add(ez.scale(n_local.z))
+        let ndotl = n_world.dot(light_dir)
+        let shade_cm = if ent.fullbright {
+            clamp_f64(8.0 - ndotl * 6.0, 0.0, 20.0)
+        } else {
+            clamp_f64(base_cm - ndotl * 18.0, 6.0, 54.0)
+        }
+        scratch.mdl_cam.push(ClipVert { cx, cy, cz, s: 0.0, t: 0.0, shade: shade_cm })
+    }
+
+    raster_mdl_tris(mdl, skin, sw, sh, NEAR_Z, 0.0, mut scratch, mut fb)
+}
+
+priv fn render_view_weapon(
+    models: Vec<MdlModel>,
+    vw: RenderViewWeapon,
+    time: f64,
+    mut scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    if vw.model_id < 0 || vw.model_id.to_u64() >= models.len() {
+        return
+    }
+    let mdl = models[vw.model_id.to_u64()]
+    if mdl.frames.is_empty() || mdl.tris.is_empty() || mdl.skins.is_empty() {
+        return
+    }
+    let frame_idx = vw.frame % mdl.frames.len()
+    let skin_idx = vw.skin % mdl.skins.len()
+    let frame = mdl.frames[frame_idx]
+    let skin = mdl.skins[skin_idx]
+    let sw = mdl.skin_width.to_u64()
+    let sh = mdl.skin_height.to_u64()
+    if sw == 0 || sh == 0 || skin.len() < sw * sh {
+        return
+    }
+
+    // View weapon lives in camera-local Quake coordinates: +X forward, +Y left, +Z up.
+    // Depth bias `2.0` puts viewmodel strictly in front of all world geometry (world inv_z <= 0.5)
+    // while preserving exact self-occlusion between weapon triangles!
+    let kick_c = det_cos(vw.kick_pitch)
+    let kick_s = det_sin(vw.kick_pitch)
+    let idle_bob = det_sin(time * 3.0) * 0.18
+    let base_cm: f64 = if vw.muzzle_flash { 6.0 } else { 24.0 }
+    let light_dir = vec3(-0.3, 0.4, 0.86)
+
+    scratch.mdl_cam.clear()
+    for v in frame.verts {
+        let lx = v.pos.x
+        let ly = v.pos.y
+        let lz = v.pos.z
+        // Apply slight recoil pitch rotation around camera right axis
+        let rx = lx * kick_c - lz * kick_s
+        let rz = lx * kick_s + lz * kick_c
+        let cx = -ly + vw.bob_x * 0.15
+        let cy = rz + 1.6 + vw.bob_y * 0.15 + idle_bob
+        let cz = rx
+
+        let n = mdl_normal(v.normal_idx)
+        let ndotl = n.dot(light_dir)
+        let shade_cm = if vw.muzzle_flash {
+            clamp_f64(6.0 - ndotl * 6.0, 0.0, 16.0)
+        } else {
+            clamp_f64(base_cm - ndotl * 14.0, 4.0, 48.0)
+        }
+        scratch.mdl_cam.push(ClipVert { cx, cy, cz, s: 0.0, t: 0.0, shade: shade_cm })
+    }
+
+    raster_mdl_tris(mdl, skin, sw, sh, VIEWMODEL_NEAR_Z, 2.0, mut scratch, mut fb)
+}
+
+priv fn raster_mdl_tris(
+    mdl: MdlModel,
+    skin: Vec<u8>,
+    sw: u64,
+    sh: u64,
+    near_z: f64,
+    z_bias: f64,
+    mut scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    let nv_total = scratch.mdl_cam.len()
+    let nst = mdl.stverts.len()
+    let half_sw = (sw / 2).to_f64()
+    let sw_max = (sw - 1).to_f64()
+    let sh_max = (sh - 1).to_f64()
+
+    for tri in mdl.tris {
+        let i0 = tri.v0.to_u64()
+        let i1 = tri.v1.to_u64()
+        let i2 = tri.v2.to_u64()
+        if i0 >= nv_total || i1 >= nv_total || i2 >= nv_total {
+            continue
+        }
+        if i0 >= nst || i1 >= nst || i2 >= nst {
+            continue
+        }
+        let c0 = scratch.mdl_cam[i0]
+        let c1 = scratch.mdl_cam[i1]
+        let c2 = scratch.mdl_cam[i2]
+        if c0.cz < near_z && c1.cz < near_z && c2.cz < near_z {
+            continue
+        }
+
+        let st0 = mdl.stverts[i0]
+        let st1 = mdl.stverts[i1]
+        let st2 = mdl.stverts[i2]
+        // Authentic Quake MDL seam rule: back-facing onseam vertices shift s by +skin_width/2.
+        let s0 = st0.s.to_f64() + (if !tri.faces_front && st0.onseam { half_sw } else { 0.0 })
+        let s1 = st1.s.to_f64() + (if !tri.faces_front && st1.onseam { half_sw } else { 0.0 })
+        let s2 = st2.s.to_f64() + (if !tri.faces_front && st2.onseam { half_sw } else { 0.0 })
+
+        let cv0 = ClipVert { cx: c0.cx, cy: c0.cy, cz: c0.cz, s: s0, t: st0.t.to_f64(), shade: c0.shade }
+        let cv1 = ClipVert { cx: c1.cx, cy: c1.cy, cz: c1.cz, s: s1, t: st1.t.to_f64(), shade: c1.shade }
+        let cv2 = ClipVert { cx: c2.cx, cy: c2.cy, cz: c2.cz, s: s2, t: st2.t.to_f64(), shade: c2.shade }
+
+        // Fast path when triangle is strictly inside near plane & screen bounds
+        let needs_clip = cv0.cz < near_z || cv1.cz < near_z || cv2.cz < near_z
+            || abs_f64(cv0.cx) > cv0.cz || abs_f64(cv1.cx) > cv1.cz || abs_f64(cv2.cx) > cv2.cz
+            || abs_f64(cv0.cy) > cv0.cz * TOP_SLOPE || abs_f64(cv1.cy) > cv1.cz * TOP_SLOPE || abs_f64(cv2.cy) > cv2.cz * TOP_SLOPE
+
+        if !needs_clip {
+            let p0 = project_mdl_vert(cv0, z_bias)
+            let p1 = project_mdl_vert(cv1, z_bias)
+            let p2 = project_mdl_vert(cv2, z_bias)
+            raster_tri_mdl(skin, sw, sh, sw_max, sh_max, p0, p1, p2, mut scratch, mut fb)
+        } else {
+            scratch.clip_a.clear()
+            scratch.clip_a.push(cv0)
+            scratch.clip_a.push(cv1)
+            scratch.clip_a.push(cv2)
+            clip_poly_near(scratch.clip_a, near_z, mut scratch.clip_b)
+            if scratch.clip_b.len() < 3 { continue }
+            clip_poly_plane(scratch.clip_b, 0, mut scratch.clip_a)
+            if scratch.clip_a.len() < 3 { continue }
+            clip_poly_plane(scratch.clip_a, 1, mut scratch.clip_b)
+            if scratch.clip_b.len() < 3 { continue }
+            clip_poly_plane(scratch.clip_b, 2, mut scratch.clip_a)
+            if scratch.clip_a.len() < 3 { continue }
+            clip_poly_plane(scratch.clip_a, 3, mut scratch.clip_b)
+            let n = scratch.clip_b.len()
+            if n < 3 { continue }
+            let p0 = project_mdl_vert(scratch.clip_b[0], z_bias)
+            for k in 1..(n - 1) {
+                let p1 = project_mdl_vert(scratch.clip_b[k], z_bias)
+                let p2 = project_mdl_vert(scratch.clip_b[k + 1], z_bias)
+                raster_tri_mdl(skin, sw, sh, sw_max, sh_max, p0, p1, p2, mut scratch, mut fb)
+            }
+        }
+    }
+}
+
+priv fn project_mdl_vert(cv: ClipVert, z_bias: f64) -> ScreenVert {
+    let inv_z_raw = 1.0 / cv.cz
+    ScreenVert {
+        sx: clamp_f64(HALF_W + cv.cx * PROJ_X * inv_z_raw, 0.0, SCREEN_W.to_f64())
+        sy: clamp_f64(HALF_H - cv.cy * PROJ_Y * inv_z_raw, 0.0, VIEW_H.to_f64())
+        inv_z: inv_z_raw + z_bias
+        u_oz: cv.s * inv_z_raw
+        v_oz: cv.t * inv_z_raw
+        shade: cv.shade
+    }
+}
+
+priv fn raster_tri_mdl(
+    skin: Vec<u8>,
+    sw: u64,
+    sh: u64,
+    sw_max: f64,
+    sh_max: f64,
+    a: ScreenVert,
+    b: ScreenVert,
+    c: ScreenVert,
+    mut scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    let (v0, v1, v2) = sort_tri_verts(a, b, c)
+
+    let total_dy = v2.sy - v0.sy
+    if total_dy < 0.001 { return }
+    let area = (v1.sx - v0.sx) * (v2.sy - v0.sy) - (v2.sx - v0.sx) * (v1.sy - v0.sy)
+    if abs_f64(area) < 0.01 { return }
+    let inv_area = 1.0 / area
+    let dy20 = v2.sy - v0.sy
+    let dy10 = v1.sy - v0.sy
+
+    let d_iz_dx = ((v1.inv_z - v0.inv_z) * dy20 - (v2.inv_z - v0.inv_z) * dy10) * inv_area
+    let d_uoz_dx = ((v1.u_oz - v0.u_oz) * dy20 - (v2.u_oz - v0.u_oz) * dy10) * inv_area
+    let d_voz_dx = ((v1.v_oz - v0.v_oz) * dy20 - (v2.v_oz - v0.v_oz) * dy10) * inv_area
+    let d_sh_dx = ((v1.shade - v0.shade) * dy20 - (v2.shade - v0.shade) * dy10) * inv_area
+
+    // Detect viewmodel z_bias (> 1.5 means viewmodel depth range [2.0..3.0])
+    let z_bias: f64 = if v0.inv_z > 1.5 { 2.0 } else { 0.0 }
+
+    let y_start = clamp_i64(ceil_i64(v0.sy - 0.5), 0, VIEW_H_I64)
+    let y_end = clamp_i64(ceil_i64(v2.sy - 0.5), 0, VIEW_H_I64)
+    if y_start >= y_end { return }
+
+    let inv_dy20 = 1.0 / total_dy
+    let dy_top = v1.sy - v0.sy
+    let dy_bot = v2.sy - v1.sy
+    let sw_i = (sw - 1).to_i64()
+    let sh_i = (sh - 1).to_i64()
+
+    for yi in y_start..y_end {
+        let y = yi.to_u64()
+        let py = yi.to_f64() + 0.5
+        let t_long = clamp_f64((py - v0.sy) * inv_dy20, 0.0, 1.0)
+        let x_long = v0.sx + (v2.sx - v0.sx) * t_long
+        let iz_long = v0.inv_z + (v2.inv_z - v0.inv_z) * t_long
+        let uoz_long = v0.u_oz + (v2.u_oz - v0.u_oz) * t_long
+        let voz_long = v0.v_oz + (v2.v_oz - v0.v_oz) * t_long
+        let sh_long = v0.shade + (v2.shade - v0.shade) * t_long
+
+        let x_short: f64 = 0.0
+        let iz_short: f64 = 0.0
+        let uoz_short: f64 = 0.0
+        let voz_short: f64 = 0.0
+        let sh_short: f64 = 0.0
+        if py < v1.sy && dy_top > 0.0001 {
+            let t_s = clamp_f64((py - v0.sy) / dy_top, 0.0, 1.0)
+            x_short = v0.sx + (v1.sx - v0.sx) * t_s
+            iz_short = v0.inv_z + (v1.inv_z - v0.inv_z) * t_s
+            uoz_short = v0.u_oz + (v1.u_oz - v0.u_oz) * t_s
+            voz_short = v0.v_oz + (v1.v_oz - v0.v_oz) * t_s
+            sh_short = v0.shade + (v1.shade - v0.shade) * t_s
+        } else if dy_bot > 0.0001 {
+            let t_s = clamp_f64((py - v1.sy) / dy_bot, 0.0, 1.0)
+            x_short = v1.sx + (v2.sx - v1.sx) * t_s
+            iz_short = v1.inv_z + (v2.inv_z - v1.inv_z) * t_s
+            uoz_short = v1.u_oz + (v2.u_oz - v1.u_oz) * t_s
+            voz_short = v1.v_oz + (v2.v_oz - v1.v_oz) * t_s
+            sh_short = v1.shade + (v2.shade - v1.shade) * t_s
+        } else {
+            continue
+        }
+
+        let xl = x_long
+        let xr = x_short
+        let izl = iz_long
+        let uozl = uoz_long
+        let vozl = voz_long
+        let shl = sh_long
+        if xl > xr {
+            xl = x_short
+            xr = x_long
+            izl = iz_short
+            uozl = uoz_short
+            vozl = voz_short
+            shl = sh_short
+        }
+
+        let x0_i = clamp_i64(ceil_i64(xl - 0.5), 0, SCREEN_W_I64)
+        let x1_i = clamp_i64(ceil_i64(xr - 0.5), 0, SCREEN_W_I64)
+        if x0_i >= x1_i { continue }
+
+        let x = x0_i.to_u64()
+        let x1 = x1_i.to_u64()
+        let dx_sub = (x0_i.to_f64() + 0.5) - xl
+        let cur_iz = izl + d_iz_dx * dx_sub
+        let cur_uoz = uozl + d_uoz_dx * dx_sub
+        let cur_voz = vozl + d_voz_dx * dx_sub
+        let cur_sh = shl + d_sh_dx * dx_sub
+
+        let raw_iz_cur = max_f64(cur_iz - z_bias, 0.000001)
+        let z_cur = 1.0 / raw_iz_cur
+        let u_cur = clamp_f64(cur_uoz * z_cur, 0.0, sw_max)
+        let v_cur = clamp_f64(cur_voz * z_cur, 0.0, sh_max)
+        let row_base = y * SCREEN_W
+
+        while x < x1 {
+            let rem = x1 - x
+            let seg = if rem > SPAN_SUBDIV { SPAN_SUBDIV } else { rem }
+            let seg_f = seg.to_f64()
+            let next_iz = cur_iz + d_iz_dx * seg_f
+            let next_uoz = cur_uoz + d_uoz_dx * seg_f
+            let next_voz = cur_voz + d_voz_dx * seg_f
+            let next_sh = cur_sh + d_sh_dx * seg_f
+
+            let raw_iz_next = max_f64(next_iz - z_bias, 0.000001)
+            let z_next = 1.0 / raw_iz_next
+            let u_next = clamp_f64(next_uoz * z_next, 0.0, sw_max)
+            let v_next = clamp_f64(next_voz * z_next, 0.0, sh_max)
+
+            let inv_seg = 1.0 / seg_f
+            let u_fp = floor_i64(u_cur * 65536.0)
+            let v_fp = floor_i64(v_cur * 65536.0)
+            let du_fp = floor_i64((u_next - u_cur) * inv_seg * 65536.0)
+            let dv_fp = floor_i64((v_next - v_cur) * inv_seg * 65536.0)
+            let sh_fp = floor_i64(cur_sh * 65536.0)
+            let dsh_fp = floor_i64((next_sh - cur_sh) * inv_seg * 65536.0)
+
+            let pix_iz = cur_iz
+            let z_idx = row_base + x
+            let p = z_idx * 4
+
+            for _ in 0..seg {
+                if pix_iz > scratch.zbuf[z_idx] {
+                    scratch.zbuf[z_idx] = pix_iz
+                    let tx = clamp_i64(u_fp >> 16, 0, sw_i).to_u64()
+                    let ty = clamp_i64(v_fp >> 16, 0, sh_i).to_u64()
+                    let raw = skin[ty * sw + tx].to_u64()
+                    let cm_row = clamp_i64(sh_fp >> 16, 0, 63).to_u64()
+                    let rgb = scratch.shaded_rgb[(cm_row << 8) + raw]
+                    fb.rgba[p] = (rgb & 255).to_u8()
+                    fb.rgba[p + 1] = ((rgb >> 8) & 255).to_u8()
+                    fb.rgba[p + 2] = ((rgb >> 16) & 255).to_u8()
+                }
+                pix_iz = pix_iz + d_iz_dx
+                u_fp = u_fp + du_fp
+                v_fp = v_fp + dv_fp
+                sh_fp = sh_fp + dsh_fp
+                z_idx = z_idx + 1
+                p = p + 4
+            }
+
+            x = x + seg
+            cur_iz = next_iz
+            cur_uoz = next_uoz
+            cur_voz = next_voz
+            cur_sh = next_sh
+            u_cur = u_next
+            v_cur = v_next
+        }
+    }
+}
+
+/// Fallback billboard/diamond marker when an entity has no `.mdl` assigned.
+priv fn render_fallback_entity(
+    ent: RenderEntity,
+    cam: CameraCtx,
+    mut scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    let d = ent.origin.sub(cam.pos)
+    let cz = d.dot(cam.fwd)
+    if cz < NEAR_Z { return }
+    let cx = d.dot(cam.right)
+    let cy = d.dot(cam.up)
+    let inv_z = 1.0 / cz
+    let sx = HALF_W + cx * PROJ_X * inv_z
+    let sy = HALF_H - cy * PROJ_Y * inv_z
+    let rad = clamp_f64(14.0 * ent.scale * PROJ_Y * inv_z, 2.0, 40.0)
+    if sx + rad < 0.0 || sx - rad >= SCREEN_W.to_f64() || sy + rad < 0.0 || sy - rad >= VIEW_H.to_f64() {
+        return
+    }
+    let (r, g, b) = fallback_entity_color(ent.fallback_kind)
+    let top = ScreenVert { sx, sy: clamp_f64(sy - rad, 0.0, VIEW_H.to_f64()), inv_z, u_oz: 0.0, v_oz: 0.0, shade: 0.0 }
+    let bot = ScreenVert { sx, sy: clamp_f64(sy + rad, 0.0, VIEW_H.to_f64()), inv_z, u_oz: 0.0, v_oz: 0.0, shade: 0.0 }
+    let lft = ScreenVert { sx: clamp_f64(sx - rad * 0.7, 0.0, SCREEN_W.to_f64()), sy: clamp_f64(sy, 0.0, VIEW_H.to_f64()), inv_z, u_oz: 0.0, v_oz: 0.0, shade: 0.0 }
+    let rgt = ScreenVert { sx: clamp_f64(sx + rad * 0.7, 0.0, SCREEN_W.to_f64()), sy: clamp_f64(sy, 0.0, VIEW_H.to_f64()), inv_z, u_oz: 0.0, v_oz: 0.0, shade: 0.0 }
+    raster_tri_flat(top, lft, rgt, r, g, b, mut scratch, mut fb)
+    raster_tri_flat(bot, rgt, lft, r / 2 + 20, g / 2 + 20, b / 2 + 20, mut scratch, mut fb)
+}
+
+priv fn fallback_entity_color(kind: u8) -> (u8, u8, u8) {
+    if kind == 1 { return (220, 72, 56) } // enemy
+    if kind == 2 { return (245, 192, 64) } // rocket/projectile
+    if kind == 3 { return (72, 210, 96) } // health/armor pickup
+    (180, 150, 110)
+}
+
+/// Authentic Quake underwater viewport sinusoidal distortion + tint.
+priv fn apply_underwater_warp(
+    contents: i32,
+    time: f64,
+    mut scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    // Copy viewport RGB into scratch.warp_rgb
+    for i in 0..VIEW_PIXELS {
+        let sp = i * 4
+        let dp = i * 3
+        scratch.warp_rgb[dp] = fb.rgba[sp]
+        scratch.warp_rgb[dp + 1] = fb.rgba[sp + 1]
+        scratch.warp_rgb[dp + 2] = fb.rgba[sp + 2]
+    }
+    for y in 0..VIEW_H {
+        let ang = y.to_f64() * 0.09 + time * 4.0
+        scratch.warp_x_off[y] = floor_i64(det_sin(ang) * 3.0)
+    }
+    for x in 0..SCREEN_W {
+        let ang = x.to_f64() * 0.07 + time * 3.5
+        scratch.warp_y_off[x] = floor_i64(det_sin(ang) * 2.5)
+    }
+
+    let (tr, tg, tb, strength): (i64, i64, i64, i64) = if contents == CONTENTS_LAVA {
+        (210, 56, 18, 128)
+    } else if contents == CONTENTS_SLIME {
+        (42, 136, 36, 108)
+    } else {
+        (36, 78, 122, 96)
+    }
+    let inv_s = 256 - strength
+
+    for y in 0..VIEW_H {
+        let ox = scratch.warp_x_off[y]
+        let dst_row = y * SCREEN_W
+        let yi = y.to_i64()
+        for x in 0..SCREEN_W {
+            let sx = clamp_i64(x.to_i64() + ox, 0, SCREEN_W_I64 - 1).to_u64()
+            let sy = clamp_i64(yi + scratch.warp_y_off[x], 0, VIEW_H_I64 - 1).to_u64()
+            let sp = (sy * SCREEN_W + sx) * 3
+            let dp = (dst_row + x) * 4
+            let r = (scratch.warp_rgb[sp].to_i64() * inv_s + tr * strength) >> 8
+            let g = (scratch.warp_rgb[sp + 1].to_i64() * inv_s + tg * strength) >> 8
+            let b = (scratch.warp_rgb[sp + 2].to_i64() * inv_s + tb * strength) >> 8
+            fb.rgba[dp] = clamp_u8_i64(r)
+            fb.rgba[dp + 1] = clamp_u8_i64(g)
+            fb.rgba[dp + 2] = clamp_u8_i64(b)
+        }
+    }
+}
+
+priv fn apply_screen_flash(pain_flash: f64, pickup_flash: f64, mut fb: Framebuffer) -> () {
+    let pain = clamp_f64(pain_flash, 0.0, 1.0)
+    let pickup = clamp_f64(pickup_flash, 0.0, 1.0)
+    let (tr, tg, tb, strength): (i64, i64, i64, i64) = if pain >= pickup {
+        (225, 22, 18, clamp_i64(floor_i64(pain * 140.0), 16, 148))
+    } else {
+        (240, 206, 68, clamp_i64(floor_i64(pickup * 104.0), 14, 108))
+    }
+    let inv_s = 256 - strength
+    for i in 0..VIEW_PIXELS {
+        let p = i * 4
+        let r = (fb.rgba[p].to_i64() * inv_s + tr * strength) >> 8
+        let g = (fb.rgba[p + 1].to_i64() * inv_s + tg * strength) >> 8
+        let b = (fb.rgba[p + 2].to_i64() * inv_s + tb * strength) >> 8
+        fb.rgba[p] = clamp_u8_i64(r)
+        fb.rgba[p + 1] = clamp_u8_i64(g)
+        fb.rgba[p + 2] = clamp_u8_i64(b)
+    }
+}
+
+priv fn draw_crosshair(mut fb: Framebuffer) -> () {
+    let cx = SCREEN_W / 2
+    let cy = VIEW_H / 2
+    fb.set_pixel(cx, cy, 240, 210, 120)
+    for d in 2..5 {
+        fb.set_pixel(cx + d, cy, 220, 180, 96)
+        fb.set_pixel(cx - d, cy, 220, 180, 96)
+        fb.set_pixel(cx, cy + d, 220, 180, 96)
+        fb.set_pixel(cx, cy - d, 220, 180, 96)
+    }
+}
+
+priv fn draw_viewport_overlays(hud: HudState, scratch: RenderScratch, mut fb: Framebuffer) -> () {
+    // Compact weapon slot strip [1..5] at bottom-right just above status bar
+    let bx: u64 = 246
+    let by: u64 = VIEW_H - 11
+    for slot in 1..=5 {
+        let bit: u32 = 1 << slot.to_u32()
+        let owned = (hud.owned_weapons & bit) != 0
+        let active = hud.active_weapon.to_u64() == slot
+        let x = bx + (slot - 1) * 14
+        if active {
+            draw_rect(x, by, 12, 9, 138, 72, 24, mut fb)
+            draw_rect_outline(x, by, 12, 9, 245, 204, 88, mut fb)
+            draw_glyph_3x5(x + 4, by + 2, ('0' + slot.to_u8()), 255, 246, 210, mut fb)
+        } else if owned {
+            draw_rect(x, by, 12, 9, 44, 38, 34, mut fb)
+            draw_rect_outline(x, by, 12, 9, 118, 96, 72, mut fb)
+            draw_glyph_3x5(x + 4, by + 2, ('0' + slot.to_u8()), 205, 178, 122, mut fb)
+        } else {
+            draw_rect(x, by, 12, 9, 26, 24, 24, mut fb)
+            draw_glyph_3x5(x + 4, by + 2, ('0' + slot.to_u8()), 84, 78, 72, mut fb)
+        }
+    }
+
+    // Subtle level name in top-left corner
+    if !hud.level_name.is_empty() {
+        draw_hud_text(5, 4, hud.level_name, scratch, 212, 184, 120, mut fb)
+    }
+
+    // Transient centered pickup/trigger message
+    if hud.message_timer > 0.0 && !hud.message.is_empty() {
+        let char_w: u64 = if scratch.hud_pics.conchars >= 0 { 8 } else { 5 }
+        let msg_w = min_u64(hud.message.len() * char_w, SCREEN_W - 8)
+        let mx = (SCREEN_W - msg_w) / 2
+        draw_hud_text(mx, 16, hud.message, scratch, 248, 224, 148, mut fb)
+    }
+}
+
+priv fn draw_status_bar(hud: HudState, scratch: RenderScratch, mut fb: Framebuffer) -> () {
+    let hc = scratch.hud_pics
+    if hc.sbar >= 0 && hc.sbar.to_u64() < hc.pics.len() {
+        // Authentic Quake 1 WAD2 status bar (320x24 at y=176..200)
+        blit_qpic_id(hc, hc.sbar, 0, VIEW_H_I64, scratch.base_rgb, mut fb)
+
+        // Armor icon + 3-digit value
+        if hud.armor > 0 {
+            let a_idx: u64 = if hud.armor_type == 3 {
+                2
+            } else if hud.armor_type == 2 {
+                1
+            } else {
+                0
+            }
+            blit_qpic_id(hc, hc.armor[a_idx], 0, VIEW_H_I64, scratch.base_rgb, mut fb)
+        }
+        draw_qpic_num(hc, max_i64(hud.armor.to_i64(), 0), 24, VIEW_H_I64, hud.armor <= 25 && hud.armor > 0, scratch.base_rgb, mut fb)
+
+        // Ranger face at (112, 176): FACE1 (idx 0) = healthy 80..100, FACE5 (idx 4) = critical <20
+        let health_clamped = clamp_i64(hud.health.to_i64(), 0, 999)
+        let f_idx: u64 = if health_clamped >= 80 {
+            0
+        } else if health_clamped >= 60 {
+            1
+        } else if health_clamped >= 40 {
+            2
+        } else if health_clamped >= 20 {
+            3
+        } else {
+            4
+        }
+        let face_pid = if hud.pain_flash > 0.1 || !hud.alive { hc.face_p[f_idx] } else { hc.face[f_idx] }
+        let final_face = if face_pid >= 0 { face_pid } else { hc.face[f_idx] }
+        blit_qpic_id(hc, final_face, 112, VIEW_H_I64, scratch.base_rgb, mut fb)
+
+        // Health 3-digit value at (136, 176)
+        draw_qpic_num(hc, health_clamped, 136, VIEW_H_I64, health_clamped <= 25, scratch.base_rgb, mut fb)
+
+        // Active ammo icon at (224, 176) + 3-digit value at (248, 176)
+        let ammo_icon_idx: i32 = if hud.active_weapon == 2 || hud.active_weapon == 3 {
+            hc.ammo[0] // shells
+        } else if hud.active_weapon == 4 {
+            hc.ammo[1] // nails
+        } else if hud.active_weapon == 5 {
+            hc.ammo[2] // rockets
+        } else if hud.active_weapon >= 6 {
+            hc.ammo[3] // cells
+        } else {
+            -1 // axe uses no ammo
+        }
+        if ammo_icon_idx >= 0 {
+            blit_qpic_id(hc, ammo_icon_idx, 224, VIEW_H_I64, scratch.base_rgb, mut fb)
+        }
+        if hud.ammo >= 0 {
+            draw_qpic_num(hc, hud.ammo.to_i64(), 248, VIEW_H_I64, hud.ammo <= 10, scratch.base_rgb, mut fb)
+        }
+        return
+    }
+
+    // Crisp Quake gothic bronze/stone status bar fallback for built-in demo mode
+    for y in VIEW_H..SCREEN_H {
+        let is_top = y == VIEW_H
+        let is_bot = y == SCREEN_H - 1
+        for x in 0..SCREEN_W {
+            let is_edge = x == 0 || x == SCREEN_W - 1
+            let is_div = x == 104 || x == 216
+            if is_top {
+                fb.set_pixel(x, y, 134, 98, 62)
+            } else if is_bot || is_edge {
+                fb.set_pixel(x, y, 24, 20, 18)
+            } else if is_div {
+                fb.set_pixel(x, y, 30, 24, 20)
+            } else {
+                let grain = (((x * 11 + y * 17) ^ (x >> 2)) % 14).to_u8()
+                fb.set_pixel(x, y, 52 + grain, 44 + grain, 38 + grain)
+            }
+        }
+    }
+
+    // Armor panel
+    draw_text_3x5(10, 180, "ARMOR", 184, 152, 108, mut fb)
+    let (ar, ag, ab): (u8, u8, u8) = if hud.armor_type == 3 {
+        (232, 72, 58)
+    } else if hud.armor_type == 2 {
+        (238, 204, 68)
+    } else if hud.armor_type == 1 {
+        (82, 208, 96)
+    } else {
+        (164, 158, 148)
+    }
+    draw_num_large(12, 188, max_i64(hud.armor.to_i64(), 0), ar, ag, ab, mut fb)
+
+    // Health panel + Ranger visor badge
+    draw_rect(112, 180, 16, 16, 68, 54, 42, mut fb)
+    draw_rect_outline(112, 180, 16, 16, 152, 118, 76, mut fb)
+    let visor_r: u8 = if !hud.alive || hud.health <= 25 { 210 } else { 196 }
+    let visor_g: u8 = if !hud.alive || hud.health <= 25 { 46 } else { 152 }
+    draw_rect(115, 184, 10, 4, visor_r, visor_g, 52, mut fb)
+    draw_rect(116, 190, 8, 3, 128, 102, 76, mut fb)
+
+    draw_text_3x5(136, 180, "HEALTH", 184, 152, 108, mut fb)
+    let disp_hp = max_i64(hud.health.to_i64(), 0)
+    let (hr, hg, hb): (u8, u8, u8) = if disp_hp <= 25 { (238, 66, 52) } else { (240, 214, 142) }
+    draw_num_large(138, 188, disp_hp, hr, hg, hb, mut fb)
+
+    // Ammo panel
+    draw_text_3x5(226, 180, "AMMO", 184, 152, 108, mut fb)
+    if hud.ammo >= 0 {
+        let (mr, mg, mb): (u8, u8, u8) = if hud.ammo <= 10 { (238, 66, 52) } else { (240, 214, 142) }
+        draw_num_large(228, 188, hud.ammo.to_i64(), mr, mg, mb, mut fb)
+    } else {
+        draw_text_3x5(228, 190, "AXE", 214, 186, 132, mut fb)
+    }
+}
+
+priv fn blit_qpic_id(
+    hc: HudPicCache,
+    pic_id: i32,
+    dst_x: i64,
+    dst_y: i64,
+    base_rgb: Vec<u32>,
+    mut fb: Framebuffer
+) -> () {
+    if pic_id < 0 || pic_id.to_u64() >= hc.pics.len() {
+        return
+    }
+    let pic = hc.pics[pic_id.to_u64()]
+    let pw = pic.width.to_u64()
+    let ph = pic.height.to_u64()
+    if pw == 0 || ph == 0 || pic.pixels.len() < pw * ph {
+        return
+    }
+    for py in 0..ph {
+        let sy = dst_y + py.to_i64()
+        if sy < 0 || sy >= SCREEN_H.to_i64() { continue }
+        let src_row = py * pw
+        let dst_row = sy.to_u64() * SCREEN_W
+        for px in 0..pw {
+            let sx = dst_x + px.to_i64()
+            if sx < 0 || sx >= SCREEN_W_I64 { continue }
+            let raw = pic.pixels[src_row + px]
+            if raw == 255 { continue } // Quake WAD2 qpic transparency index
+            let rgb = base_rgb[raw.to_u64()]
+            let p = (dst_row + sx.to_u64()) * 4
+            fb.rgba[p] = (rgb & 255).to_u8()
+            fb.rgba[p + 1] = ((rgb >> 8) & 255).to_u8()
+            fb.rgba[p + 2] = ((rgb >> 16) & 255).to_u8()
+        }
+    }
+}
+
+priv fn draw_qpic_num(
+    hc: HudPicCache,
+    value: i64,
+    x: i64,
+    y: i64,
+    red: bool,
+    base_rgb: Vec<u32>,
+    mut fb: Framebuffer
+) -> () {
+    let clamped = clamp_i64(value, -99, 999)
+    let neg = clamped < 0
+    let v = if neg { -clamped } else { clamped }
+    let d0 = v / 100
+    let d1 = (v / 10) % 10
+    let d2 = v % 10
+
+    if neg {
+        let m_id = if red && hc.anum_minus >= 0 { hc.anum_minus } else { hc.num_minus }
+        blit_qpic_id(hc, m_id, x, y, base_rgb, mut fb)
+    } else if d0 > 0 {
+        let id = if red && hc.anum[d0.to_u64()] >= 0 { hc.anum[d0.to_u64()] } else { hc.num[d0.to_u64()] }
+        blit_qpic_id(hc, id, x, y, base_rgb, mut fb)
+    }
+    if d0 > 0 || d1 > 0 {
+        let id = if red && hc.anum[d1.to_u64()] >= 0 { hc.anum[d1.to_u64()] } else { hc.num[d1.to_u64()] }
+        blit_qpic_id(hc, id, x + 24, y, base_rgb, mut fb)
+    }
+    let id2 = if red && hc.anum[d2.to_u64()] >= 0 { hc.anum[d2.to_u64()] } else { hc.num[d2.to_u64()] }
+    blit_qpic_id(hc, id2, x + 48, y, base_rgb, mut fb)
+}
+
+priv fn draw_hud_text(
+    x: u64,
+    y: u64,
+    text: str,
+    scratch: RenderScratch,
+    r: u8,
+    g: u8,
+    b: u8,
+    mut fb: Framebuffer
+) -> () {
+    let cc_id = scratch.hud_pics.conchars
+    if cc_id >= 0 && cc_id.to_u64() < scratch.hud_pics.pics.len() {
+        let cc = scratch.hud_pics.pics[cc_id.to_u64()]
+        if cc.width == 128 && cc.height == 128 && cc.pixels.len() >= 16384 {
+            let cx = x
+            for i in 0..text.len() {
+                if cx + 8 > SCREEN_W { break }
+                let ch = text.byte(i).to_u64()
+                let cell_x = (ch & 15) * 8
+                let cell_y = ((ch >> 4) & 15) * 8
+                for py in 0..8 {
+                    let sy = y + py
+                    if sy >= SCREEN_H { continue }
+                    for px in 0..8 {
+                        let raw = cc.pixels[(cell_y + py) * 128 + (cell_x + px)]
+                        if raw == 0 || raw == 255 { continue }
+                        let rgb = scratch.base_rgb[raw.to_u64()]
+                        fb.set_pixel(cx + px, sy, (rgb & 255).to_u8(), ((rgb >> 8) & 255).to_u8(), ((rgb >> 16) & 255).to_u8())
+                    }
+                }
+                cx = cx + 8
+            }
+            return
+        }
+    }
+    draw_text_3x5(x, y, text, r, g, b, mut fb)
+}
+
+priv fn draw_rect(x: u64, y: u64, w: u64, h: u64, r: u8, g: u8, b: u8, mut fb: Framebuffer) -> () {
+    for dy in 0..h {
+        for dx in 0..w {
+            fb.set_pixel(x + dx, y + dy, r, g, b)
+        }
+    }
+}
+
+priv fn draw_rect_outline(x: u64, y: u64, w: u64, h: u64, r: u8, g: u8, b: u8, mut fb: Framebuffer) -> () {
+    if w == 0 || h == 0 { return }
+    for dx in 0..w {
+        fb.set_pixel(x + dx, y, r, g, b)
+        fb.set_pixel(x + dx, y + h - 1, r, g, b)
+    }
+    for dy in 0..h {
+        fb.set_pixel(x, y + dy, r, g, b)
+        fb.set_pixel(x + w - 1, y + dy, r, g, b)
+    }
+}
+
+priv fn draw_num_large(x: u64, y: u64, val: i64, r: u8, g: u8, b: u8, mut fb: Framebuffer) -> () {
+    let s = "$val"
+    let cx = x
+    for i in 0..s.len() {
+        let bits = glyph_bits(s.byte(i))
+        for row in 0..5 {
+            for col in 0..3 {
+                let shift = 14 - (row * 3 + col)
+                if ((bits >> shift.to_u32()) & 1) != 0 {
+                    fb.set_pixel(cx + col * 2, y + row * 2, r, g, b)
+                    fb.set_pixel(cx + col * 2 + 1, y + row * 2, r, g, b)
+                    fb.set_pixel(cx + col * 2, y + row * 2 + 1, r, g, b)
+                    fb.set_pixel(cx + col * 2 + 1, y + row * 2 + 1, r, g, b)
+                }
+            }
+        }
+        cx = cx + 8
+    }
+}
+
+priv fn draw_text_3x5(x: u64, y: u64, text: str, r: u8, g: u8, b: u8, mut fb: Framebuffer) -> () {
+    let cx = x
+    for i in 0..text.len() {
+        if cx + 4 >= SCREEN_W { break }
+        let ch = text.byte(i)
+        let upper = if ch >= 'a' && ch <= 'z' { ch - 32 } else { ch }
+        draw_glyph_3x5(cx, y, upper, r, g, b, mut fb)
+        cx = cx + 5
+    }
+}
+
+priv fn draw_glyph_3x5(x: u64, y: u64, ch: u8, r: u8, g: u8, b: u8, mut fb: Framebuffer) -> () {
+    let bits: u32 = glyph_bits(ch)
+    for row in 0..5 {
+        for col in 0..3 {
+            let shift = 14 - (row * 3 + col)
+            if ((bits >> shift.to_u32()) & 1) != 0 {
+                fb.set_pixel(x + col, y + row, r, g, b)
+            }
+        }
+    }
+}
+
+priv fn glyph_bits(ch: u8) -> u32 {
+    if ch == '0' { return 31599 }
+    if ch == '1' { return 9362 }
+    if ch == '2' { return 29671 }
+    if ch == '3' { return 29647 }
+    if ch == '4' { return 23497 }
+    if ch == '5' { return 31183 }
+    if ch == '6' { return 31215 }
+    if ch == '7' { return 29257 }
+    if ch == '8' { return 31727 }
+    if ch == '9' { return 31695 }
+    if ch == '-' { return 448 }
+    if ch == ':' { return 1040 }
+    if ch == '!' { return 9346 }
+    if ch == '.' { return 2 }
+    if ch == '/' { return 4684 }
+    if ch == 'A' { return 11245 }
+    if ch == 'B' { return 27566 }
+    if ch == 'C' { return 14627 }
+    if ch == 'D' { return 27502 }
+    if ch == 'E' { return 31207 }
+    if ch == 'F' { return 31204 }
+    if ch == 'G' { return 14699 }
+    if ch == 'H' { return 23533 }
+    if ch == 'I' { return 29847 }
+    if ch == 'J' { return 4718 }
+    if ch == 'K' { return 23277 }
+    if ch == 'L' { return 18727 }
+    if ch == 'M' { return 24429 }
+    if ch == 'N' { return 24445 }
+    if ch == 'O' { return 31599 }
+    if ch == 'P' { return 27556 }
+    if ch == 'Q' { return 11119 }
+    if ch == 'R' { return 27565 }
+    if ch == 'S' { return 31183 }
+    if ch == 'T' { return 29842 }
+    if ch == 'U' { return 23407 }
+    if ch == 'V' { return 23402 }
+    if ch == 'W' { return 23549 }
+    if ch == 'X' { return 23213 }
+    if ch == 'Y' { return 23186 }
+    if ch == 'Z' { return 29351 }
+    0
+}

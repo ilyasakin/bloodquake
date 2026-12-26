@@ -1,8 +1,10 @@
 .blood/
 dist/
-assets/*.pak
+assets/
+web/*.wasm
 web/*.pak
 web/assets/*.pak
-web/*.wasm
+*.wasm
+*.pak
 *.ppm
 .DS_Store

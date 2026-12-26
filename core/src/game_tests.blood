@@ -1,0 +1,336 @@
+namespace bloodquake
+
+test "quake air-strafing gains real horizontal speed above 320 ups" {
+    // Simulate a player already moving at 320 ups along +X across one Quake jump arc
+    // (~0.67s = 42 ticks), turning smoothly while strafing perpendicular to velocity.
+    // Exact Quake SV_AirAccelerate (wishspeed cap 30): sqrt(320^2 + 42*30^2) = 374.4 ups.
+    let vel = vec3(320.0, 0.0, 270.0)
+    let start_speed = vel.len_xy()
+    for _ in 0..42 {
+        let vel_ang = det_atan2(vel.y, vel.x)
+        let strafe_ang = wrap_angle(vel_ang + HALF_PI)
+        let wishdir = vec3(det_cos(strafe_ang), det_sin(strafe_ang), 0.0)
+        vel = apply_quake_air_accelerate(vel, wishdir, SV_MAXSPEED, SV_AIRACCELERATE, FIXED_DT)
+    }
+    let end_speed = vel.len_xy()
+    assert end_speed > start_speed + 50.0
+}
+
+test "quake pitch clamping respects +/-80 degrees and sign convention" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    // Positive pitch_delta_mrad = look DOWN -> decreases player.pitch
+    eng.set_input(0, 0, 0, 0, 5000, 0)
+    eng.step_ms(16)
+    assert eng.game.player.pitch <= -MAX_PITCH_RAD + 0.001
+    assert eng.game.player.pitch >= -MAX_PITCH_RAD - 0.001
+
+    // Negative pitch_delta_mrad = look UP -> increases player.pitch
+    eng.set_input(0, 0, 0, 0, -10000, 0)
+    eng.step_ms(16)
+    assert eng.game.player.pitch >= MAX_PITCH_RAD - 0.001
+    assert eng.game.player.pitch <= MAX_PITCH_RAD + 0.001
+}
+
+test "jumping lifts player off ground and emits jump sfx" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    while eng.sfx_pop().is_some() {}
+    let z0 = eng.game.player.origin.z
+    eng.set_input(BTN_JUMP, 0, 0, 0, 0, 0)
+    eng.step_ms(16)
+    assert !eng.game.player.on_ground
+    assert eng.game.player.vel.z > 200.0
+    for _ in 0..8 {
+        eng.set_input(0, 0, 0, 0, 0, 0)
+        eng.step_ms(16)
+    }
+    assert eng.game.player.origin.z > z0 + 15.0
+
+    let saw_jump = false
+    while eng.sfx_pop() is .Some(ev) {
+        if ev.id == SFX_JUMP {
+            saw_jump = true
+        }
+    }
+    assert saw_jump
+}
+
+test "sfx ring buffer fifo and wraparound determinism" {
+    let ring = SfxRing.new()
+    assert ring.len() == 0
+    ring.push(SFX_SHOTGUN, 200, -40)
+    ring.push(SFX_JUMP, 180, 25)
+    assert ring.len() == 2
+
+    let e1 = ring.pop()
+    assert e1 is .Some(v1) && v1.id == SFX_SHOTGUN && v1.vol == 200 && v1.pan == -40
+    let e2 = ring.pop()
+    assert e2 is .Some(v2) && v2.id == SFX_JUMP && v2.vol == 180 && v2.pan == 25
+    assert ring.pop().is_none()
+
+    // Overflow beyond SFX_RING_CAP drops oldest cleanly
+    for i in 0..70 {
+        ring.push((1 + (i % 20)).to_u16(), 150, 0)
+    }
+    assert ring.len() == SFX_RING_CAP
+    assert sfx_path(SFX_SHOTGUN) == "weapons/guncock.wav"
+    assert sfx_path(SFX_TELEPORT) == "misc/r_tele1.wav"
+}
+
+test "weapons consume ammo, switch slots, spawn projectiles and deal splash knockback" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    // Give player all weapons and ammo
+    eng.game.player.owned_weapons = (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)
+    eng.game.player.shells = 25
+    eng.game.player.nails = 40
+    eng.game.player.rockets = 10
+
+    // Fire shotgun -> consumes 1 shell + emits SFX_SHOTGUN
+    while eng.sfx_pop().is_some() {}
+    eng.set_input(BTN_FIRE, 0, 0, 0, 0, WPN_SHOTGUN)
+    eng.step_ms(16)
+    assert eng.game.player.shells == 24
+    let saw_shot = false
+    while eng.sfx_pop() is .Some(ev) {
+        if ev.id == SFX_SHOTGUN { saw_shot = true }
+    }
+    assert saw_shot
+
+    // Switch to nailgun, let switch cooldown pass, fire -> spawns nail projectile
+    eng.set_input(0, 0, 0, 0, 0, WPN_NAILGUN)
+    for _ in 0..15 {
+        eng.step_ms(16)
+    }
+    assert eng.game.player.weapon.current == WPN_NAILGUN
+    eng.set_input(BTN_FIRE, 0, 0, 0, 0, 0)
+    eng.step_ms(16)
+    assert eng.game.player.nails == 39
+    assert eng.game.projectiles.len() >= 1
+
+    // Switch to rocket launcher, look down, fire rocket at floor -> rocket-jump impulse!
+    eng.set_input(0, 0, 0, 0, 0, WPN_ROCKET_LAUNCHER)
+    for _ in 0..15 {
+        eng.step_ms(16)
+    }
+    assert eng.game.player.weapon.current == WPN_ROCKET_LAUNCHER
+    eng.game.player.pitch = -MAX_PITCH_RAD
+    eng.set_input(BTN_FIRE, 0, 0, 0, 0, 0)
+    eng.step_ms(16)
+    assert eng.game.player.rockets == 9
+    let max_vz = 0.0
+    for _ in 0..20 {
+        eng.set_input(0, 0, 0, 0, 0, 0)
+        eng.step_ms(16)
+        if eng.game.player.vel.z > max_vz {
+            max_vz = eng.game.player.vel.z
+        }
+    }
+    assert max_vz > 50.0
+}
+
+test "door, plat, and teleport triggers operate cleanly" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+
+    // Inject synthetic door, plat, button, and teleport destination to guarantee coverage
+    let door_idx = eng.game.brushes.len()
+    eng.game.brushes.push(BrushEntity {
+        kind: BRUSH_DOOR
+        model_idx: 0
+        origin: vec3_zero()
+        pos1: vec3_zero()
+        pos2: vec3(0.0, 0.0, 96.0)
+        mins: vec3(200.0, -32.0, 0.0)
+        maxs: vec3(216.0, 32.0, 96.0)
+        state: STATE_BOTTOM
+        speed: 120.0
+        wait: 2.0
+        timer: 0.0
+        dmg: 2.0
+        spawnflags: 0
+        solid: false
+        visible: false
+        target: ""
+        targetname: "test_door"
+        map_name: ""
+        message: ""
+        triggered_once: false
+    })
+    let plat_idx = eng.game.brushes.len()
+    eng.game.brushes.push(BrushEntity {
+        kind: BRUSH_PLAT
+        model_idx: 0
+        origin: vec3(0.0, 0.0, -64.0)
+        pos1: vec3(0.0, 0.0, -64.0)
+        pos2: vec3_zero()
+        mins: vec3(300.0, -32.0, 0.0)
+        maxs: vec3(364.0, 32.0, 64.0)
+        state: STATE_BOTTOM
+        speed: 160.0
+        wait: 2.0
+        timer: 0.0
+        dmg: 0.0
+        spawnflags: 0
+        solid: false
+        visible: false
+        target: ""
+        targetname: "test_plat"
+        map_name: ""
+        message: ""
+        triggered_once: false
+    })
+    let btn_idx = eng.game.brushes.len()
+    eng.game.brushes.push(BrushEntity {
+        kind: BRUSH_BUTTON
+        model_idx: 0
+        origin: vec3_zero()
+        pos1: vec3_zero()
+        pos2: vec3(8.0, 0.0, 0.0)
+        mins: vec3(150.0, -16.0, 0.0)
+        maxs: vec3(166.0, 16.0, 32.0)
+        state: STATE_BOTTOM
+        speed: 40.0
+        wait: 1.0
+        timer: 0.0
+        dmg: 0.0
+        spawnflags: 0
+        solid: false
+        visible: false
+        target: "test_door"
+        targetname: ""
+        map_name: ""
+        message: "Door opened"
+        triggered_once: false
+    })
+    eng.game.tele_dests.push(TeleportDest {
+        targetname: "test_dest"
+        origin: vec3(64.0, 64.0, 16.0)
+        yaw: HALF_PI
+    })
+    eng.game.brushes.push(BrushEntity {
+        kind: BRUSH_TELEPORT
+        model_idx: 0
+        origin: vec3_zero()
+        pos1: vec3_zero()
+        pos2: vec3_zero()
+        mins: vec3(500.0, -32.0, 0.0)
+        maxs: vec3(564.0, 32.0, 64.0)
+        state: STATE_BOTTOM
+        speed: 0.0
+        wait: 0.0
+        timer: 0.0
+        dmg: 0.0
+        spawnflags: 0
+        solid: false
+        visible: false
+        target: "test_dest"
+        targetname: ""
+        map_name: ""
+        message: ""
+        triggered_once: false
+    })
+
+    // Move player next to button and press USE -> fires test_door
+    eng.game.player.origin = vec3(145.0, 0.0, 24.0)
+    eng.set_input(BTN_USE, 0, 0, 0, 0, 0)
+    for _ in 0..10 {
+        eng.step_ms(16)
+    }
+    assert eng.game.brushes[btn_idx].state != STATE_BOTTOM
+    assert eng.game.brushes[door_idx].origin.z > 5.0
+
+    // Move player onto plat -> rises toward z=0
+    eng.game.player.origin = vec3(332.0, 0.0, 10.0)
+    eng.set_input(0, 0, 0, 0, 0, 0)
+    for _ in 0..10 {
+        eng.step_ms(16)
+    }
+    assert eng.game.brushes[plat_idx].origin.z > -60.0
+
+    // Move player into trigger_teleport -> teleports to test_dest with aligned yaw + SFX
+    while eng.sfx_pop().is_some() {}
+    eng.game.player.origin = vec3(532.0, 0.0, 24.0)
+    eng.step_ms(16)
+    assert abs_f64(eng.game.player.origin.x - 64.0) < 25.0
+    assert abs_f64(eng.game.player.yaw - HALF_PI) < 0.01
+    let saw_tele = false
+    while eng.sfx_pop() is .Some(ev) {
+        if ev.id == SFX_TELEPORT { saw_tele = true }
+    }
+    assert saw_tele
+}
+
+test "enemy ai sight, chase, damage, death and kill counter" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    let base_kills = eng.game.kills
+    let p0 = eng.game.player.origin
+    let mon_pos = vec3(p0.x + 80.0, p0.y, p0.z)
+    let mon_idx = eng.game.monsters.len()
+    eng.game.monsters.push(make_monster(MON_ARMY, mon_pos, PI))
+    eng.game.total_monsters += 1
+
+    // Step a couple ticks so monster spots player
+    for _ in 0..4 {
+        eng.step_ms(16)
+    }
+    assert eng.game.monsters[mon_idx].state != AI_IDLE
+
+    // Damage monster -> pain, then kill -> dead + kill counter incremented + backpack dropped
+    let items_before = eng.game.items.len()
+    damage_monster(mut eng.game, mon_idx, 10, vec3_zero())
+    assert eng.game.monsters[mon_idx].hp == 20
+    assert eng.game.monsters[mon_idx].state == AI_PAIN
+
+    damage_monster(mut eng.game, mon_idx, 25, vec3_zero())
+    assert eng.game.monsters[mon_idx].state == AI_DEAD
+    assert eng.game.monsters[mon_idx].hp == 0
+    assert eng.game.kills == base_kills + 1
+    assert eng.game.items.len() == items_before + 1
+}
+
+test "full multi-tick engine simulation and framebuffer are 100% deterministic" {
+    let .Ok(a) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    let .Ok(b) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+
+    for t in 0..40 {
+        let btns: u32 = if t < 15 {
+            BTN_FWD
+        } else if t < 25 {
+            BTN_FWD | BTN_RIGHT | BTN_JUMP
+        } else {
+            BTN_FIRE | BTN_LEFT
+        }
+        let dyaw: i32 = if t >= 15 && t < 30 { -25 } else { 10 }
+        let dpitch: i32 = if t < 20 { -8 } else { 8 }
+        a.set_input(btns, 0, 0, dyaw, dpitch, 0)
+        b.set_input(btns, 0, 0, dyaw, dpitch, 0)
+        a.step_ms(16)
+        b.step_ms(16)
+    }
+    a.render()
+    b.render()
+
+    assert a.frame_hash() == b.frame_hash()
+    assert a.status_json() == b.status_json()
+    assert a.fb_rgba().len() == FB_BYTES
+    assert a.game.ticks == 40
+}

@@ -1,5 +1,696 @@
 namespace bloodquake.cli
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("bloodquake ${bloodquake.version()}\n")?
+priv fn load_engine(pak_path: Option<str>, map_name: Option<str>) -> bloodquake.Engine needs { std.sys.Fs } fails { std.sys.IoError, bloodquake.PakError } {
+    let eng = match pak_path {
+        .Some(path) => {
+            let bytes = std.sys.Fs.read(path)?
+            bloodquake.Engine.from_pak_bytes(bytes)?
+        }
+        .None => bloodquake.Engine.from_demo()?
+    }
+    if map_name is .Some(m) {
+        if !m.is_empty() {
+            eng.load_map(m)?
+        }
+    }
+    eng
+}
+
+priv fn parse_i32_or(s: str, fallback: i32) -> i32 {
+    let trimmed = s.trim()
+    if trimmed.is_empty() {
+        return fallback
+    }
+    try {
+        std.num.parse_i64(trimmed)?.to_i32()
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => fallback
+    }
+}
+
+priv fn parse_u64_or(s: str, fallback: u64) -> u64 {
+    let trimmed = s.trim()
+    if trimmed.is_empty() {
+        return fallback
+    }
+    try {
+        std.num.parse_u64(trimmed)?
+    } catch {
+        std.Malformed { .. } | std.Overflow { .. } => fallback
+    }
+}
+
+/// Runs a headless input script formatted as `;`-separated entries:
+/// `[repeat*]buttons[,move_fwd,move_side,yaw_mrad,pitch_mrad,weapon_slot]`
+priv fn run_script(mut eng: bloodquake.Engine, script: str, dt_ms: u32) -> () {
+    let trimmed = script.trim()
+    if trimmed.is_empty() || trimmed == "none" {
+        return
+    }
+    let segments = trimmed.split(";")
+    for raw_seg in segments {
+        let seg = raw_seg.trim()
+        if seg.is_empty() {
+            continue
+        }
+        let repeat: u64 = 1
+        let body = seg.clone()
+        let star_pos: Option<u64> = try {
+            .Some(seg.find("*")?)
+        } catch {
+            NotFound { .. } => .None
+        }
+        if star_pos is .Some(idx) {
+            repeat = parse_u64_or(seg[0..idx].clone(), 1)
+            body = seg[(idx + 1)..seg.len()].clone()
+        }
+        let parts = body.split(",")
+        let buttons: u32 = if parts.len() > 0 { parse_u64_or(parts[0], 0).to_u32() } else { 0 }
+        let move_fwd: i32 = if parts.len() > 1 { parse_i32_or(parts[1], 0) } else { 0 }
+        let move_side: i32 = if parts.len() > 2 { parse_i32_or(parts[2], 0) } else { 0 }
+        let yaw_mrad: i32 = if parts.len() > 3 { parse_i32_or(parts[3], 0) } else { 0 }
+        let pitch_mrad: i32 = if parts.len() > 4 { parse_i32_or(parts[4], 0) } else { 0 }
+        let weapon_u64: u64 = if parts.len() > 5 { parse_u64_or(parts[5], 0) } else { 0 }
+        let weapon_slot: u8 = if weapon_u64 > 255 { 0 } else { weapon_u64.to_u8() }
+
+        for _r in 0..repeat {
+            eng.set_input(buttons, move_fwd, move_side, yaw_mrad, pitch_mrad, weapon_slot)
+            eng.step_ms(dt_ms)
+        }
+    }
+}
+
+priv fn hex_nibble(n: u8) -> u8 {
+    if n < 10 {
+        '0' + n
+    } else {
+        'a' + (n - 10)
+    }
+}
+
+priv fn sha256_hex(data: [u8]) -> str {
+    let digest = std.crypto.sha256(data)
+    let out = std.bytes.Bytes.with_capacity(64)
+    for i in 0..32 {
+        let b = digest[i]
+        out.push_byte(hex_nibble((b >> 4) & 15))
+        out.push_byte(hex_nibble(b & 15))
+    }
+    out.to_str() ?? ""
+}
+
+priv fn encode_ppm(rgba: [u8]) -> Vec<u8> {
+    let w = bloodquake.SCREEN_W
+    let h = bloodquake.SCREEN_H
+    let out = std.bytes.Bytes.with_capacity(w * h * 3 + 32)
+    out.push_str("P6\n320 200\n255\n")
+    for i in 0..(w * h) {
+        let p = i * 4
+        out.push_byte(rgba[p])
+        out.push_byte(rgba[p + 1])
+        out.push_byte(rgba[p + 2])
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn render_ansi_halfblock_sized(rgba: [u8], cols: u64, rows: u64) -> str {
+    if cols == 0 || rows == 0 {
+        return ""
+    }
+    let w = bloodquake.SCREEN_W
+    let h = bloodquake.SCREEN_H
+    let out = std.bytes.Bytes.with_capacity(cols * rows * 28)
+    for r in 0..rows {
+        let y_top = (r * 2) * h / (rows * 2)
+        let y_bot = (r * 2 + 1) * h / (rows * 2)
+        for c in 0..cols {
+            let x = c * w / cols
+            let pt = (y_top * w + x) * 4
+            let pb = (y_bot * w + x) * 4
+            out.push_str("\x1b[38;2;")
+            out.push_u64(rgba[pt].to_u64())
+            out.push_byte(';')
+            out.push_u64(rgba[pt + 1].to_u64())
+            out.push_byte(';')
+            out.push_u64(rgba[pt + 2].to_u64())
+            out.push_str(";48;2;")
+            out.push_u64(rgba[pb].to_u64())
+            out.push_byte(';')
+            out.push_u64(rgba[pb + 1].to_u64())
+            out.push_byte(';')
+            out.push_u64(rgba[pb + 2].to_u64())
+            out.push_str("m▀")
+        }
+        out.push_str("\x1b[0m\n")
+    }
+    out.to_str() ?? ""
+}
+
+priv fn clamp_term_dim(v: u64, lo: u64, hi: u64) -> u64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+priv fn push_truncated_ascii(mut out: std.bytes.Bytes, text: str, max_cols: u64) -> () {
+    let lim = if text.len() < max_cols { text.len() } else { max_cols }
+    for i in 0..lim {
+        out.push_byte(text.byte(i))
+    }
+}
+
+priv fn weapon_label(w: u8) -> str {
+    if w == 1 { "AXE" }
+    else if w == 2 { "SHOTGUN" }
+    else if w == 3 { "SSG" }
+    else if w == 4 { "NAILGUN" }
+    else if w == 5 { "ROCKET" }
+    else { "WPN" }
+}
+
+@derive(Copy)
+priv struct PlayInputState {
+    hold_fwd: u32
+    hold_back: u32
+    hold_left: u32
+    hold_right: u32
+    hold_turn_left: u32
+    hold_turn_right: u32
+    hold_look_up: u32
+    hold_look_down: u32
+    hold_run: u32
+    tap_buttons: u32
+    weapon_slot: u8
+    cycle_map: bool
+    quit: bool
+}
+
+priv fn apply_arrow_code(mut st: PlayInputState, code: u8, shifted: bool) -> () {
+    if code == 'A' {
+        st.hold_look_up = 3
+        if shifted { st.hold_run = 3 }
+    } else if code == 'B' {
+        st.hold_look_down = 3
+        if shifted { st.hold_run = 3 }
+    } else if code == 'C' {
+        st.hold_turn_right = 3
+        if shifted { st.hold_run = 3 }
+    } else if code == 'D' {
+        st.hold_turn_left = 3
+        if shifted { st.hold_run = 3 }
+    }
+}
+
+/// Parses raw terminal bytes including CSI (`\x1b[...<final>`) and SS3 (`\x1bO<final>`)
+/// escape sequences without leaking parameter digits or mistaking arrow keys for bare Escape.
+priv fn parse_terminal_bytes(bytes: [u8], mut st: PlayInputState) -> () {
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 3 || b == 'q' || b == 'Q' {
+            st.quit = true
+            break
+        } else if b == 27 {
+            if i + 1 >= bytes.len() {
+                st.quit = true
+                break
+            }
+            let next = bytes[i + 1]
+            if next == '[' {
+                let j = i + 2
+                let shifted = false
+                while j < bytes.len() && bytes[j] >= 0x20 && bytes[j] <= 0x3F {
+                    if bytes[j] == ';' && j + 1 < bytes.len() && bytes[j + 1] == '2' {
+                        shifted = true
+                    }
+                    j += 1
+                }
+                if j < bytes.len() && bytes[j] >= 0x40 && bytes[j] <= 0x7E {
+                    apply_arrow_code(mut st, bytes[j], shifted)
+                    i = j + 1
+                } else {
+                    i = bytes.len()
+                }
+                continue
+            } else if next == 'O' {
+                if i + 2 < bytes.len() {
+                    apply_arrow_code(mut st, bytes[i + 2], false)
+                    i += 3
+                } else {
+                    i = bytes.len()
+                }
+                continue
+            } else if next == 27 {
+                st.quit = true
+                break
+            } else {
+                i += 2
+                continue
+            }
+        } else if b == 'w' { st.hold_fwd = 5 }
+        else if b == 'W' { st.hold_fwd = 5; st.hold_run = 5 }
+        else if b == 's' { st.hold_back = 5 }
+        else if b == 'S' { st.hold_back = 5; st.hold_run = 5 }
+        else if b == 'a' { st.hold_left = 5 }
+        else if b == 'A' { st.hold_left = 5; st.hold_run = 5 }
+        else if b == 'd' { st.hold_right = 5 }
+        else if b == 'D' { st.hold_right = 5; st.hold_run = 5 }
+        else if b == 'j' || b == 'J' { st.hold_turn_left = 4 }
+        else if b == 'l' || b == 'L' { st.hold_turn_right = 4 }
+        else if b == 'i' || b == 'I' { st.hold_look_up = 3 }
+        else if b == 'k' || b == 'K' { st.hold_look_down = 3 }
+        else if b == ' ' { st.tap_buttons = st.tap_buttons | bloodquake.BTN_JUMP }
+        else if b == 'e' || b == 'E' { st.tap_buttons = st.tap_buttons | bloodquake.BTN_USE }
+        else if b == 'f' || b == 'F' || b == '\r' || b == '\n' { st.tap_buttons = st.tap_buttons | bloodquake.BTN_FIRE }
+        else if b == '1' { st.weapon_slot = 1 }
+        else if b == '2' { st.weapon_slot = 2 }
+        else if b == '3' { st.weapon_slot = 3 }
+        else if b == '4' { st.weapon_slot = 4 }
+        else if b == '5' { st.weapon_slot = 5 }
+        else if b == 'm' || b == 'M' || b == '\t' { st.cycle_map = true }
+        i += 1
+    }
+}
+
+priv fn query_term_size() -> (u64, u64) needs { std.sys.Tty } {
+    let fd = std.os.from_raw(1)
+    let ws: (u64, u64) = try {
+        let s = std.sys.Tty.winsize(fd)?
+        (s.cols.to_u64(), s.rows.to_u64())
+    } catch {
+        std.sys.IoError { .. } => (80, 25)
+    }
+    let _ = std.os.into_raw(move fd)
+    ws
+}
+
+priv fn cycle_engine_map(mut eng: bloodquake.Engine) -> () {
+    let maps = eng.map_names()
+    if maps.len() <= 1 {
+        return
+    }
+    let cur = eng.bsp.name.clone()
+    let next_idx: u64 = 0
+    for i in 0..maps.len() {
+        if maps[i] == cur {
+            next_idx = (i + 1) % maps.len()
+            break
+        }
+    }
+    let _ = try {
+        eng.load_map(maps[next_idx].clone())?
+        true
+    } catch {
+        bloodquake.PakError { .. } => false
+    }
+}
+
+priv fn run_play_mode(
+    pak_path: Option<str>,
+    map_name: Option<str>,
+) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Clock, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+    let eng = try {
+        load_engine(pak_path, map_name)?
+    } catch {
+        bloodquake.PakError { message } => {
+            std.sys.Stdio.eprintln("bloodquake: $message")
+            return 1
+        }
+        _ => ?
+    }
+
+    let is_tty = std.sys.Stdio.is_tty(0)
+    let saved_mode: Option<std.sys.TtyMode> = if is_tty {
+        let fd0 = std.os.from_raw(0)
+        let m: Option<std.sys.TtyMode> = try {
+            .Some(std.sys.Tty.raw_mode(fd0)?)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        let _ = std.os.into_raw(move fd0)
+        m
+    } else {
+        .None
+    }
+
+    let alt_screen_entered = false
+
+    // Register TTY restoration immediately so any early `?` error restores raw mode cleanly.
+    defer {
+        if alt_screen_entered {
+            let _restored_scr = try {
+                std.sys.Stdio.write_out("\x1b[0m\x1b[?25h\x1b[?1049l")?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+        }
+        if saved_mode is .Some(orig) {
+            let fd0 = std.os.from_raw(0)
+            let _restored_tty = try {
+                std.sys.Tty.restore(fd0, orig)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            let _ = std.os.into_raw(move fd0)
+        }
+    }
+
+    let sig_watcher = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup])?
+    defer {
+        let _closed_sig = try {
+            std.sys.Signals.close(move sig_watcher)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+
+    if is_tty {
+        alt_screen_entered = try {
+            std.sys.Stdio.write_out("\x1b[?1049h\x1b[?25l\x1b[2J")?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+
+    let poller = std.sys.Poll.open()?
+    defer {
+        let _closed_poll = try {
+            std.sys.Poll.close(mut poller)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+    let poll_registered = try {
+        std.sys.Poll.register(mut poller, 0, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+
+    let events: Vec<std.sys.PollEvent> = Vec.with_capacity(8)
+    let inbuf = std.bytes.Bytes.with_capacity(128)
+    let outbuf = std.bytes.Bytes.with_capacity(131072)
+    let status_buf = std.bytes.Bytes.with_capacity(192)
+
+    let input = PlayInputState {
+        hold_fwd: 0
+        hold_back: 0
+        hold_left: 0
+        hold_right: 0
+        hold_turn_left: 0
+        hold_turn_right: 0
+        hold_look_up: 0
+        hold_look_down: 0
+        hold_run: 0
+        tap_buttons: 0
+        weapon_slot: 0
+        cycle_map: false
+        quit: false
+    }
+
+    let prev_draw_cols: u64 = 0
+    let prev_draw_rows: u64 = 0
+    let running = true
+    let frame_ns: u64 = 16666666 // ~60 Hz Quake step
+
+    while running {
+        let tick_start = std.sys.Clock.now()
+
+        let got_sig: Option<std.sys.Signal> = try { std.sys.Signals.try_recv(sig_watcher)? } catch { std.sys.IoError { .. } => .None }
+        if got_sig.is_some() {
+            running = false
+            break
+        }
+
+        let tsize: (u64, u64) = if is_tty { query_term_size() } else { (80, 25) }
+        let (raw_cols, raw_rows) = tsize
+        let safe_cols = if raw_cols == 0 { 80 } else { raw_cols }
+        let safe_rows = if raw_rows == 0 { 25 } else { raw_rows }
+        let draw_cols = clamp_term_dim(safe_cols, 1, 160)
+        let avail_rows = if safe_rows > 1 { safe_rows - 1 } else { 1 }
+        let draw_rows = clamp_term_dim(avail_rows, 1, 60)
+        let resized = draw_cols != prev_draw_cols || draw_rows != prev_draw_rows
+        prev_draw_cols = draw_cols
+        prev_draw_rows = draw_rows
+
+        eng.render()
+        let raw_ansi = render_ansi_halfblock_sized(eng.fb_rgba(), draw_cols, draw_rows)
+        let ansi = if is_tty { raw_ansi.replace("\n", "\r\n") } else { raw_ansi }
+        let st = eng.status()
+        outbuf.clear()
+        if is_tty {
+            if resized {
+                outbuf.push_str("\x1b[2J\x1b[H")
+            } else {
+                outbuf.push_str("\x1b[H")
+            }
+        }
+        outbuf.push_str(ansi)
+
+        status_buf.clear()
+        status_buf.push_str(" BLOODQUAKE | ")
+        status_buf.push_str(st.map_name)
+        status_buf.push_str(" | HP:")
+        status_buf.push_i64(st.health.to_i64())
+        status_buf.push_str(" ARM:")
+        status_buf.push_i64(st.armor.to_i64())
+        status_buf.push_str(" AMMO:")
+        status_buf.push_i64(st.ammo.to_i64())
+        status_buf.push_str(" ")
+        status_buf.push_str(weapon_label(st.weapon))
+        status_buf.push_str(" | K:")
+        status_buf.push_u64(st.kills.to_u64())
+        status_buf.push_byte('/')
+        status_buf.push_u64(st.total_monsters.to_u64())
+        status_buf.push_str(" | WASD Arrows/IJKL Space:Jump F:Fire E:Use 1-5:Wpn M:Map Q/Esc:Quit ")
+        let status_line = status_buf.to_str() ?? ""
+        outbuf.push_str("\x1b[7m")
+        push_truncated_ascii(mut outbuf, status_line, safe_cols)
+        outbuf.push_str("\x1b[0m\x1b[K\x1b[J")
+
+        let wrote_ok = std.sys.Stdio.write_out_or_broken_pipe(outbuf.view_of())?
+        if !wrote_ok {
+            running = false
+            break
+        }
+
+        input.tap_buttons = 0
+        input.weapon_slot = 0
+        input.cycle_map = false
+        if poll_registered {
+            let elapsed = std.sys.Clock.now() - tick_start
+            let wait_ns = if elapsed < frame_ns { frame_ns - elapsed } else { 0 }
+            let nready = try {
+                std.sys.Poll.wait(mut poller, mut events, .Some(wait_ns))?
+            } catch {
+                std.sys.IoError { .. } => 0
+            }
+            if nready > 0 {
+                inbuf.clear()
+                let nread = try {
+                    std.sys.Stdio.read_in_max(mut inbuf, 64)?
+                } catch {
+                    std.sys.IoError { .. } => 0
+                }
+                if nread == 0 {
+                    running = false
+                } else {
+                    let cur_len = inbuf.len()
+                    if cur_len > 0 && inbuf.view_of()[cur_len - 1] == 27 {
+                        let more = try {
+                            std.sys.Poll.wait(mut poller, mut events, .Some(15000000))?
+                        } catch {
+                            std.sys.IoError { .. } => 0
+                        }
+                        if more > 0 {
+                            let _ = try {
+                                std.sys.Stdio.read_in_max(mut inbuf, 32)?
+                            } catch {
+                                std.sys.IoError { .. } => 0
+                            }
+                        }
+                    }
+                    parse_terminal_bytes(inbuf.view_of(), mut input)
+                    if input.quit {
+                        running = false
+                    }
+                }
+            }
+        } else {
+            inbuf.clear()
+            let nread = try {
+                std.sys.Stdio.read_in_max(mut inbuf, 64)?
+            } catch {
+                std.sys.IoError { .. } => 0
+            }
+            if nread == 0 {
+                running = false
+            } else {
+                parse_terminal_bytes(inbuf.view_of(), mut input)
+                if input.quit {
+                    running = false
+                }
+            }
+        }
+
+        if !running {
+            break
+        }
+
+        if input.cycle_map {
+            cycle_engine_map(mut eng)
+            continue
+        }
+
+        let buttons: u32 = input.tap_buttons
+        if input.hold_fwd > 0 { buttons = buttons | bloodquake.BTN_FWD; input.hold_fwd -= 1 }
+        if input.hold_back > 0 { buttons = buttons | bloodquake.BTN_BACK; input.hold_back -= 1 }
+        if input.hold_left > 0 { buttons = buttons | bloodquake.BTN_LEFT; input.hold_left -= 1 }
+        if input.hold_right > 0 { buttons = buttons | bloodquake.BTN_RIGHT; input.hold_right -= 1 }
+        if input.hold_run > 0 { buttons = buttons | bloodquake.BTN_RUN; input.hold_run -= 1 }
+
+        let yaw_mrad: i32 = 0
+        if input.hold_turn_left > 0 { yaw_mrad += 45; input.hold_turn_left -= 1 }
+        if input.hold_turn_right > 0 { yaw_mrad -= 45; input.hold_turn_right -= 1 }
+
+        let pitch_mrad: i32 = 0
+        if input.hold_look_up > 0 { pitch_mrad -= 30; input.hold_look_up -= 1 }
+        if input.hold_look_down > 0 { pitch_mrad += 30; input.hold_look_down -= 1 }
+
+        eng.set_input(buttons, 0, 0, yaw_mrad, pitch_mrad, input.weapon_slot)
+        eng.step_ms(bloodquake.FIXED_DT_MS)
+
+        let total_elapsed = std.sys.Clock.now() - tick_start
+        if total_elapsed < frame_ns {
+            std.sys.Clock.sleep(std.time.nanos(frame_ns - total_elapsed))
+        }
+    }
+
+    0
+}
+
+priv fn run_headless(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let pak_path: Option<str> = .None
+    let map_name: Option<str> = .None
+    let script = ""
+    let dt_ms: u32 = bloodquake.FIXED_DT_MS
+    let dump_hash = false
+    let dump_ppm: Option<str> = .None
+    let dump_rgba: Option<str> = .None
+
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        if a == "--pak" && i + 1 < args.len() {
+            pak_path = .Some(args[i + 1].clone())
+            i += 2
+        } else if a == "--map" && i + 1 < args.len() {
+            map_name = .Some(args[i + 1].clone())
+            i += 2
+        } else if a == "--script" && i + 1 < args.len() {
+            script = args[i + 1].clone()
+            i += 2
+        } else if a == "--dt" && i + 1 < args.len() {
+            let parsed_dt = parse_u64_or(args[i + 1], bloodquake.FIXED_DT_MS.to_u64())
+            dt_ms = if parsed_dt == 0 { bloodquake.FIXED_DT_MS } else { parsed_dt.to_u32() }
+            i += 2
+        } else if a == "--dump-hash" {
+            dump_hash = true
+            i += 1
+        } else if a == "--dump-ppm" && i + 1 < args.len() {
+            dump_ppm = .Some(args[i + 1].clone())
+            i += 2
+        } else if a == "--dump-rgba" && i + 1 < args.len() {
+            dump_rgba = .Some(args[i + 1].clone())
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+
+    let eng = try {
+        load_engine(pak_path, map_name)?
+    } catch {
+        bloodquake.PakError { message } => {
+            std.sys.Stdio.eprintln("bloodquake: $message")
+            return 1
+        }
+        _ => ?
+    }
+
+    run_script(mut eng, script, dt_ms)
+    eng.render()
+
+    if dump_ppm is .Some(ppm_path) {
+        std.sys.Fs.write(ppm_path, encode_ppm(eng.fb_rgba()))?
+    }
+    if dump_rgba is .Some(rgba_path) {
+        let raw_buf = std.bytes.Bytes.with_capacity(bloodquake.FB_BYTES)
+        raw_buf.push_bytes(eng.fb_rgba())
+        std.sys.Fs.write(rgba_path, std.bytes.Bytes.into_vec(move raw_buf))?
+    }
+    if dump_hash || (dump_ppm.is_none() && dump_rgba.is_none()) {
+        let hex = sha256_hex(eng.fb_rgba())
+        let status_json = eng.status_json()
+        std.sys.Stdio.write_out("{\"fb_sha256\":\"$hex\",\"status\":$status_json}\n")?
+    }
+    0
+}
+
+priv fn parse_pak_and_map_flags(args: Vec<str>, start_idx: u64) -> (Option<str>, Option<str>) {
+    let pak_path: Option<str> = .None
+    let map_name: Option<str> = .None
+    let i = start_idx
+    while i < args.len() {
+        if args[i] == "--pak" && i + 1 < args.len() {
+            pak_path = .Some(args[i + 1].clone())
+            i += 2
+        } else if args[i] == "--map" && i + 1 < args.len() {
+            map_name = .Some(args[i + 1].clone())
+            i += 2
+        } else if pak_path.is_none() && !args[i].starts_with("--") {
+            pak_path = .Some(args[i].clone())
+            i += 1
+        } else {
+            i += 1
+        }
+    }
+    (pak_path, map_name)
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() >= 1 && args[0] == "--play" {
+            let (pak_path, map_name) = parse_pak_and_map_flags(args, 1)
+            return run_play_mode(pak_path, map_name)?
+        }
+        if args.len() >= 1 && args[0] == "--demo-ansi" {
+            let (pak_path, map_name) = parse_pak_and_map_flags(args, 1)
+            let eng = try {
+                load_engine(pak_path, map_name)?
+            } catch {
+                bloodquake.PakError { message } => {
+                    std.sys.Stdio.eprintln("bloodquake: $message")
+                    return 1
+                }
+                _ => ?
+            }
+            eng.render()
+            std.sys.Stdio.write_out(render_ansi_halfblock_sized(eng.fb_rgba(), 80, 25))?
+            return 0
+        }
+        if args.len() >= 1 && args[0] == "--headless" {
+            return run_headless(args)?
+        }
+        if args.len() >= 1 && args[0] == "--version" {
+            std.sys.Stdio.write_out("bloodquake ${bloodquake.version()}\n")?
+            return 0
+        }
+        std.sys.Stdio.eprintln("usage: bloodquake --play [--pak <path>] [--map <name>] | --demo-ansi [--pak <path>] [--map <name>] | --headless [--pak <path>] [--map <name>] [--script <steps>] [--dt <ms>] [--dump-hash] [--dump-ppm <path>] [--dump-rgba <path>]")
+        2
+    }
 }

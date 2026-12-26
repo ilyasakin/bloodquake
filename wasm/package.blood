@@ -5,6 +5,28 @@ Package {
     ffi: Ffi {
         symbols: [
             "bloodquake_abi_version"
+            "bq_width"
+            "bq_height"
+            "bq_fb_len"
+            "bq_init"
+            "bq_destroy"
+            "bq_load_pak"
+            "bq_load_map"
+            "bq_map_count"
+            "bq_map_list"
+            "bq_set_input"
+            "bq_step"
+            "bq_render"
+            "bq_copy_fb"
+            "bq_status_json"
+            "bq_sfx_count"
+            "bq_sfx_pop"
+            "bq_sfx_pop_id"
+            "bq_sfx_pop_vol"
+            "bq_sfx_pop_pan"
+            "bq_player_health"
+            "bq_player_armor"
+            "bq_player_ammo"
         ]
     }
     deps: [

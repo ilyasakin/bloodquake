@@ -1,0 +1,1696 @@
+namespace bloodquake
+
+pub struct PakError {
+    pub message: str
+}
+
+pub struct PakEntry {
+    pub name: str
+    pub offset: u32
+    pub size: u32
+}
+
+pub struct PakArchive {
+    pub bytes: Vec<u8>
+    pub entries: Vec<PakEntry>
+}
+
+pub struct Palette {
+    pub rgb: Vec<u8>
+    pub rgba: Vec<u32>
+}
+
+pub struct Colormap {
+    pub table: Vec<u8>
+}
+
+pub struct Wad2Entry {
+    pub name: str
+    pub offset: u32
+    pub size: u32
+    pub lump_type: u8
+}
+
+pub struct Wad2 {
+    pub bytes: Vec<u8>
+    pub entries: Vec<Wad2Entry>
+}
+
+pub struct QPic {
+    pub width: u32
+    pub height: u32
+    pub pixels: Vec<u8>
+}
+
+pub struct QuakeAssets {
+    pub palette: Palette
+    pub colormap: Colormap
+    pub wad: Wad2
+}
+
+priv fn normalize_pak_path(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let ch = s.byte(i)
+        if ch == '\\' {
+            out.push_byte('/')
+        } else {
+            out.push_byte(to_lower_byte(ch))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Parses a Quake 1 PACK (`.pak`) archive.
+pub fn parse_pak(bytes: Vec<u8>) -> PakArchive fails { PakError } {
+    if bytes.len() < 12 {
+        fail PakError { message: "PAK too small (< 12 bytes)" }
+    }
+    if bytes[0] != 'P' || bytes[1] != 'A' || bytes[2] != 'C' || bytes[3] != 'K' {
+        fail PakError { message: "bad PAK magic (expected PACK)" }
+    }
+    let dir_offset = read_u32_le(bytes, 4).to_u64()
+    let dir_size = read_u32_le(bytes, 8).to_u64()
+    if dir_offset > bytes.len() || dir_size > bytes.len() - dir_offset {
+        fail PakError { message: "PAK directory extends past EOF" }
+    }
+    let count = dir_size / 64
+    let entries: Vec<PakEntry> = Vec.with_capacity<PakEntry>(count)
+    for i in 0..count {
+        let base = dir_offset + i * 64
+        let raw_name = read_cstr(bytes, base, 56)
+        let name = normalize_pak_path(raw_name)
+        let offset = read_u32_le(bytes, base + 56)
+        let size = read_u32_le(bytes, base + 60)
+        if size > 0 && (offset.to_u64() > bytes.len() || size.to_u64() > bytes.len() - offset.to_u64()) {
+            fail PakError { message: "PAK entry '$name' extends past EOF" }
+        }
+        entries.push(PakEntry { name, offset, size })
+    }
+    PakArchive { bytes: bytes.clone(), entries }
+}
+
+pub fn PakArchive.find(pak: PakArchive, path: str) -> Option<u64> {
+    let target = normalize_pak_path(path)
+    for i in 0..pak.entries.len() {
+        if pak.entries[i].name == target {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn PakArchive.entry_range(pak: PakArchive, idx: u64) -> (u64, u64) {
+    if idx >= pak.entries.len() {
+        return (0, 0)
+    }
+    let start = pak.entries[idx].offset.to_u64()
+    let end = start + pak.entries[idx].size.to_u64()
+    if end > pak.bytes.len() {
+        return (0, 0)
+    }
+    (start, end)
+}
+
+pub fn PakArchive.get(pak: PakArchive, path: str) -> Option<Vec<u8>> {
+    let .Some(idx) = pak.find(path) else { return .None }
+    let (start, end) = pak.entry_range(idx)
+    if end < start {
+        return .None
+    }
+    let len = end - start
+    let out: Vec<u8> = Vec.with_capacity<u8>(len)
+    for i in 0..len {
+        out.push(pak.bytes[start + i])
+    }
+    .Some(move out)
+}
+
+/// Lists playable map names (without `maps/` prefix or `.bsp` suffix),
+/// excluding brush-box pickup submodels (`maps/b_*.bsp`), with `start` and `e1m1` prioritized.
+pub fn PakArchive.list_maps(pak: PakArchive) -> Vec<str> {
+    let raw: Vec<str> = []
+    for i in 0..pak.entries.len() {
+        let name = pak.entries[i].name
+        if name.starts_with("maps/") && name.ends_with(".bsp") && name.len() > 9 {
+            let short_name = name[5..(name.len() - 4)].clone()
+            if short_name.starts_with("b_") {
+                continue
+            }
+            raw.push(move short_name)
+        }
+    }
+    // Prioritize start, e1m1, demo if present, then remaining maps in directory order
+    let ordered: Vec<str> = []
+    let prio: Vec<str> = ["start", "e1m1", "demo"]
+    for p in 0..prio.len() {
+        for r in 0..raw.len() {
+            if raw[r] == prio[p] && !ordered.contains(raw[r]) {
+                ordered.push(raw[r].clone())
+            }
+        }
+    }
+    for r in 0..raw.len() {
+        if !ordered.contains(raw[r]) {
+            ordered.push(raw[r].clone())
+        }
+    }
+    ordered
+}
+
+// =========================================================================
+// Palette (`gfx/palette.lmp`) & Colormap (`gfx/colormap.lmp`)
+// =========================================================================
+
+pub fn parse_palette(bytes: [u8]) -> Palette {
+    if bytes.len() < 768 {
+        return default_palette()
+    }
+    let rgb: Vec<u8> = Vec.with_capacity<u8>(768)
+    let rgba: Vec<u32> = Vec.with_capacity<u32>(256)
+    for i in 0..256 {
+        let r = bytes[i * 3]
+        let g = bytes[i * 3 + 1]
+        let b = bytes[i * 3 + 2]
+        rgb.push(r)
+        rgb.push(g)
+        rgb.push(b)
+        rgba.push(pack_rgba(r, g, b, 255))
+    }
+    Palette { rgb, rgba }
+}
+
+priv fn push_pal_ramp(
+    mut rgb: Vec<u8>,
+    mut rgba: Vec<u32>,
+    r0: i64, g0: i64, b0: i64,
+    r1: i64, g1: i64, b1: i64
+) -> () {
+    for i in 0..16 {
+        let r = clamp_u8_i64(r0 + ((r1 - r0) * i.to_i64()) / 15)
+        let g = clamp_u8_i64(g0 + ((g1 - g0) * i.to_i64()) / 15)
+        let b = clamp_u8_i64(b0 + ((b1 - b0) * i.to_i64()) / 15)
+        rgb.push(r)
+        rgb.push(g)
+        rgb.push(b)
+        rgba.push(pack_rgba(r, g, b, 255))
+    }
+}
+
+/// Generates an authentic Quake-toned 256-color palette (16 ramps x 16 shades,
+/// with indices 224..255 reserved for fullbright lava/torch/sky/blood accents).
+pub fn default_palette() -> Palette {
+    let rgb: Vec<u8> = Vec.with_capacity<u8>(768)
+    let rgba: Vec<u32> = Vec.with_capacity<u32>(256)
+    // 0..15: Stone greys
+    push_pal_ramp(mut rgb, mut rgba, 10, 10, 11, 238, 236, 232)
+    // 16..31: Warm Quake browns / bronze
+    push_pal_ramp(mut rgb, mut rgba, 16, 12, 8, 206, 158, 108)
+    // 32..47: Dark oak / medieval wood & leather
+    push_pal_ramp(mut rgb, mut rgba, 14, 9, 5, 168, 104, 58)
+    // 48..63: Mossy olive / army green / slime
+    push_pal_ramp(mut rgb, mut rgba, 10, 18, 8, 134, 196, 86)
+    // 64..79: Blood / rust red
+    push_pal_ramp(mut rgb, mut rgba, 20, 6, 4, 218, 42, 26)
+    // 80..95: Deep water / slate blue
+    push_pal_ramp(mut rgb, mut rgba, 8, 14, 24, 96, 158, 224)
+    // 96..111: Brass / ochre gold
+    push_pal_ramp(mut rgb, mut rgba, 22, 16, 6, 236, 194, 72)
+    // 112..127: Iron / cool steel blue-grey
+    push_pal_ramp(mut rgb, mut rgba, 12, 14, 18, 182, 194, 210)
+    // 128..143: Dusk sky violet-blue
+    push_pal_ramp(mut rgb, mut rgba, 14, 12, 24, 132, 118, 178)
+    // 144..159: Dark catacomb slate
+    push_pal_ramp(mut rgb, mut rgba, 8, 9, 10, 118, 122, 126)
+    // 160..175: Burnt sienna / brick
+    push_pal_ramp(mut rgb, mut rgba, 24, 10, 6, 186, 84, 46)
+    // 176..191: Toxic green
+    push_pal_ramp(mut rgb, mut rgba, 8, 22, 6, 104, 236, 56)
+    // 192..207: Teal / oxidized copper
+    push_pal_ramp(mut rgb, mut rgba, 8, 20, 18, 86, 178, 162)
+    // 208..223: Royal purple / runes
+    push_pal_ramp(mut rgb, mut rgba, 18, 8, 24, 164, 78, 204)
+    // 224..239: Fullbright molten lava & fire (orange -> yellow)
+    push_pal_ramp(mut rgb, mut rgba, 140, 28, 4, 255, 228, 72)
+    // 240..255: Fullbright plasma / torch white-gold (255 = transparent sentinel in qpics)
+    push_pal_ramp(mut rgb, mut rgba, 210, 96, 24, 255, 252, 240)
+    Palette { rgb, rgba }
+}
+
+pub fn parse_colormap(bytes: [u8]) -> Colormap {
+    // Authentic Quake gfx/colormap.lmp is 16385 bytes (64*256 + 1 trailing byte); accept >= 16384.
+    if bytes.len() < 16384 {
+        return default_colormap(default_palette())
+    }
+    let table: Vec<u8> = Vec.with_capacity<u8>(16384)
+    for i in 0..16384 {
+        table.push(bytes[i])
+    }
+    Colormap { table }
+}
+
+/// Builds a 64x256 Quake colormap for `pal` (0=brightest, 32=normal, 63=darkest; 224..255 fullbright).
+pub fn default_colormap(pal: Palette) -> Colormap {
+    let table: Vec<u8> = Vec.with_capacity<u8>(16384)
+    for level in 0..64 {
+        // Quake colormap intensity: level 0 = 2.0x, level 32 = 1.0x, level 63 = ~0.03x
+        let scale = (64 - level.to_i64())
+        for c in 0..256 {
+            if c >= 224 {
+                // Fullbright indices remain unshaded
+                table.push(c.to_u8())
+            } else {
+                // Within each 16-entry ramp in default_palette, scale shade index directly (fast & clean)
+                let ramp = c & 240
+                let idx = (c & 15).to_i64()
+                // Level 32 maps idx -> idx; level 0 brightens toward 15; level 63 darkens toward 0
+                let mapped = if scale >= 32 {
+                    let boost = ((scale - 32) * (15 - idx)) / 32
+                    idx + boost
+                } else {
+                    (idx * scale) / 32
+                }
+                let clamped = clamp_i64(mapped, 0, 15).to_u64()
+                let _ = pal.rgba.len()
+                table.push((ramp + clamped).to_u8())
+            }
+        }
+    }
+    Colormap { table }
+}
+
+pub fn shade_index(cmap: Colormap, color_idx: u8, light_level: u8) -> u8 {
+    let lvl = if light_level > 63 { 63u64 } else { light_level.to_u64() }
+    let idx = lvl * 256 + color_idx.to_u64()
+    if idx < cmap.table.len() {
+        cmap.table[idx]
+    } else {
+        color_idx
+    }
+}
+
+pub fn shade_rgba(pal: Palette, cmap: Colormap, color_idx: u8, light_level: u8) -> u32 {
+    let mapped = shade_index(cmap, color_idx, light_level).to_u64()
+    if mapped < pal.rgba.len() {
+        pal.rgba[mapped]
+    } else {
+        pack_rgba(255, 0, 255, 255)
+    }
+}
+
+// =========================================================================
+// WAD2 (`gfx.wad`) Parser for Quake Status Bar / Font / HUD Graphics
+// =========================================================================
+
+pub fn empty_wad2() -> Wad2 {
+    Wad2 { bytes: [], entries: [] }
+}
+
+pub fn parse_wad2(bytes: Vec<u8>) -> Wad2 fails { PakError } {
+    if bytes.len() < 12 {
+        fail PakError { message: "WAD2 too small (< 12 bytes)" }
+    }
+    if bytes[0] != 'W' || bytes[1] != 'A' || bytes[2] != 'D' || bytes[3] != '2' {
+        fail PakError { message: "bad WAD2 magic (expected WAD2)" }
+    }
+    let count = read_u32_le(bytes, 4).to_u64()
+    let dir_off = read_u32_le(bytes, 8).to_u64()
+    if dir_off > bytes.len() || count * 32 > bytes.len() - dir_off {
+        fail PakError { message: "WAD2 directory extends past EOF" }
+    }
+    let entries: Vec<Wad2Entry> = Vec.with_capacity<Wad2Entry>(count)
+    for i in 0..count {
+        let base = dir_off + i * 32
+        let offset = read_u32_le(bytes, base)
+        let disksize = read_u32_le(bytes, base + 4)
+        let lump_type = bytes[base + 12]
+        let name = to_lower_ascii(read_cstr(bytes, base + 16, 16))
+        if disksize > 0 && (offset.to_u64() > bytes.len() || disksize.to_u64() > bytes.len() - offset.to_u64()) {
+            continue
+        }
+        entries.push(Wad2Entry { name, offset, size: disksize, lump_type })
+    }
+    Wad2 { bytes: bytes.clone(), entries }
+}
+
+pub fn Wad2.find(wad: Wad2, name: str) -> Option<u64> {
+    let target = to_lower_ascii(name)
+    for i in 0..wad.entries.len() {
+        if wad.entries[i].name == target {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn Wad2.get_qpic(wad: Wad2, name: str) -> Option<QPic> {
+    let .Some(idx) = wad.find(name) else { return .None }
+    let ent = wad.entries[idx]
+    let start = ent.offset.to_u64()
+    let sz = ent.size.to_u64()
+    if sz < 8 || start + sz > wad.bytes.len() {
+        return .None
+    }
+    let w = read_u32_le(wad.bytes, start)
+    let h = read_u32_le(wad.bytes, start + 4)
+    if w == 0 || h == 0 || w > 1024 || h > 1024 {
+        return .None
+    }
+    let px_len = w.to_u64() * h.to_u64()
+    if 8 + px_len > sz {
+        return .None
+    }
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(px_len)
+    for i in 0..px_len {
+        pixels.push(wad.bytes[start + 8 + i])
+    }
+    .Some(QPic { width: w, height: h, pixels })
+}
+
+/// Extracts `conchars` (raw 128x128 8-bit glyph atlas without an 8-byte QPic header).
+pub fn Wad2.get_conchars(wad: Wad2) -> Option<QPic> {
+    let .Some(idx) = wad.find("conchars") else { return .None }
+    let ent = wad.entries[idx]
+    let start = ent.offset.to_u64()
+    let sz = ent.size.to_u64()
+    if sz < 16384 || start + 16384 > wad.bytes.len() {
+        return .None
+    }
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(16384)
+    for i in 0..16384 {
+        pixels.push(wad.bytes[start + i])
+    }
+    .Some(QPic { width: 128, height: 128, pixels })
+}
+
+pub fn QuakeAssets.default() -> QuakeAssets {
+    let palette = default_palette()
+    let colormap = default_colormap(palette)
+    QuakeAssets { palette, colormap, wad: empty_wad2() }
+}
+
+pub fn QuakeAssets.from_pak(pak: PakArchive) -> QuakeAssets {
+    let palette = match pak.get("gfx/palette.lmp") {
+        .Some(b) => parse_palette(b)
+        .None => default_palette()
+    }
+    let colormap = match pak.get("gfx/colormap.lmp") {
+        .Some(b) => parse_colormap(b)
+        .None => default_colormap(palette)
+    }
+    let wad = match pak.get("gfx.wad") {
+        .Some(b) => parse_wad2(b) catch { PakError { .. } => empty_wad2() }
+        .None => empty_wad2()
+    }
+    QuakeAssets { palette, colormap, wad }
+}
+
+// =========================================================================
+// Built-in Deterministic Demo PAK & Rich Multi-Room BSP29 Builder
+// =========================================================================
+
+priv struct DemoBspBuilder {
+    planes: Vec<Plane>
+    vertices: Vec<Vec3>
+    edges: Vec<BspEdge>
+    surfedges: Vec<i32>
+    texinfos: Vec<BspTexInfo>
+    faces: Vec<BspFace>
+    lightmaps: Vec<u8>
+    nodes: Vec<BspNode>
+    leaves: Vec<BspLeaf>
+    marksurfaces: Vec<u16>
+    clipnodes: Vec<BspClipNode>
+    models: Vec<BspModel>
+}
+
+priv fn DemoBspBuilder.new() -> DemoBspBuilder {
+    // Leaf 0 is always the Quake outside solid leaf
+    let leaves: Vec<BspLeaf> = []
+    leaves.push(BspLeaf {
+        contents: CONTENTS_SOLID
+        visofs: -1
+        min_x: 0
+        min_y: 0
+        min_z: 0
+        max_x: 0
+        max_y: 0
+        max_z: 0
+        first_marksurface: 0
+        num_marksurfaces: 0
+    })
+    // Edge 0 is reserved in Quake BSP29 (surfedge index 0 is never negative)
+    let edges: Vec<BspEdge> = []
+    edges.push(BspEdge { v0: 0, v1: 0 })
+    DemoBspBuilder {
+        planes: []
+        vertices: []
+        edges
+        surfedges: []
+        texinfos: []
+        faces: []
+        lightmaps: []
+        nodes: []
+        leaves
+        marksurfaces: []
+        clipnodes: []
+        models: []
+    }
+}
+
+priv fn DemoBspBuilder.add_plane(mut b: DemoBspBuilder, nx: f64, ny: f64, nz: f64, dist: f64, kind: i32) -> u32 {
+    for i in 0..b.planes.len() {
+        let p = b.planes[i]
+        if p.kind == kind &&
+           abs_f64(p.normal.x - nx) < 0.0001 &&
+           abs_f64(p.normal.y - ny) < 0.0001 &&
+           abs_f64(p.normal.z - nz) < 0.0001 &&
+           abs_f64(p.dist - dist) < 0.0001 {
+            return i.to_u32()
+        }
+    }
+    let idx = b.planes.len().to_u32()
+    b.planes.push(Plane { normal: vec3(nx, ny, nz), dist, kind })
+    idx
+}
+
+priv fn DemoBspBuilder.add_vert(mut b: DemoBspBuilder, v: Vec3) -> u16 {
+    for i in 0..b.vertices.len() {
+        let e = b.vertices[i]
+        if abs_f64(e.x - v.x) < 0.01 && abs_f64(e.y - v.y) < 0.01 && abs_f64(e.z - v.z) < 0.01 {
+            return i.to_u16()
+        }
+    }
+    let idx = b.vertices.len().to_u16()
+    b.vertices.push(v)
+    idx
+}
+
+priv fn DemoBspBuilder.add_surfedge(mut b: DemoBspBuilder, v0: u16, v1: u16) -> () {
+    let eidx = b.edges.len().to_i32()
+    b.edges.push(BspEdge { v0, v1 })
+    b.surfedges.push(eidx)
+}
+
+priv fn DemoBspBuilder.add_texinfo(
+    mut b: DemoBspBuilder,
+    sx: f64, sy: f64, sz: f64, soff: f64,
+    tx: f64, ty: f64, tz: f64, toff: f64,
+    miptex: i32,
+    flags: i32
+) -> u16 {
+    let idx = b.texinfos.len().to_u16()
+    b.texinfos.push(BspTexInfo {
+        s_axis: vec3(sx, sy, sz)
+        s_offset: soff
+        t_axis: vec3(tx, ty, tz)
+        t_offset: toff
+        miptex
+        flags
+    })
+    idx
+}
+
+/// Adds a quad face with Quake BSP29 CW front-facing winding (`(v1-v0)x(v2-v0)` opposite `normal`),
+/// plus baked procedural lightmap samples with optional flicker lightstyle!
+priv fn DemoBspBuilder.add_quad(
+    mut b: DemoBspBuilder,
+    v0: Vec3, v1: Vec3, v2: Vec3, v3: Vec3,
+    plane_idx: u16,
+    side: u16,
+    texinfo_idx: u16,
+    style0: u8,
+    style1: u8,
+    base_light: u8,
+    torch_light: u8,
+    no_lightmap: bool
+) -> u16 {
+    let i0 = b.add_vert(v0)
+    let i1 = b.add_vert(v1)
+    let i2 = b.add_vert(v2)
+    let i3 = b.add_vert(v3)
+    let first_edge = b.surfedges.len().to_u32()
+    b.add_surfedge(i0, i1)
+    b.add_surfedge(i1, i2)
+    b.add_surfedge(i2, i3)
+    b.add_surfedge(i3, i0)
+
+    let lightofs: i32 = if no_lightmap {
+        -1
+    } else {
+        let ti = b.texinfos[texinfo_idx.to_u64()]
+        let min_s = min_f64(min_f64(v0.dot(ti.s_axis) + ti.s_offset, v1.dot(ti.s_axis) + ti.s_offset),
+                            min_f64(v2.dot(ti.s_axis) + ti.s_offset, v3.dot(ti.s_axis) + ti.s_offset))
+        let max_s = max_f64(max_f64(v0.dot(ti.s_axis) + ti.s_offset, v1.dot(ti.s_axis) + ti.s_offset),
+                            max_f64(v2.dot(ti.s_axis) + ti.s_offset, v3.dot(ti.s_axis) + ti.s_offset))
+        let min_t = min_f64(min_f64(v0.dot(ti.t_axis) + ti.t_offset, v1.dot(ti.t_axis) + ti.t_offset),
+                            min_f64(v2.dot(ti.t_axis) + ti.t_offset, v3.dot(ti.t_axis) + ti.t_offset))
+        let max_t = max_f64(max_f64(v0.dot(ti.t_axis) + ti.t_offset, v1.dot(ti.t_axis) + ti.t_offset),
+                            max_f64(v2.dot(ti.t_axis) + ti.t_offset, v3.dot(ti.t_axis) + ti.t_offset))
+        let lw = max_i64(1, ceil_i64(max_s / 16.0) - floor_i64(min_s / 16.0) + 1).to_u64()
+        let lh = max_i64(1, ceil_i64(max_t / 16.0) - floor_i64(min_t / 16.0) + 1).to_u64()
+        let ofs = b.lightmaps.len().to_i32()
+        // Style 0 lightmap: soft radial shading brighter near center of surface
+        let cx = lw.to_f64() * 0.5
+        let cy = lh.to_f64() * 0.5
+        let inv_r = 1.0 / max_f64(1.0, det_sqrt(cx * cx + cy * cy))
+        for y in 0..lh {
+            for x in 0..lw {
+                let dx = (x.to_f64() + 0.5) - cx
+                let dy = (y.to_f64() + 0.5) - cy
+                let falloff = clamp_f64(1.0 - det_sqrt(dx * dx + dy * dy) * inv_r * 0.45, 0.45, 1.0)
+                let val = clamp_u8_i64(floor_i64(base_light.to_f64() * falloff))
+                b.lightmaps.push(val)
+            }
+        }
+        // Optional Style 1 lightmap (flickering torch hotspot!)
+        if style1 != 255 {
+            for y in 0..lh {
+                for x in 0..lw {
+                    let dx = (x.to_f64() + 0.5) - cx
+                    let dy = (y.to_f64() + 0.5) - cy
+                    let falloff = clamp_f64(1.0 - det_sqrt(dx * dx + dy * dy) * inv_r * 0.85, 0.0, 1.0)
+                    let val = clamp_u8_i64(floor_i64(torch_light.to_f64() * falloff))
+                    b.lightmaps.push(val)
+                }
+            }
+        }
+        ofs
+    }
+
+    let fidx = b.faces.len().to_u16()
+    b.faces.push(BspFace {
+        plane_idx
+        side
+        first_edge
+        num_edges: 4
+        texinfo_idx
+        style0
+        style1
+        style2: 255
+        style3: 255
+        lightofs
+        tex_min_s: 0
+        tex_min_t: 0
+        extents_s: 16
+        extents_t: 16
+        lm_w: 2
+        lm_h: 2
+    })
+    fidx
+}
+
+/// Helper: adds an inward-facing axial face on a wall of a room (matching Quake CW winding).
+/// `face_dir`: 0=+X, 1=-X, 2=+Y, 3=-Y, 4=+Z, 5=-Z (direction the face NORMAL points!).
+priv fn DemoBspBuilder.add_axial_face(
+    mut b: DemoBspBuilder,
+    face_dir: u8,
+    x0: f64, y0: f64, z0: f64,
+    x1: f64, y1: f64, z1: f64,
+    ti: u16,
+    style1: u8,
+    base_light: u8,
+    torch_light: u8,
+    no_lm: bool
+) -> u16 {
+    if face_dir == 0 {
+        // Normal +X at x=x0: CW looking from +X toward -X => (y0,z0)->(y0,z1)->(y1,z1)->(y1,z0)
+        // Check: e1=(0,0,+), e2=(0,+,+), e1 x e2 = (-,0,0) = -normal! EXACT Quake CW!
+        let pidx = b.add_plane(1.0, 0.0, 0.0, x0, 0).to_u16()
+        b.add_quad(vec3(x0, y0, z0), vec3(x0, y0, z1), vec3(x0, y1, z1), vec3(x0, y1, z0), pidx, 0, ti, 0, style1, base_light, torch_light, no_lm)
+    } else if face_dir == 1 {
+        // Normal -X at x=x1: plane +X at x1 with side=1; CW looking from -X => (y0,z0)->(y1,z0)->(y1,z1)->(y0,z1)
+        // Check: e1=(0,+,0), e2=(0,+,+), e1 x e2 = (+,0,0) = -(-X)! EXACT!
+        let pidx = b.add_plane(1.0, 0.0, 0.0, x1, 0).to_u16()
+        b.add_quad(vec3(x1, y0, z0), vec3(x1, y1, z0), vec3(x1, y1, z1), vec3(x1, y0, z1), pidx, 1, ti, 0, style1, base_light, torch_light, no_lm)
+    } else if face_dir == 2 {
+        // Normal +Y at y=y0: CW looking from +Y => (x0,z0)->(x1,z0)->(x1,z1)->(x0,z1)
+        // Check: e1=(+,0,0), e2=(+,0,+), e1 x e2 = (0,-,0) = -(+Y)! EXACT!
+        let pidx = b.add_plane(0.0, 1.0, 0.0, y0, 1).to_u16()
+        b.add_quad(vec3(x0, y0, z0), vec3(x1, y0, z0), vec3(x1, y0, z1), vec3(x0, y0, z1), pidx, 0, ti, 0, style1, base_light, torch_light, no_lm)
+    } else if face_dir == 3 {
+        // Normal -Y at y=y1: plane +Y at y1 with side=1; CW looking from -Y => (x0,z0)->(x0,z1)->(x1,z1)->(x1,z0)
+        // Check: e1=(0,0,+), e2=(+,0,+), e1 x e2 = (0,+,0) = -(-Y)! EXACT!
+        let pidx = b.add_plane(0.0, 1.0, 0.0, y1, 1).to_u16()
+        b.add_quad(vec3(x0, y1, z0), vec3(x0, y1, z1), vec3(x1, y1, z1), vec3(x1, y1, z0), pidx, 1, ti, 0, style1, base_light, torch_light, no_lm)
+    } else if face_dir == 4 {
+        // Normal +Z at z=z0 (floor): CW looking from +Z => (x0,y0)->(x0,y1)->(x1,y1)->(x1,y0)
+        // Check: e1=(0,+,0), e2=(+,+,0), e1 x e2 = (0,0,-) = -(+Z)! EXACT!
+        let pidx = b.add_plane(0.0, 0.0, 1.0, z0, 2).to_u16()
+        b.add_quad(vec3(x0, y0, z0), vec3(x0, y1, z0), vec3(x1, y1, z0), vec3(x1, y0, z0), pidx, 0, ti, 0, style1, base_light, torch_light, no_lm)
+    } else {
+        // Normal -Z at z=z1 (ceiling): plane +Z at z1 with side=1; CW looking from -Z => (x0,y0)->(x1,y0)->(x1,y1)->(x0,y1)
+        // Check: e1=(+,0,0), e2=(+,+,0), e1 x e2 = (0,0,+) = -(-Z)! EXACT!
+        let pidx = b.add_plane(0.0, 0.0, 1.0, z1, 2).to_u16()
+        b.add_quad(vec3(x0, y0, z1), vec3(x1, y0, z1), vec3(x1, y1, z1), vec3(x0, y1, z1), pidx, 1, ti, 0, style1, base_light, torch_light, no_lm)
+    }
+}
+
+priv fn DemoBspBuilder.add_leaf(
+    mut b: DemoBspBuilder,
+    contents: i32,
+    min_x: i16, min_y: i16, min_z: i16,
+    max_x: i16, max_y: i16, max_z: i16,
+    face_list: Vec<u16>
+) -> i16 {
+    let first_ms = b.marksurfaces.len().to_u16()
+    for i in 0..face_list.len() {
+        b.marksurfaces.push(face_list[i])
+    }
+    let idx = b.leaves.len().to_i16()
+    b.leaves.push(BspLeaf {
+        contents
+        visofs: 0
+        min_x
+        min_y
+        min_z
+        max_x
+        max_y
+        max_z
+        first_marksurface: first_ms
+        num_marksurfaces: face_list.len().to_u16()
+    })
+    // Negative child index in Quake BSP: -(idx + 1)
+    -(idx + 1)
+}
+
+priv fn DemoBspBuilder.add_node(
+    mut b: DemoBspBuilder,
+    plane_idx: u32,
+    c0: i16,
+    c1: i16,
+    min_x: i16, min_y: i16, min_z: i16,
+    max_x: i16, max_y: i16, max_z: i16
+) -> i16 {
+    let idx = b.nodes.len().to_i16()
+    b.nodes.push(BspNode {
+        plane_idx
+        child0: c0
+        child1: c1
+        min_x
+        min_y
+        min_z
+        max_x
+        max_y
+        max_z
+        first_face: 0
+        num_faces: 0
+    })
+    idx
+}
+
+/// Builds a 6-plane axial box in `nodes` returning `inside_child` inside `[x0..x1, y0..y1, z0..z1]` and `outside_child` outside.
+priv fn DemoBspBuilder.build_node_box(
+    mut b: DemoBspBuilder,
+    x0: f64, y0: f64, z0: f64,
+    x1: f64, y1: f64, z1: f64,
+    inside_child: i16,
+    outside_child: i16
+) -> i16 {
+    let bx0 = floor_i64(x0).to_i16()
+    let by0 = floor_i64(y0).to_i16()
+    let bz0 = floor_i64(z0).to_i16()
+    let bx1 = ceil_i64(x1).to_i16()
+    let by1 = ceil_i64(y1).to_i16()
+    let bz1 = ceil_i64(z1).to_i16()
+
+    let p_z1 = b.add_plane(0.0, 0.0, 1.0, z1, 2)
+    let n5 = b.add_node(p_z1, outside_child, inside_child, bx0, by0, bz0, bx1, by1, bz1)
+    let p_z0 = b.add_plane(0.0, 0.0, 1.0, z0, 2)
+    let n4 = b.add_node(p_z0, n5, outside_child, bx0, by0, bz0, bx1, by1, bz1)
+    let p_y1 = b.add_plane(0.0, 1.0, 0.0, y1, 1)
+    let n3 = b.add_node(p_y1, outside_child, n4, bx0, by0, bz0, bx1, by1, bz1)
+    let p_y0 = b.add_plane(0.0, 1.0, 0.0, y0, 1)
+    let n2 = b.add_node(p_y0, n3, outside_child, bx0, by0, bz0, bx1, by1, bz1)
+    let p_x1 = b.add_plane(1.0, 0.0, 0.0, x1, 0)
+    let n1 = b.add_node(p_x1, outside_child, n2, bx0, by0, bz0, bx1, by1, bz1)
+    let p_x0 = b.add_plane(1.0, 0.0, 0.0, x0, 0)
+    b.add_node(p_x0, n1, outside_child, bx0, by0, bz0, bx1, by1, bz1)
+}
+
+/// Builds a 6-plane axial box in `clipnodes` returning `inside_c` inside `[x0..x1, y0..y1, z0..z1]` and `outside_c` outside.
+priv fn DemoBspBuilder.build_clip_box(
+    mut b: DemoBspBuilder,
+    x0: f64, y0: f64, z0: f64,
+    x1: f64, y1: f64, z1: f64,
+    inside_c: i16,
+    outside_c: i16
+) -> i16 {
+    let p_z1 = b.add_plane(0.0, 0.0, 1.0, z1, 2)
+    let c5 = b.add_clipnode(p_z1, outside_c, inside_c)
+    let p_z0 = b.add_plane(0.0, 0.0, 1.0, z0, 2)
+    let c4 = b.add_clipnode(p_z0, c5, outside_c)
+    let p_y1 = b.add_plane(0.0, 1.0, 0.0, y1, 1)
+    let c3 = b.add_clipnode(p_y1, outside_c, c4)
+    let p_y0 = b.add_plane(0.0, 1.0, 0.0, y0, 1)
+    let c2 = b.add_clipnode(p_y0, c3, outside_c)
+    let p_x1 = b.add_plane(1.0, 0.0, 0.0, x1, 0)
+    let c1 = b.add_clipnode(p_x1, outside_c, c2)
+    let p_x0 = b.add_plane(1.0, 0.0, 0.0, x0, 0)
+    b.add_clipnode(p_x0, c1, outside_c)
+}
+
+priv fn DemoBspBuilder.add_clipnode(mut b: DemoBspBuilder, plane_idx: u32, c0: i16, c1: i16) -> i16 {
+    let idx = b.clipnodes.len().to_i16()
+    b.clipnodes.push(BspClipNode { plane_idx, child0: c0, child1: c1 })
+    idx
+}
+
+/// Builds clipnodes for the demo world (Room 1 + pools + corridor + Room 2 + upper ledge)
+/// Minkowski-shrunk for hull `(pad_xy, pad_bot, pad_top)`.
+priv fn DemoBspBuilder.build_world_clip_hull(
+    mut b: DemoBspBuilder,
+    pad_xy: f64,
+    pad_bot: f64,
+    pad_top: f64
+) -> i32 {
+    let solid = CONTENTS_SOLID.to_i16()
+    let empty = CONTENTS_EMPTY.to_i16()
+    let water = CONTENTS_WATER.to_i16()
+    let lava = CONTENTS_LAVA.to_i16()
+
+    // Room 1 West Water Basin: x in [-256+p, -128], y in [-128+p, 64-p], z in [-36+pb, 192-pt]
+    // Above z=-6 is empty, below z=-6 is water.
+    let p_water_surf = b.add_plane(0.0, 0.0, 1.0, -6.0, 2)
+    let water_split = b.add_clipnode(p_water_surf, empty, water)
+    let west_pool_clip = b.build_clip_box(
+        -256.0 + pad_xy, -128.0 + pad_xy, -36.0 + pad_bot,
+        -128.0 + 1.0, 64.0 - pad_xy, 192.0 - pad_top,
+        water_split, solid
+    )
+    // West main floor outside pool (y < -128 or y > 64)
+    let west_main_clip = b.build_clip_box(
+        -256.0 + pad_xy, -256.0 + pad_xy, 0.0 + pad_bot,
+        -128.0 + 1.0, 128.0 - pad_xy, 192.0 - pad_top,
+        empty, west_pool_clip
+    )
+
+    // Room 1 East Lava Pit: x in [128, 256-p], y in [-128+p, 64-p], z in [-36+pb, 192-pt]
+    let p_lava_surf = b.add_plane(0.0, 0.0, 1.0, -6.0, 2)
+    let lava_split = b.add_clipnode(p_lava_surf, empty, lava)
+    let east_pool_clip = b.build_clip_box(
+        128.0 - 1.0, -128.0 + pad_xy, -36.0 + pad_bot,
+        256.0 - pad_xy, 64.0 - pad_xy, 192.0 - pad_top,
+        lava_split, solid
+    )
+    let east_main_clip = b.build_clip_box(
+        128.0 - 1.0, -256.0 + pad_xy, 0.0 + pad_bot,
+        256.0 - pad_xy, 128.0 - pad_xy, 192.0 - pad_top,
+        empty, east_pool_clip
+    )
+
+    // Room 1 Center open floor (excluding central stone pillar [-32..32, -64..0, 0..96])
+    let pillar_clip = b.build_clip_box(
+        -32.0 - pad_xy, -64.0 - pad_xy, -100.0,
+        32.0 + pad_xy, 0.0 + pad_xy, 96.0 + pad_bot,
+        solid, empty
+    )
+    let center_clip = b.build_clip_box(
+        -128.0 - 1.0, -256.0 + pad_xy, 0.0 + pad_bot,
+        128.0 + 1.0, 128.0 + 1.0, 192.0 - pad_top,
+        pillar_clip, solid
+    )
+
+    // Combine Room 1 west / center / east via X=-128 and X=128 planes
+    let p_x_east = b.add_plane(1.0, 0.0, 0.0, 128.0, 0)
+    let r1_ce = b.add_clipnode(p_x_east, east_main_clip, center_clip)
+    let p_x_west = b.add_plane(1.0, 0.0, 0.0, -128.0, 0)
+    let room1_clip = b.add_clipnode(p_x_west, r1_ce, west_main_clip)
+
+    // North Corridor (Y in [128, 224], X in [-64+p, 64-p], Z in [0+pb, 128-pt])
+    let corr_clip = b.build_clip_box(
+        -64.0 + pad_xy, 128.0 - 1.0, 0.0 + pad_bot,
+        64.0 - pad_xy, 224.0 + 1.0, 128.0 - pad_top,
+        empty, solid
+    )
+
+    // Room 2 Lower + Upper Balcony (Y in [224, 480], X in [-224+p, 224-p])
+    // Y >= 384 is raised balcony (floor Z=96), Y < 384 is lower sanctum (floor Z=0)
+    let r2_upper = b.build_clip_box(
+        -224.0 + pad_xy, 384.0 - pad_xy - 1.0, 96.0 + pad_bot,
+        224.0 - pad_xy, 480.0 - pad_xy, 224.0 - pad_top,
+        empty, solid
+    )
+    let r2_lower = b.build_clip_box(
+        -224.0 + pad_xy, 224.0 - 1.0, 0.0 + pad_bot,
+        224.0 - pad_xy, 384.0 - pad_xy + 1.0, 224.0 - pad_top,
+        empty, solid
+    )
+    let p_balc = b.add_plane(0.0, 1.0, 0.0, 384.0 - pad_xy, 1)
+    let room2_clip = b.add_clipnode(p_balc, r2_upper, r2_lower)
+
+    // Combine Corridor + Room 2 at Y=224, then Room 1 + North at Y=128
+    let p_y224 = b.add_plane(0.0, 1.0, 0.0, 224.0, 1)
+    let north_clip = b.add_clipnode(p_y224, room2_clip, corr_clip)
+    let p_y128 = b.add_plane(0.0, 1.0, 0.0, 128.0, 1)
+    b.add_clipnode(p_y128, north_clip, room1_clip).to_i32()
+}
+
+/// Encodes procedural 64x64 (or 256x128 for sky1) miptex textures into Lump 2 format.
+priv fn build_demo_textures_lump() -> Vec<u8> {
+    // 8 rich Quake-styled textures:
+    // 0: stone_wall (medieval cut stone bricks)
+    // 1: stone_floor (flagstone tiles)
+    // 2: metal_trim (riveted iron & bronze bands)
+    // 3: wood_panel (dark oak dungeon planks)
+    // 4: bronze_door (heavy rune-carved door)
+    // 5: sky1 (256x128 dual-layer Quake scrolling sky: left 128x128 transparent clouds, right 128x128 dusk sky!)
+    // 6: *water1 (swirling deep blue water)
+    // 7: *lava1 (glowing molten lava crust)
+    let tex_blobs: Vec<Vec<u8>> = []
+    tex_blobs.push(encode_miptex("stone_wall", 64, 64, gen_stone_wall_tex()))
+    tex_blobs.push(encode_miptex("stone_floor", 64, 64, gen_stone_floor_tex()))
+    tex_blobs.push(encode_miptex("metal_trim", 64, 64, gen_metal_trim_tex()))
+    tex_blobs.push(encode_miptex("wood_panel", 64, 64, gen_wood_panel_tex()))
+    tex_blobs.push(encode_miptex("bronze_door", 64, 64, gen_bronze_door_tex()))
+    tex_blobs.push(encode_miptex("sky1", 256, 128, gen_sky_tex()))
+    tex_blobs.push(encode_miptex("*water1", 64, 64, gen_water_tex()))
+    tex_blobs.push(encode_miptex("*lava1", 64, 64, gen_lava_tex()))
+
+    let out = std.bytes.Bytes.new()
+    let count = tex_blobs.len()
+    push_i32_le(mut out, count.to_i32())
+    let cur_off: u32 = 4 + count.to_u32() * 4
+    for i in 0..count {
+        push_i32_le(mut out, cur_off.to_i32())
+        cur_off += tex_blobs[i].len().to_u32()
+    }
+    for i in 0..count {
+        out.push_bytes(tex_blobs[i])
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn encode_miptex(name: str, w: u32, h: u32, mip0: Vec<u8>) -> Vec<u8> {
+    let w0 = w.to_u64()
+    let h0 = h.to_u64()
+    let w1 = max_u64(1, w0 >> 1)
+    let h1 = max_u64(1, h0 >> 1)
+    let w2 = max_u64(1, w0 >> 2)
+    let h2 = max_u64(1, h0 >> 2)
+
+    let mip1 = downsample_2x(mip0, w0, h0)
+    let mip2 = downsample_2x(mip1, w1, h1)
+    let mip3 = downsample_2x(mip2, w2, h2)
+
+    let o0: u32 = 40
+    let o1: u32 = o0 + (w0 * h0).to_u32()
+    let o2: u32 = o1 + (w1 * h1).to_u32()
+    let o3: u32 = o2 + (w2 * h2).to_u32()
+
+    let out = std.bytes.Bytes.new()
+    for i in 0..16 {
+        if i < name.len() { out.push_byte(name.byte(i)) } else { out.push_byte(0) }
+    }
+    out.push_u32_le(w)
+    out.push_u32_le(h)
+    out.push_u32_le(o0)
+    out.push_u32_le(o1)
+    out.push_u32_le(o2)
+    out.push_u32_le(o3)
+    out.push_bytes(mip0)
+    out.push_bytes(mip1)
+    out.push_bytes(mip2)
+    out.push_bytes(mip3)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn downsample_2x(src: Vec<u8>, w: u64, h: u64) -> Vec<u8> {
+    let nw = max_u64(1, w >> 1)
+    let nh = max_u64(1, h >> 1)
+    let out: Vec<u8> = Vec.with_capacity<u8>(nw * nh)
+    for y in 0..nh {
+        for x in 0..nw {
+            let idx = (y * 2) * w + (x * 2)
+            out.push(if idx < src.len() { src[idx] } else { 0 })
+        }
+    }
+    out
+}
+
+priv fn tex_hash(x: u64, y: u64) -> u64 {
+    let h = (x * 374761393 + y * 668265263) ^ (x * 13 + y * 29)
+    ((h >> 3) ^ h) & 255
+}
+
+priv fn gen_stone_wall_tex() -> Vec<u8> {
+    let px: Vec<u8> = Vec.with_capacity<u8>(4096)
+    for y in 0..64 {
+        let row = y >> 4
+        let y_in = y & 15
+        let x_off = if (row & 1) == 1 { 16u64 } else { 0u64 }
+        for x in 0..64 {
+            let bx = (x + x_off) & 31
+            let is_mortar = y_in == 0 || bx == 0
+            let is_bevel = y_in == 1 || bx == 1
+            let is_shadow = y_in == 15 || bx == 31
+            let n = (tex_hash(x, y) & 3)
+            let col: u8 = if is_mortar {
+                17 // dark warm mortar
+            } else if is_bevel {
+                26 + n.to_u8() // lit upper edge
+            } else if is_shadow {
+                19 + n.to_u8() // lower shadow edge
+            } else {
+                // Stone-brown variation per brick
+                let brick_id = (((x + x_off) >> 5) + row * 3) & 3
+                let base: u64 = if brick_id == 0 { 22 } else if brick_id == 1 { 8 } else if brick_id == 2 { 21 } else { 7 }
+                (base + (n >> 1)).to_u8()
+            }
+            px.push(col)
+        }
+    }
+    px
+}
+
+priv fn gen_stone_floor_tex() -> Vec<u8> {
+    let px: Vec<u8> = Vec.with_capacity<u8>(4096)
+    for y in 0..64 {
+        for x in 0..64 {
+            let tx = x & 31
+            let ty = y & 31
+            let seam = tx == 0 || ty == 0 || tx == 31 || ty == 31
+            let n = tex_hash(x, y) & 3
+            let col: u8 = if seam {
+                146
+            } else {
+                let tile = ((x >> 5) ^ (y >> 5)) & 1
+                let base: u64 = if tile == 0 { 150 } else { 20 }
+                (base + (n >> 1)).to_u8()
+            }
+            px.push(col)
+        }
+    }
+    px
+}
+
+priv fn gen_metal_trim_tex() -> Vec<u8> {
+    let px: Vec<u8> = Vec.with_capacity<u8>(4096)
+    for y in 0..64 {
+        for x in 0..64 {
+            let border = y < 4 || y >= 60 || x < 4 || x >= 60
+            let rivet = ((x == 8 || x == 55) && (y == 8 || y == 55 || y == 32)) ||
+                        ((y == 8 || y == 55) && x == 32)
+            let panel = (x == 32) || (y == 32)
+            let n = tex_hash(x, y) & 1
+            let col: u8 = if rivet {
+                108 // brass rivet
+            } else if border {
+                116 + n.to_u8()
+            } else if panel {
+                114
+            } else {
+                119 + n.to_u8()
+            }
+            px.push(col)
+        }
+    }
+    px
+}
+
+priv fn gen_wood_panel_tex() -> Vec<u8> {
+    let px: Vec<u8> = Vec.with_capacity<u8>(4096)
+    for y in 0..64 {
+        for x in 0..64 {
+            let plank_seam = (x & 15) == 0
+            let grain = (tex_hash(x >> 1, y >> 2) & 3)
+            let col: u8 = if plank_seam {
+                34
+            } else if y == 0 || y == 63 {
+                35
+            } else {
+                (38 + grain).to_u8()
+            }
+            px.push(col)
+        }
+    }
+    px
+}
+
+priv fn gen_bronze_door_tex() -> Vec<u8> {
+    let px: Vec<u8> = Vec.with_capacity<u8>(4096)
+    for y in 0..64 {
+        for x in 0..64 {
+            let dx = if x > 32 { x - 32 } else { 32 - x }
+            let dy = if y > 32 { y - 32 } else { 32 - y }
+            let ring = (dx * dx + dy * dy >= 180) && (dx * dx + dy * dy <= 280)
+            let frame = x < 6 || x >= 58 || y < 6 || y >= 58
+            let cross_bar = (dx < 3 && dy < 16) || (dy < 3 && dx < 16)
+            let col: u8 = if ring || cross_bar {
+                107 // bright gold rune emblem
+            } else if frame {
+                25
+            } else {
+                (21 + (tex_hash(x, y) & 3)).to_u8()
+            }
+            px.push(col)
+        }
+    }
+    px
+}
+
+/// Generates Quake's authentic 256x128 dual-layer sky texture:
+/// Left 128x128 (x=0..127): foreground scrolling clouds (index 0 = transparent!)
+/// Right 128x128 (x=128..255): background deep dusk purple/crimson sky
+priv fn gen_sky_tex() -> Vec<u8> {
+    let px: Vec<u8> = Vec.with_capacity<u8>(256 * 128)
+    for y in 0..128 {
+        for x in 0..256 {
+            if x < 128 {
+                // Foreground clouds (0 = transparent, else smoky purple/rust clouds)
+                let wave = det_sin(x.to_f64() * 0.09817477) * det_cos(y.to_f64() * 0.09817477) +
+                           0.5 * det_sin((x + y).to_f64() * 0.04908738)
+                if wave > 0.15 {
+                    let shade = clamp_i64(floor_i64((wave - 0.15) * 8.0), 0, 7).to_u64()
+                    px.push((133 + shade).to_u8())
+                } else {
+                    px.push(0) // transparent over back sky
+                }
+            } else {
+                // Background deep twilight sky with subtle starry horizon glow
+                let bx = x - 128
+                let w = det_sin(bx.to_f64() * 0.04908738) * 0.5 + det_cos(y.to_f64() * 0.09817477) * 0.5
+                let base = clamp_i64(floor_i64(130.0 + w * 4.0), 128, 138).to_u8()
+                let star = (tex_hash(bx, y) == 17)
+                px.push(if star { 142 } else { base })
+            }
+        }
+    }
+    px
+}
+
+priv fn gen_water_tex() -> Vec<u8> {
+    let px: Vec<u8> = Vec.with_capacity<u8>(4096)
+    for y in 0..64 {
+        for x in 0..64 {
+            let w = det_sin(x.to_f64() * 0.19634954 + det_cos(y.to_f64() * 0.19634954)) +
+                    det_cos(y.to_f64() * 0.19634954)
+            let shade = clamp_i64(floor_i64(86.0 + w * 4.0), 82, 94).to_u8()
+            px.push(shade)
+        }
+    }
+    px
+}
+
+priv fn gen_lava_tex() -> Vec<u8> {
+    let px: Vec<u8> = Vec.with_capacity<u8>(4096)
+    for y in 0..64 {
+        for x in 0..64 {
+            let w = det_sin(x.to_f64() * 0.19634954) * det_cos(y.to_f64() * 0.19634954) +
+                    0.5 * det_sin((x * 2 + y).to_f64() * 0.09817477)
+            let col: u8 = if w > 0.2 {
+                // Fullbright molten magma (224..239)
+                clamp_i64(floor_i64(230.0 + w * 6.0), 226, 239).to_u8()
+            } else {
+                // Dark cooled basalt crust
+                clamp_i64(floor_i64(68.0 + w * 4.0), 65, 72).to_u8()
+            }
+            px.push(col)
+        }
+    }
+    px
+}
+
+priv fn build_demo_entities_text() -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\n\"classname\" \"worldspawn\"\n\"message\" \"BloodQuake Keep\"\n\"sounds\" \"1\"\n}\n")
+    // Player spawn in south of Main Keep facing North (+Y, angle=90)
+    b.push_str("{\n\"classname\" \"info_player_start\"\n\"origin\" \"0 -192 24\"\n\"angle\" \"90\"\n}\n")
+    // Sliding bronze func_door (*1) in north corridor, opens up (angle=-1)
+    b.push_str("{\n\"classname\" \"func_door\"\n\"model\" \"*1\"\n\"angle\" \"-1\"\n\"speed\" \"100\"\n\"wait\" \"4\"\n\"lip\" \"8\"\n\"targetname\" \"main_door\"\n}\n")
+    // Working func_plat (*2) lift in North Sanctum rising up to upper balcony (height=80)
+    b.push_str("{\n\"classname\" \"func_plat\"\n\"model\" \"*2\"\n\"height\" \"80\"\n\"speed\" \"120\"\n\"wait\" \"3\"\n}\n")
+    // Button beside doorway that also opens main_door
+    b.push_str("{\n\"classname\" \"func_button\"\n\"origin\" \"-88 120 48\"\n\"target\" \"main_door\"\n\"wait\" \"3\"\n}\n")
+    // Teleport trigger on North Sanctum upper balcony -> warps back to central overlook
+    b.push_str("{\n\"classname\" \"trigger_teleport\"\n\"origin\" \"128 432 120\"\n\"target\" \"tele_dest1\"\n}\n")
+    b.push_str("{\n\"classname\" \"info_teleport_destination\"\n\"targetname\" \"tele_dest1\"\n\"origin\" \"0 -160 32\"\n\"angle\" \"90\"\n}\n")
+    // Flickering wall torches
+    b.push_str("{\n\"classname\" \"light_torch_small_walltorch\"\n\"origin\" \"-240 -64 80\"\n\"light\" \"300\"\n\"style\" \"1\"\n}\n")
+    b.push_str("{\n\"classname\" \"light_torch_small_walltorch\"\n\"origin\" \"240 -64 80\"\n\"light\" \"300\"\n\"style\" \"1\"\n}\n")
+    // Pickups in Main Keep & North Sanctum
+    b.push_str("{\n\"classname\" \"item_health\"\n\"origin\" \"-84 -160 16\"\n}\n")
+    b.push_str("{\n\"classname\" \"item_armor1\"\n\"origin\" \"84 -160 16\"\n}\n")
+    b.push_str("{\n\"classname\" \"item_shells\"\n\"origin\" \"-84 -80 16\"\n}\n")
+    b.push_str("{\n\"classname\" \"weapon_supershotgun\"\n\"origin\" \"84 48 16\"\n}\n")
+    b.push_str("{\n\"classname\" \"weapon_rocketlauncher\"\n\"origin\" \"-128 432 112\"\n}\n")
+    b.push_str("{\n\"classname\" \"item_rockets\"\n\"origin\" \"-80 432 112\"\n}\n")
+    // Enemies: Grunts + Knight
+    b.push_str("{\n\"classname\" \"monster_army\"\n\"origin\" \"0 72 24\"\n\"angle\" \"270\"\n}\n")
+    b.push_str("{\n\"classname\" \"monster_army\"\n\"origin\" \"-112 312 24\"\n\"angle\" \"270\"\n}\n")
+    b.push_str("{\n\"classname\" \"monster_knight\"\n\"origin\" \"112 312 24\"\n\"angle\" \"270\"\n}\n")
+    b.push_byte(0)
+    b.to_str() ?? ""
+}
+
+/// Builds a complete, spec-compliant binary BSP29 (`maps/demo.bsp`) with:
+/// - Main Keep (stone walls, skylight with scrolling sky1, flickering torch lightmaps)
+/// - West sunken *water1 pool & East sunken *lava1 pit
+/// - Central stone altar pillar
+/// - North doorway corridor with sliding submodel *1 (func_door)
+/// - North Rune Sanctum (wood/stone walls, raised upper balcony, submodel *2 func_plat lift, teleporter)
+/// - Valid BSP nodes, leaves, PVS visibility, and Hull 0/1/2 clipnodes!
+pub fn build_demo_bsp() -> Vec<u8> {
+    let b = DemoBspBuilder.new()
+
+    // TexInfos:
+    // 0: stone_wall on X-normal walls (s=Y, t=-Z)
+    // 1: stone_wall on Y-normal walls (s=X, t=-Z)
+    // 2: stone_floor on Z-normal surfaces (s=X, t=Y)
+    // 3: metal_trim on X-normal walls
+    // 4: metal_trim on Y-normal walls
+    // 5: metal_trim on Z-normal surfaces
+    // 6: wood_panel on X-normal walls
+    // 7: wood_panel on Y-normal walls
+    // 8: bronze_door on X-normal walls
+    // 9: bronze_door on Y-normal walls
+    // 10: bronze_door on Z-normal surfaces
+    // 11: sky1 on ceiling (Z-normal)
+    // 12: *water1 on Z-normal
+    // 13: *lava1 on Z-normal
+    let ti_stone_x = b.add_texinfo(0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0, 0)
+    let ti_stone_y = b.add_texinfo(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0, 0)
+    let ti_floor = b.add_texinfo(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1, 0)
+    let ti_metal_x = b.add_texinfo(0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 2, 0)
+    let ti_metal_y = b.add_texinfo(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 2, 0)
+    let ti_metal_z = b.add_texinfo(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 2, 0)
+    let ti_wood_x = b.add_texinfo(0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 3, 0)
+    let ti_wood_y = b.add_texinfo(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 3, 0)
+    let ti_door_x = b.add_texinfo(0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 4, 0)
+    let ti_door_y = b.add_texinfo(1.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 4, 0)
+    let ti_door_z = b.add_texinfo(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 4, 0)
+    let ti_sky = b.add_texinfo(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 5, 1)
+    let ti_water = b.add_texinfo(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 6, 1)
+    let ti_lava = b.add_texinfo(1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 7, 1)
+
+    // ----- World Model 0 Faces -----
+    let r1_faces: Vec<u16> = []
+    let r1_water_faces: Vec<u16> = []
+    let r1_lava_faces: Vec<u16> = []
+    let corr_faces: Vec<u16> = []
+    let r2_faces: Vec<u16> = []
+
+    // Room 1 outer walls (X in [-256, 256], Y in [-256, 128], Z in [0, 192])
+    // South wall (Y=-256, normal +Y)
+    r1_faces.push(b.add_axial_face(2, -256.0, -256.0, 0.0, 256.0, -256.0, 192.0, ti_stone_y, 255, 165, 0, false))
+    // West wall (X=-256, normal +X) with flickering torch light style 1!
+    r1_faces.push(b.add_axial_face(0, -256.0, -256.0, -36.0, -256.0, 128.0, 192.0, ti_stone_x, 1, 145, 95, false))
+    // East wall (X=256, normal -X) with flickering torch + lava glow!
+    r1_faces.push(b.add_axial_face(1, 256.0, -256.0, -36.0, 256.0, 128.0, 192.0, ti_stone_x, 1, 155, 105, false))
+    // North wall split around corridor opening (X in [-64, 64], Z in [0, 128])
+    r1_faces.push(b.add_axial_face(3, -256.0, 128.0, 0.0, -64.0, 128.0, 192.0, ti_stone_y, 255, 160, 0, false))
+    r1_faces.push(b.add_axial_face(3, 64.0, 128.0, 0.0, 256.0, 128.0, 192.0, ti_stone_y, 255, 160, 0, false))
+    // Lintel above doorway (metal trim!)
+    r1_faces.push(b.add_axial_face(3, -64.0, 128.0, 128.0, 64.0, 128.0, 192.0, ti_metal_y, 255, 185, 0, false))
+
+    // Room 1 Floors (center + south + north walkways around the two side pools)
+    r1_faces.push(b.add_axial_face(4, -128.0, -256.0, 0.0, 128.0, 128.0, 0.0, ti_floor, 1, 175, 55, false))
+    r1_faces.push(b.add_axial_face(4, -256.0, -256.0, 0.0, -128.0, -128.0, 0.0, ti_floor, 255, 150, 0, false))
+    r1_faces.push(b.add_axial_face(4, -256.0, 64.0, 0.0, -128.0, 128.0, 0.0, ti_floor, 255, 150, 0, false))
+    r1_faces.push(b.add_axial_face(4, 128.0, -256.0, 0.0, 256.0, -128.0, 0.0, ti_floor, 255, 155, 0, false))
+    r1_faces.push(b.add_axial_face(4, 128.0, 64.0, 0.0, 256.0, 128.0, 0.0, ti_floor, 255, 155, 0, false))
+
+    // Room 1 Ceiling: center skylight (sky1!) framed by 4 stone/metal border strips
+    r1_faces.push(b.add_axial_face(5, -128.0, -128.0, 192.0, 128.0, 64.0, 192.0, ti_sky, 255, 255, 0, true))
+    r1_faces.push(b.add_axial_face(5, -256.0, -256.0, 192.0, 256.0, -128.0, 192.0, ti_metal_z, 255, 140, 0, false))
+    r1_faces.push(b.add_axial_face(5, -256.0, 64.0, 192.0, 256.0, 128.0, 192.0, ti_metal_z, 255, 140, 0, false))
+    r1_faces.push(b.add_axial_face(5, -256.0, -128.0, 192.0, -128.0, 64.0, 192.0, ti_metal_z, 255, 140, 0, false))
+    r1_faces.push(b.add_axial_face(5, 128.0, -128.0, 192.0, 256.0, 64.0, 192.0, ti_metal_z, 255, 140, 0, false))
+
+    // Central altar pillar in Room 1: X in [-32, 32], Y in [-64, 0], Z in [0, 96]
+    r1_faces.push(b.add_axial_face(3, -32.0, -64.0, 0.0, 32.0, -64.0, 96.0, ti_metal_y, 1, 170, 75, false))
+    r1_faces.push(b.add_axial_face(2, -32.0, 0.0, 0.0, 32.0, 0.0, 96.0, ti_metal_y, 255, 165, 0, false))
+    r1_faces.push(b.add_axial_face(1, -32.0, -64.0, 0.0, -32.0, 0.0, 96.0, ti_metal_x, 255, 160, 0, false))
+    r1_faces.push(b.add_axial_face(0, 32.0, -64.0, 0.0, 32.0, 0.0, 96.0, ti_metal_x, 255, 160, 0, false))
+    r1_faces.push(b.add_axial_face(4, -32.0, -64.0, 96.0, 32.0, 0.0, 96.0, ti_metal_z, 255, 195, 0, false))
+
+    // West sunken *water1 pool (X in [-256, -128], Y in [-128, 64], floor Z=-36, water surface Z=-6)
+    let w_surf = b.add_axial_face(4, -256.0, -128.0, -6.0, -128.0, 64.0, -6.0, ti_water, 255, 255, 0, true)
+    r1_faces.push(w_surf)
+    r1_water_faces.push(w_surf)
+    r1_water_faces.push(b.add_axial_face(4, -256.0, -128.0, -36.0, -128.0, 64.0, -36.0, ti_floor, 255, 110, 0, false))
+    r1_water_faces.push(b.add_axial_face(1, -128.0, -128.0, -36.0, -128.0, 64.0, 0.0, ti_stone_x, 255, 130, 0, false))
+    r1_water_faces.push(b.add_axial_face(2, -256.0, -128.0, -36.0, -128.0, -128.0, 0.0, ti_stone_y, 255, 130, 0, false))
+    r1_water_faces.push(b.add_axial_face(3, -256.0, 64.0, -36.0, -128.0, 64.0, 0.0, ti_stone_y, 255, 130, 0, false))
+    // Make basin sides visible from above too
+    for k in 1..r1_water_faces.len() {
+        r1_faces.push(r1_water_faces[k])
+    }
+
+    // East sunken *lava1 pit (X in [128, 256], Y in [-128, 64], floor Z=-36, lava surface Z=-6)
+    let l_surf = b.add_axial_face(4, 128.0, -128.0, -6.0, 256.0, 64.0, -6.0, ti_lava, 255, 255, 0, true)
+    r1_faces.push(l_surf)
+    r1_lava_faces.push(l_surf)
+    r1_lava_faces.push(b.add_axial_face(4, 128.0, -128.0, -36.0, 256.0, 64.0, -36.0, ti_floor, 255, 200, 0, false))
+    r1_lava_faces.push(b.add_axial_face(0, 128.0, -128.0, -36.0, 128.0, 64.0, 0.0, ti_stone_x, 255, 200, 0, false))
+    r1_lava_faces.push(b.add_axial_face(2, 128.0, -128.0, -36.0, 256.0, -128.0, 0.0, ti_stone_y, 255, 200, 0, false))
+    r1_lava_faces.push(b.add_axial_face(3, 128.0, 64.0, -36.0, 256.0, 64.0, 0.0, ti_stone_y, 255, 200, 0, false))
+    for k in 1..r1_lava_faces.len() {
+        r1_faces.push(r1_lava_faces[k])
+    }
+
+    // North Door Corridor (X in [-64, 64], Y in [128, 224], Z in [0, 128])
+    corr_faces.push(b.add_axial_face(0, -64.0, 128.0, 0.0, -64.0, 224.0, 128.0, ti_metal_x, 255, 165, 0, false))
+    corr_faces.push(b.add_axial_face(1, 64.0, 128.0, 0.0, 64.0, 224.0, 128.0, ti_metal_x, 255, 165, 0, false))
+    corr_faces.push(b.add_axial_face(4, -64.0, 128.0, 0.0, 64.0, 224.0, 0.0, ti_floor, 255, 160, 0, false))
+    corr_faces.push(b.add_axial_face(5, -64.0, 128.0, 128.0, 64.0, 224.0, 128.0, ti_metal_z, 255, 155, 0, false))
+
+    // Room 2: North Rune Sanctum (X in [-224, 224], Y in [224, 480], Z in [0, 224], raised ledge Y in [384, 480] Z=96)
+    // South wall around corridor opening
+    r2_faces.push(b.add_axial_face(2, -224.0, 224.0, 0.0, -64.0, 224.0, 224.0, ti_wood_y, 255, 165, 0, false))
+    r2_faces.push(b.add_axial_face(2, 64.0, 224.0, 0.0, 224.0, 224.0, 224.0, ti_wood_y, 255, 165, 0, false))
+    r2_faces.push(b.add_axial_face(2, -64.0, 224.0, 128.0, 64.0, 224.0, 224.0, ti_metal_y, 255, 175, 0, false))
+    // West & East wood-paneled walls
+    r2_faces.push(b.add_axial_face(0, -224.0, 224.0, 0.0, -224.0, 480.0, 224.0, ti_wood_x, 1, 155, 80, false))
+    r2_faces.push(b.add_axial_face(1, 224.0, 224.0, 0.0, 224.0, 480.0, 224.0, ti_wood_x, 1, 155, 80, false))
+    // North back wall above balcony
+    r2_faces.push(b.add_axial_face(3, -224.0, 480.0, 96.0, 224.0, 480.0, 224.0, ti_stone_y, 255, 175, 0, false))
+    // Lower floor (Y in [224, 384], Z=0)
+    r2_faces.push(b.add_axial_face(4, -224.0, 224.0, 0.0, 224.0, 384.0, 0.0, ti_floor, 255, 170, 0, false))
+    // Raised balcony front face (Y=384, Z in [0, 96], normal -Y) & balcony top floor (Z=96)
+    r2_faces.push(b.add_axial_face(3, -224.0, 384.0, 0.0, 224.0, 384.0, 96.0, ti_metal_y, 255, 165, 0, false))
+    r2_faces.push(b.add_axial_face(4, -224.0, 384.0, 96.0, 224.0, 480.0, 96.0, ti_floor, 255, 195, 0, false))
+    // Glowing teleporter pad strip on balcony (X in [96, 160], Y in [400, 464], Z=97)
+    r2_faces.push(b.add_axial_face(4, 96.0, 400.0, 97.0, 160.0, 464.0, 97.0, ti_water, 255, 255, 0, true))
+    // Room 2 Ceiling (stone + sky strip)
+    r2_faces.push(b.add_axial_face(5, -224.0, 224.0, 224.0, 224.0, 480.0, 224.0, ti_stone_y, 255, 145, 0, false))
+
+    let world_num_faces = b.faces.len().to_u32()
+
+    // ----- Submodel *1: func_door (X in [-64, 64], Y in [164, 188], Z in [0, 128]) -----
+    let door_first_face = b.faces.len().to_u32()
+    let _ = b.add_axial_face(3, -64.0, 164.0, 0.0, 64.0, 164.0, 128.0, ti_door_y, 255, 195, 0, false) // South face (-Y)
+    let _ = b.add_axial_face(2, -64.0, 188.0, 0.0, 64.0, 188.0, 128.0, ti_door_y, 255, 195, 0, false) // North face (+Y)
+    let _ = b.add_axial_face(1, -64.0, 164.0, 0.0, -64.0, 188.0, 128.0, ti_door_x, 255, 175, 0, false)
+    let _ = b.add_axial_face(0, 64.0, 164.0, 0.0, 64.0, 188.0, 128.0, ti_door_x, 255, 175, 0, false)
+    let _ = b.add_axial_face(5, -64.0, 164.0, 0.0, 64.0, 188.0, 0.0, ti_door_z, 255, 170, 0, false)
+    let _ = b.add_axial_face(4, -64.0, 164.0, 128.0, 64.0, 188.0, 128.0, ti_door_z, 255, 180, 0, false)
+    let door_num_faces = b.faces.len().to_u32() - door_first_face
+
+    // ----- Submodel *2: func_plat (X in [-48, 48], Y in [304, 384], Z in [0, 16]) -----
+    let plat_first_face = b.faces.len().to_u32()
+    let _ = b.add_axial_face(4, -48.0, 304.0, 16.0, 48.0, 384.0, 16.0, ti_metal_z, 255, 205, 0, false) // Top
+    let _ = b.add_axial_face(5, -48.0, 304.0, 0.0, 48.0, 384.0, 0.0, ti_metal_z, 255, 160, 0, false)
+    let _ = b.add_axial_face(3, -48.0, 304.0, 0.0, 48.0, 304.0, 16.0, ti_metal_y, 255, 185, 0, false)
+    let _ = b.add_axial_face(2, -48.0, 384.0, 0.0, 48.0, 384.0, 16.0, ti_metal_y, 255, 185, 0, false)
+    let _ = b.add_axial_face(1, -48.0, 304.0, 0.0, -48.0, 384.0, 16.0, ti_metal_x, 255, 185, 0, false)
+    let _ = b.add_axial_face(0, 48.0, 304.0, 0.0, 48.0, 384.0, 16.0, ti_metal_x, 255, 185, 0, false)
+    let plat_num_faces = b.faces.len().to_u32() - plat_first_face
+
+    // ----- World Render & Hull-0 BSP Tree -----
+    // Leaves:
+    // Leaf 0: solid (-1)
+    // Leaf 1: Room 1 air (-2)
+    // Leaf 2: Room 1 west water (-3)
+    // Leaf 3: Room 1 east lava (-4)
+    // Leaf 4: North corridor (-5)
+    // Leaf 5: Room 2 sanctum (-6)
+    let leaf_solid: i16 = -1
+    let leaf_r1 = b.add_leaf(CONTENTS_EMPTY, -256, -256, 0, 256, 128, 192, r1_faces)
+    let leaf_water = b.add_leaf(CONTENTS_WATER, -256, -128, -36, -128, 64, -6, r1_water_faces)
+    let leaf_lava = b.add_leaf(CONTENTS_LAVA, 128, -128, -36, 256, 64, -6, r1_lava_faces)
+    let leaf_corr = b.add_leaf(CONTENTS_EMPTY, -64, 128, 0, 64, 224, 128, corr_faces)
+    let leaf_r2 = b.add_leaf(CONTENTS_EMPTY, -224, 224, 0, 224, 480, 224, r2_faces)
+
+    // West side of Room 1 (X < -128)
+    let p_wsurf = b.add_plane(0.0, 0.0, 1.0, -6.0, 2)
+    let w_air_water = b.add_node(p_wsurf, leaf_r1, leaf_water, -256, -128, -36, -128, 64, 192)
+    let w_pool_node = b.build_node_box(-256.0, -128.0, -36.0, -128.0 + 1.0, 64.0, 192.0, w_air_water, leaf_solid)
+    let w_full_node = b.build_node_box(-256.0, -256.0, 0.0, -128.0 + 1.0, 128.0, 192.0, leaf_r1, w_pool_node)
+
+    // East side of Room 1 (X > 128)
+    let l_air_lava = b.add_node(p_wsurf, leaf_r1, leaf_lava, 128, -128, -36, 256, 64, 192)
+    let e_pool_node = b.build_node_box(128.0 - 1.0, -128.0, -36.0, 256.0, 64.0, 192.0, l_air_lava, leaf_solid)
+    let e_full_node = b.build_node_box(128.0 - 1.0, -256.0, 0.0, 256.0, 128.0, 192.0, leaf_r1, e_pool_node)
+
+    // Center of Room 1 (excluding altar pillar [-32..32, -64..0, 0..96])
+    let pillar_node = b.build_node_box(-32.0, -64.0, -100.0, 32.0, 0.0, 96.0, leaf_solid, leaf_r1)
+    let c_full_node = b.build_node_box(-128.0 - 1.0, -256.0, 0.0, 128.0 + 1.0, 128.0 + 1.0, 192.0, pillar_node, leaf_solid)
+
+    let p_x128 = b.add_plane(1.0, 0.0, 0.0, 128.0, 0)
+    let r1_ce_node = b.add_node(p_x128, e_full_node, c_full_node, -128, -256, -36, 256, 128, 192)
+    let p_xm128 = b.add_plane(1.0, 0.0, 0.0, -128.0, 0)
+    let r1_root = b.add_node(p_xm128, r1_ce_node, w_full_node, -256, -256, -36, 256, 128, 192)
+
+    // North Corridor & Room 2
+    let corr_root = b.build_node_box(-64.0, 128.0 - 1.0, 0.0, 64.0, 224.0 + 1.0, 128.0, leaf_corr, leaf_solid)
+    let r2_upper_node = b.build_node_box(-224.0, 384.0 - 1.0, 96.0, 224.0, 480.0, 224.0, leaf_r2, leaf_solid)
+    let r2_lower_node = b.build_node_box(-224.0, 224.0 - 1.0, 0.0, 224.0, 384.0 + 1.0, 224.0, leaf_r2, leaf_solid)
+    let p_y384 = b.add_plane(0.0, 1.0, 0.0, 384.0, 1)
+    let r2_root = b.add_node(p_y384, r2_upper_node, r2_lower_node, -224, 224, 0, 224, 480, 224)
+
+    let p_y224 = b.add_plane(0.0, 1.0, 0.0, 224.0, 1)
+    let north_root = b.add_node(p_y224, r2_root, corr_root, -224, 128, 0, 224, 480, 224)
+    let p_y128 = b.add_plane(0.0, 1.0, 0.0, 128.0, 1)
+    let world_head0 = b.add_node(p_y128, north_root, r1_root, -256, -256, -36, 256, 480, 224).to_i32()
+
+    // ----- World Hull 1 (Player 32x32x56) & Hull 2 (Shambler 64x64x88) Clipnodes -----
+    let world_head1 = b.build_world_clip_hull(16.0, 24.0, 32.0)
+    let world_head2 = b.build_world_clip_hull(32.0, 24.0, 64.0)
+
+    // ----- Submodel *1 (func_door) Hull 0/1/2 Collision Trees -----
+    let solid_c = CONTENTS_SOLID.to_i16()
+    let empty_c = CONTENTS_EMPTY.to_i16()
+    let door_head0 = b.build_node_box(-64.0, 164.0, 0.0, 64.0, 188.0, 128.0, leaf_solid, leaf_corr).to_i32()
+    let door_head1 = b.build_clip_box(-80.0, 148.0, -32.0, 80.0, 204.0, 152.0, solid_c, empty_c).to_i32()
+    let door_head2 = b.build_clip_box(-96.0, 132.0, -64.0, 96.0, 220.0, 152.0, solid_c, empty_c).to_i32()
+
+    // ----- Submodel *2 (func_plat) Hull 0/1/2 Collision Trees -----
+    let plat_head0 = b.build_node_box(-48.0, 304.0, 0.0, 48.0, 384.0, 16.0, leaf_solid, leaf_r2).to_i32()
+    let plat_head1 = b.build_clip_box(-64.0, 288.0, -32.0, 64.0, 400.0, 40.0, solid_c, empty_c).to_i32()
+    let plat_head2 = b.build_clip_box(-80.0, 272.0, -64.0, 80.0, 416.0, 40.0, solid_c, empty_c).to_i32()
+
+    // ----- Models Lump (0=world, 1=func_door, 2=func_plat) -----
+    let visleafs = (b.leaves.len() - 1).to_i32()
+    b.models.push(BspModel {
+        mins: vec3(-256.0, -256.0, -36.0)
+        maxs: vec3(256.0, 480.0, 224.0)
+        origin: vec3_zero()
+        headnode0: world_head0
+        headnode1: world_head1
+        headnode2: world_head2
+        headnode3: 0
+        visleafs
+        first_face: 0
+        num_faces: world_num_faces
+    })
+    b.models.push(BspModel {
+        mins: vec3(-64.0, 164.0, 0.0)
+        maxs: vec3(64.0, 188.0, 128.0)
+        origin: vec3_zero()
+        headnode0: door_head0
+        headnode1: door_head1
+        headnode2: door_head2
+        headnode3: 0
+        visleafs: 0
+        first_face: door_first_face
+        num_faces: door_num_faces
+    })
+    b.models.push(BspModel {
+        mins: vec3(-48.0, 304.0, 0.0)
+        maxs: vec3(48.0, 384.0, 16.0)
+        origin: vec3_zero()
+        headnode0: plat_head0
+        headnode1: plat_head1
+        headnode2: plat_head2
+        headnode3: 0
+        visleafs: 0
+        first_face: plat_first_face
+        num_faces: plat_num_faces
+    })
+
+    // ----- Serialize all 15 BSP29 Lumps -----
+    let l0_ent = std.bytes.of_str(build_demo_entities_text())
+    let l1_pln = encode_planes_lump(b.planes)
+    let l2_tex = build_demo_textures_lump()
+    let l3_vrt = encode_verts_lump(b.vertices)
+    let l4_vis: Vec<u8> = [255u8] // 5 visleafs all mutually visible (1 byte = 0xFF)
+    let l5_nod = encode_nodes_lump(b.nodes)
+    let l6_ti = encode_texinfos_lump(b.texinfos)
+    let l7_fac = encode_faces_lump(b.faces)
+    let l8_lit = b.lightmaps
+    let l9_clp = encode_clipnodes_lump(b.clipnodes)
+    let l10_lef = encode_leaves_lump(b.leaves)
+    let l11_mrk = encode_marksurfaces_lump(b.marksurfaces)
+    let l12_edg = encode_edges_lump(b.edges)
+    let l13_sed = encode_surfedges_lump(b.surfedges)
+    let l14_mod = encode_models_lump(b.models)
+
+    let lumps: Vec<Vec<u8>> = []
+    lumps.push(move l0_ent)
+    lumps.push(move l1_pln)
+    lumps.push(move l2_tex)
+    lumps.push(move l3_vrt)
+    lumps.push(move l4_vis)
+    lumps.push(move l5_nod)
+    lumps.push(move l6_ti)
+    lumps.push(move l7_fac)
+    lumps.push(move l8_lit)
+    lumps.push(move l9_clp)
+    lumps.push(move l10_lef)
+    lumps.push(move l11_mrk)
+    lumps.push(move l12_edg)
+    lumps.push(move l13_sed)
+    lumps.push(move l14_mod)
+
+    let bsp = std.bytes.Bytes.new()
+    push_i32_le(mut bsp, 29) // BSP29 version
+    let cur: u32 = 124
+    for i in 0..15 {
+        let len = lumps[i].len().to_u32()
+        bsp.push_u32_le(cur)
+        bsp.push_u32_le(len)
+        cur += len
+        // Pad each lump to 4-byte boundary
+        let pad = (4 - (len & 3)) & 3
+        cur += pad
+    }
+    for i in 0..15 {
+        bsp.push_bytes(lumps[i])
+        let pad = (4 - (lumps[i].len() & 3)) & 3
+        for _ in 0..pad {
+            bsp.push_byte(0)
+        }
+    }
+    std.bytes.Bytes.into_vec(move bsp)
+}
+
+priv fn encode_planes_lump(planes: Vec<Plane>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(planes.len() * 20)
+    for i in 0..planes.len() {
+        let p = planes[i]
+        push_f32_le(mut out, p.normal.x)
+        push_f32_le(mut out, p.normal.y)
+        push_f32_le(mut out, p.normal.z)
+        push_f32_le(mut out, p.dist)
+        push_i32_le(mut out, p.kind)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn encode_verts_lump(verts: Vec<Vec3>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(verts.len() * 12)
+    for i in 0..verts.len() {
+        let v = verts[i]
+        push_f32_le(mut out, v.x)
+        push_f32_le(mut out, v.y)
+        push_f32_le(mut out, v.z)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn encode_nodes_lump(nodes: Vec<BspNode>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(nodes.len() * 24)
+    for i in 0..nodes.len() {
+        let n = nodes[i]
+        out.push_u32_le(n.plane_idx)
+        push_i16_le(mut out, n.child0)
+        push_i16_le(mut out, n.child1)
+        push_i16_le(mut out, n.min_x)
+        push_i16_le(mut out, n.min_y)
+        push_i16_le(mut out, n.min_z)
+        push_i16_le(mut out, n.max_x)
+        push_i16_le(mut out, n.max_y)
+        push_i16_le(mut out, n.max_z)
+        out.push_u16_le(n.first_face)
+        out.push_u16_le(n.num_faces)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn encode_texinfos_lump(tis: Vec<BspTexInfo>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(tis.len() * 40)
+    for i in 0..tis.len() {
+        let t = tis[i]
+        push_f32_le(mut out, t.s_axis.x)
+        push_f32_le(mut out, t.s_axis.y)
+        push_f32_le(mut out, t.s_axis.z)
+        push_f32_le(mut out, t.s_offset)
+        push_f32_le(mut out, t.t_axis.x)
+        push_f32_le(mut out, t.t_axis.y)
+        push_f32_le(mut out, t.t_axis.z)
+        push_f32_le(mut out, t.t_offset)
+        push_i32_le(mut out, t.miptex)
+        push_i32_le(mut out, t.flags)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn encode_faces_lump(faces: Vec<BspFace>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(faces.len() * 20)
+    for i in 0..faces.len() {
+        let f = faces[i]
+        out.push_u16_le(f.plane_idx)
+        out.push_u16_le(f.side)
+        out.push_u32_le(f.first_edge)
+        out.push_u16_le(f.num_edges)
+        out.push_u16_le(f.texinfo_idx)
+        out.push_byte(f.style0)
+        out.push_byte(f.style1)
+        out.push_byte(f.style2)
+        out.push_byte(f.style3)
+        push_i32_le(mut out, f.lightofs)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn encode_clipnodes_lump(cns: Vec<BspClipNode>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(cns.len() * 8)
+    for i in 0..cns.len() {
+        let c = cns[i]
+        out.push_u32_le(c.plane_idx)
+        push_i16_le(mut out, c.child0)
+        push_i16_le(mut out, c.child1)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn encode_leaves_lump(leaves: Vec<BspLeaf>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(leaves.len() * 28)
+    for i in 0..leaves.len() {
+        let l = leaves[i]
+        push_i32_le(mut out, l.contents)
+        push_i32_le(mut out, l.visofs)
+        push_i16_le(mut out, l.min_x)
+        push_i16_le(mut out, l.min_y)
+        push_i16_le(mut out, l.min_z)
+        push_i16_le(mut out, l.max_x)
+        push_i16_le(mut out, l.max_y)
+        push_i16_le(mut out, l.max_z)
+        out.push_u16_le(l.first_marksurface)
+        out.push_u16_le(l.num_marksurfaces)
+        out.push_byte(0)
+        out.push_byte(0)
+        out.push_byte(0)
+        out.push_byte(0)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn encode_marksurfaces_lump(ms: Vec<u16>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(ms.len() * 2)
+    for i in 0..ms.len() {
+        out.push_u16_le(ms[i])
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn encode_edges_lump(edges: Vec<BspEdge>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(edges.len() * 4)
+    for i in 0..edges.len() {
+        out.push_u16_le(edges[i].v0)
+        out.push_u16_le(edges[i].v1)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn encode_surfedges_lump(sedges: Vec<i32>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(sedges.len() * 4)
+    for i in 0..sedges.len() {
+        push_i32_le(mut out, sedges[i])
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn encode_models_lump(models: Vec<BspModel>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(models.len() * 64)
+    for i in 0..models.len() {
+        let m = models[i]
+        push_f32_le(mut out, m.mins.x)
+        push_f32_le(mut out, m.mins.y)
+        push_f32_le(mut out, m.mins.z)
+        push_f32_le(mut out, m.maxs.x)
+        push_f32_le(mut out, m.maxs.y)
+        push_f32_le(mut out, m.maxs.z)
+        push_f32_le(mut out, m.origin.x)
+        push_f32_le(mut out, m.origin.y)
+        push_f32_le(mut out, m.origin.z)
+        push_i32_le(mut out, m.headnode0)
+        push_i32_le(mut out, m.headnode1)
+        push_i32_le(mut out, m.headnode2)
+        push_i32_le(mut out, m.headnode3)
+        push_i32_le(mut out, m.visleafs)
+        out.push_u32_le(m.first_face)
+        out.push_u32_le(m.num_faces)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Builds a complete, self-contained deterministic binary Quake 1 `.pak` archive
+/// containing palette, colormap, the multi-room `maps/demo.bsp`, and demo `.mdl` models.
+pub fn build_demo_pak() -> Vec<u8> {
+    let pal = default_palette()
+    let cmap = default_colormap(pal)
+    let demo_bsp = build_demo_bsp()
+    let v_shot = serialize_mdl(build_demo_shotgun_mdl())
+    let v_axe = serialize_mdl(build_demo_axe_mdl())
+    let v_rock = serialize_mdl(build_demo_rocket_mdl())
+    let soldier = serialize_mdl(build_demo_soldier_mdl())
+    let armor = serialize_mdl(build_demo_item_mdl(1))
+    let medkit = serialize_mdl(build_demo_item_mdl(0))
+    let ammo = serialize_mdl(build_demo_item_mdl(2))
+    let missile = serialize_mdl(build_demo_item_mdl(3))
+
+    let names: Vec<str> = [
+        "gfx/palette.lmp",
+        "gfx/colormap.lmp",
+        "maps/demo.bsp",
+        "progs/v_shot.mdl",
+        "progs/v_axe.mdl",
+        "progs/v_rock.mdl",
+        "progs/soldier.mdl",
+        "progs/armor.mdl",
+        "progs/medkit.mdl",
+        "progs/ammo.mdl",
+        "progs/missile.mdl"
+    ]
+    let blobs: Vec<Vec<u8>> = []
+    blobs.push(pal.rgb)
+    blobs.push(cmap.table)
+    blobs.push(move demo_bsp)
+    blobs.push(move v_shot)
+    blobs.push(move v_axe)
+    blobs.push(move v_rock)
+    blobs.push(move soldier)
+    blobs.push(move armor)
+    blobs.push(move medkit)
+    blobs.push(move ammo)
+    blobs.push(move missile)
+
+    encode_pak(names, blobs)
+}
+
+/// Encodes a list of `(path, bytes)` entries into a valid binary Quake 1 PACK archive.
+pub fn encode_pak(names: Vec<str>, blobs: Vec<Vec<u8>>) -> Vec<u8> {
+    let count = min_u64(names.len(), blobs.len())
+    let data_len: u32 = 0
+    for i in 0..count {
+        data_len += blobs[i].len().to_u32()
+    }
+    let dir_off: u32 = 12 + data_len
+    let dir_size: u32 = count.to_u32() * 64
+
+    let pak = std.bytes.Bytes.with_capacity((dir_off + dir_size).to_u64())
+    pak.push_str("PACK")
+    pak.push_u32_le(dir_off)
+    pak.push_u32_le(dir_size)
+    for i in 0..count {
+        pak.push_bytes(blobs[i])
+    }
+    let cur: u32 = 12
+    for i in 0..count {
+        let name = names[i]
+        for k in 0..56 {
+            if k < name.len() {
+                pak.push_byte(name.byte(k))
+            } else {
+                pak.push_byte(0)
+            }
+        }
+        let sz = blobs[i].len().to_u32()
+        pak.push_u32_le(cur)
+        pak.push_u32_le(sz)
+        cur += sz
+    }
+    std.bytes.Bytes.into_vec(move pak)
+}

@@ -1,0 +1,401 @@
+namespace bloodquake
+
+@derive(std.Json)
+pub struct EngineStatus {
+    pub map_name: str
+    pub ticks: u64
+    pub health: i32
+    pub armor: i32
+    pub armor_type: u8
+    pub ammo: i32
+    pub shells: i32
+    pub nails: i32
+    pub rockets: i32
+    pub weapon: u8
+    pub owned_weapons: u32
+    pub kills: u32
+    pub total_monsters: u32
+    pub player_x: i64
+    pub player_y: i64
+    pub player_z: i64
+    pub yaw_mrad: i64
+    pub pitch_mrad: i64
+    pub speed: i64
+    pub underwater: bool
+    pub alive: bool
+    pub message: str
+    pub frame_hash: u64
+}
+
+pub struct Engine {
+    pub pak: PakArchive
+    pub assets: QuakeAssets
+    pub models: Vec<MdlModel>
+    pub bsp: BspMap
+    pub game: GameState
+    pub scratch: RenderScratch
+    pub fb: Framebuffer
+    pub input: PlayerInput
+    pub pending_yaw_mrad: i32
+    pub pending_pitch_mrad: i32
+    pub pending_weapon_slot: u8
+    pub accum_ms: u32
+}
+
+priv fn load_mdl_or(pak: PakArchive, primary: str, alt: str, move fallback: MdlModel) -> MdlModel {
+    if pak.get(primary) is .Some(bytes) {
+        let parsed: Option<MdlModel> = try {
+            .Some(parse_mdl(primary, bytes.view_of())?)
+        } catch {
+            MdlError { .. } => .None
+        }
+        if parsed is .Some(m) {
+            return m
+        }
+    }
+    if !alt.is_empty() {
+        if pak.get(alt) is .Some(bytes) {
+            let parsed: Option<MdlModel> = try {
+                .Some(parse_mdl(alt, bytes.view_of())?)
+            } catch {
+                MdlError { .. } => .None
+            }
+            if parsed is .Some(m) {
+                return m
+            }
+        }
+    }
+    fallback
+}
+
+priv fn load_models_from_pak(pak: PakArchive) -> Vec<MdlModel> {
+    let models: Vec<MdlModel> = Vec.with_capacity<MdlModel>(MDL_COUNT)
+    // 0..4: view weapons
+    models.push(load_mdl_or(pak, "progs/v_axe.mdl", "", move build_demo_axe_mdl()))
+    models.push(load_mdl_or(pak, "progs/v_shot.mdl", "", move build_demo_shotgun_mdl()))
+    models.push(load_mdl_or(pak, "progs/v_shot2.mdl", "progs/v_shot.mdl", move build_demo_shotgun_mdl()))
+    models.push(load_mdl_or(pak, "progs/v_nail.mdl", "progs/v_nail2.mdl", move build_demo_shotgun_mdl()))
+    models.push(load_mdl_or(pak, "progs/v_rock2.mdl", "progs/v_rock.mdl", move build_demo_rocket_mdl()))
+    // 5..12: monsters
+    models.push(load_mdl_or(pak, "progs/soldier.mdl", "", move build_demo_soldier_mdl()))
+    models.push(load_mdl_or(pak, "progs/dog.mdl", "progs/soldier.mdl", move build_demo_soldier_mdl()))
+    models.push(load_mdl_or(pak, "progs/ogre.mdl", "progs/soldier.mdl", move build_demo_soldier_mdl()))
+    models.push(load_mdl_or(pak, "progs/knight.mdl", "progs/soldier.mdl", move build_demo_soldier_mdl()))
+    models.push(load_mdl_or(pak, "progs/zombie.mdl", "progs/soldier.mdl", move build_demo_soldier_mdl()))
+    models.push(load_mdl_or(pak, "progs/demon.mdl", "progs/soldier.mdl", move build_demo_soldier_mdl()))
+    models.push(load_mdl_or(pak, "progs/wizard.mdl", "progs/soldier.mdl", move build_demo_soldier_mdl()))
+    models.push(load_mdl_or(pak, "progs/shambler.mdl", "progs/soldier.mdl", move build_demo_soldier_mdl()))
+    // 13..14: projectiles
+    models.push(load_mdl_or(pak, "progs/missile.mdl", "", move build_demo_item_mdl(3)))
+    models.push(load_mdl_or(pak, "progs/spike.mdl", "progs/s_spike.mdl", move build_demo_item_mdl(3)))
+    // 15..21: pickups & world weapons
+    models.push(load_mdl_or(pak, "progs/armor.mdl", "", move build_demo_item_mdl(2)))
+    models.push(load_mdl_or(pak, "progs/medikit.mdl", "", move build_demo_item_mdl(1)))
+    models.push(load_mdl_or(pak, "progs/backpack.mdl", "", move build_demo_item_mdl(3)))
+    models.push(load_mdl_or(pak, "progs/g_shot.mdl", "", move build_demo_shotgun_mdl()))
+    models.push(load_mdl_or(pak, "progs/g_nail.mdl", "", move build_demo_shotgun_mdl()))
+    models.push(load_mdl_or(pak, "progs/g_rock2.mdl", "progs/g_rock.mdl", move build_demo_rocket_mdl()))
+    models.push(load_mdl_or(pak, "progs/backpack.mdl", "", move build_demo_item_mdl(3)))
+    models
+}
+
+priv fn normalize_map_name(raw: str) -> str {
+    let low = to_lower_ascii(raw.trim())
+    let s = if low.starts_with("maps/") {
+        low[5..low.len()].clone()
+    } else {
+        low
+    }
+    if s.ends_with(".bsp") && s.len() > 4 {
+        s[0..(s.len() - 4)].clone()
+    } else {
+        s
+    }
+}
+
+priv fn is_playable_map_name(name: str) -> bool {
+    let n = normalize_map_name(name)
+    if n.is_empty() {
+        return false
+    }
+    !n.starts_with("b_")
+}
+
+priv fn list_playable_maps(pak: PakArchive) -> Vec<str> {
+    let raw = pak.list_maps()
+    let out: Vec<str> = []
+    for m in raw {
+        let nm = normalize_map_name(m)
+        if is_playable_map_name(nm) {
+            out.push(nm)
+        }
+    }
+    out
+}
+
+priv fn pick_initial_map(pak: PakArchive) -> str fails { PakError } {
+    let maps = list_playable_maps(pak)
+    for m in maps {
+        if m == "start" { return "start" }
+    }
+    for m in maps {
+        if m == "e1m1" { return "e1m1" }
+    }
+    for m in maps {
+        if m == "demo" { return "demo" }
+    }
+    if !maps.is_empty() {
+        return maps[0].clone()
+    }
+    fail PakError { message: "no playable maps found in PAK" }
+}
+
+priv fn load_bsp_from_pak(pak: PakArchive, map_name: str) -> BspMap fails { PakError } {
+    let clean = normalize_map_name(map_name)
+    let path = "maps/$clean.bsp"
+    let .Some(bytes) = pak.get(path) else {
+        fail PakError { message: "map '$clean' ($path) not found in PAK" }
+    }
+    try {
+        parse_bsp(clean, bytes.view_of())?
+    } catch {
+        BspError { message } => fail PakError { message }
+    }
+}
+
+/// Boots BloodQuake in the built-in deterministic demo map with ZERO external files.
+pub fn Engine.from_demo() -> Engine fails { PakError } {
+    Engine.from_pak_bytes(build_demo_pak())?
+}
+
+/// Boots BloodQuake from a Quake 1 `.pak` archive (or built-in demo if `bytes` is empty).
+pub fn Engine.from_pak_bytes(bytes: Vec<u8>) -> Engine fails { PakError } {
+    let pak_bytes = if bytes.is_empty() { build_demo_pak() } else { bytes.clone() }
+    let pak = parse_pak(pak_bytes)?
+    let assets = QuakeAssets.from_pak(pak)
+    let models = load_models_from_pak(pak)
+    let initial = pick_initial_map(pak)?
+    let bsp = load_bsp_from_pak(pak, initial)?
+    let game = GameState.from_bsp(bsp)
+    let scratch = RenderScratch.new()
+    let fb = Framebuffer.new()
+    let eng = Engine {
+        pak
+        assets
+        models
+        bsp
+        game
+        scratch
+        fb
+        input: PlayerInput.zero()
+        pending_yaw_mrad: 0
+        pending_pitch_mrad: 0
+        pending_weapon_slot: 0
+        accum_ms: 0
+    }
+    eng.render()
+    eng
+}
+
+/// Hot-reloads a new `.pak` into an existing Engine (empty `bytes` reloads built-in demo).
+pub fn Engine.load_pak_bytes(mut eng: Engine, bytes: Vec<u8>) -> () fails { PakError } {
+    let fresh = Engine.from_pak_bytes(bytes)?
+    eng.pak = fresh.pak
+    eng.assets = fresh.assets
+    eng.models = fresh.models
+    eng.bsp = fresh.bsp
+    eng.game = fresh.game
+    eng.scratch = fresh.scratch
+    eng.fb = fresh.fb
+    eng.input = PlayerInput.zero()
+    eng.pending_yaw_mrad = 0
+    eng.pending_pitch_mrad = 0
+    eng.pending_weapon_slot = 0
+    eng.accum_ms = 0
+}
+
+/// Switches maps by name (e.g. `"demo"`, `"start"`, `"e1m1"`).
+pub fn Engine.load_map(mut eng: Engine, name: str) -> () fails { PakError } {
+    let clean = normalize_map_name(name)
+    if clean == "demo" && eng.pak.find("maps/demo.bsp").is_none() {
+        eng.load_pak_bytes([])?
+        return
+    }
+    let bsp = load_bsp_from_pak(eng.pak, clean)?
+    let game = GameState.from_bsp(bsp)
+    eng.bsp = bsp
+    eng.game = game
+    eng.input = PlayerInput.zero()
+    eng.pending_yaw_mrad = 0
+    eng.pending_pitch_mrad = 0
+    eng.pending_weapon_slot = 0
+    eng.accum_ms = 0
+    eng.render()
+}
+
+/// Returns the list of playable map names in the currently loaded PAK.
+pub fn Engine.map_names(eng: Engine) -> Vec<str> {
+    list_playable_maps(eng.pak)
+}
+
+/// Sets the current frame's input state and accumulates mouse-look deltas until consumed by the next fixed tick.
+pub fn Engine.set_input(
+    mut eng: Engine,
+    buttons: u32,
+    move_fwd: i32,
+    move_side: i32,
+    yaw_delta_mrad: i32,
+    pitch_delta_mrad: i32,
+    weapon_slot: u8
+) -> () {
+    eng.input.buttons = buttons
+    eng.input.move_fwd = move_fwd
+    eng.input.move_side = move_side
+    eng.pending_yaw_mrad += yaw_delta_mrad
+    eng.pending_pitch_mrad += pitch_delta_mrad
+    if weapon_slot >= 1 && weapon_slot <= 5 {
+        eng.pending_weapon_slot = weapon_slot
+    }
+}
+
+priv fn transition_to_next_map(mut eng: Engine, target_map: str) -> () {
+    let prev_health = eng.game.player.health
+    let prev_armor = eng.game.player.armor
+    let prev_armor_type = eng.game.player.armor_type
+    let prev_shells = eng.game.player.shells
+    let prev_nails = eng.game.player.nails
+    let prev_rockets = eng.game.player.rockets
+    let prev_cells = eng.game.player.cells
+    let prev_weapons = eng.game.player.owned_weapons
+    let prev_cur_wpn = eng.game.player.weapon.current
+
+    let loaded: Option<BspMap> = try {
+        .Some(load_bsp_from_pak(eng.pak, target_map)?)
+    } catch {
+        PakError { .. } => .None
+    }
+
+    if loaded is .Some(next_bsp) {
+        let next_game = GameState.from_bsp(next_bsp)
+        next_game.player.health = if prev_health > 0 { prev_health } else { 100 }
+        next_game.player.armor = prev_armor
+        next_game.player.armor_type = prev_armor_type
+        next_game.player.shells = prev_shells
+        next_game.player.nails = prev_nails
+        next_game.player.rockets = prev_rockets
+        next_game.player.cells = prev_cells
+        next_game.player.owned_weapons = prev_weapons
+        next_game.player.weapon.current = prev_cur_wpn
+        next_game.message = "Entering $target_map"
+        next_game.message_timer = 3.0
+        eng.bsp = next_bsp
+        eng.game = next_game
+    } else {
+        eng.game.message = "Map '$target_map' not in loaded PAK"
+        eng.game.message_timer = 3.0
+    }
+}
+
+/// Advances deterministic 60 Hz fixed-timestep simulation by `dt_ms` milliseconds (no render).
+pub fn Engine.step_ms(mut eng: Engine, dt_ms: u32) -> () {
+    // Clamp runaway frame deltas to 200ms (max 12 ticks per call) for spiral-of-death safety
+    let clamped = if dt_ms > 200 { 200 } else { dt_ms }
+    eng.accum_ms += clamped
+
+    while eng.accum_ms >= FIXED_DT_MS {
+        eng.accum_ms -= FIXED_DT_MS
+        let tick_inp = PlayerInput {
+            buttons: eng.input.buttons
+            move_fwd: eng.input.move_fwd
+            move_side: eng.input.move_side
+            yaw_delta_mrad: eng.pending_yaw_mrad
+            pitch_delta_mrad: eng.pending_pitch_mrad
+            weapon_slot: eng.pending_weapon_slot
+        }
+        eng.pending_yaw_mrad = 0
+        eng.pending_pitch_mrad = 0
+        eng.pending_weapon_slot = 0
+
+        step_game_tick(eng.bsp, mut eng.game, tick_inp)
+
+        if !eng.game.next_map.is_empty() {
+            let target = eng.game.next_map.clone()
+            eng.game.next_map = ""
+            transition_to_next_map(mut eng, target)
+            break
+        }
+        if eng.game.respawn_requested {
+            eng.game.respawn_requested = false
+            let fresh_game = GameState.from_bsp(eng.bsp)
+            eng.game = fresh_game
+            break
+        }
+    }
+}
+
+/// Renders the current GameState into `eng.fb.rgba` (320x200 RGBA8888).
+pub fn Engine.render(mut eng: Engine) -> () {
+    let scene = build_render_scene(eng.bsp, eng.game)
+    render_frame(eng.bsp, eng.assets, eng.models, scene, mut eng.scratch, mut eng.fb)
+}
+
+pub fn Engine.fb_rgba(eng: Engine) -> [u8] {
+    eng.fb.rgba.view_of()
+}
+
+pub fn Engine.frame_hash(eng: Engine) -> u64 {
+    eng.fb.hash_fnv1a()
+}
+
+pub fn Engine.sfx_count(eng: Engine) -> u64 {
+    eng.game.sfx.len()
+}
+
+pub fn Engine.sfx_pop(mut eng: Engine) -> Option<SfxEvent> {
+    eng.game.sfx.pop()
+}
+
+pub fn Engine.player_health(eng: Engine) -> i32 {
+    eng.game.player.health
+}
+
+pub fn Engine.player_armor(eng: Engine) -> i32 {
+    eng.game.player.armor
+}
+
+pub fn Engine.player_ammo(eng: Engine) -> i32 {
+    weapon_ammo_count(eng.game.player, eng.game.player.weapon.current)
+}
+
+pub fn Engine.status(eng: Engine) -> EngineStatus {
+    let p = eng.game.player
+    EngineStatus {
+        map_name: eng.bsp.name.clone()
+        ticks: eng.game.ticks
+        health: p.health
+        armor: p.armor
+        armor_type: p.armor_type
+        ammo: weapon_ammo_count(p, p.weapon.current)
+        shells: p.shells
+        nails: p.nails
+        rockets: p.rockets
+        weapon: p.weapon.current
+        owned_weapons: p.owned_weapons
+        kills: eng.game.kills
+        total_monsters: eng.game.total_monsters
+        player_x: p.origin.x.to_i64()
+        player_y: p.origin.y.to_i64()
+        player_z: p.origin.z.to_i64()
+        yaw_mrad: (p.yaw * 1000.0).to_i64()
+        pitch_mrad: (p.pitch * 1000.0).to_i64()
+        speed: p.vel.len_xy().to_i64()
+        underwater: p.waterlevel >= 3
+        alive: p.alive
+        message: eng.game.message.clone()
+        frame_hash: eng.frame_hash()
+    }
+}
+
+pub fn Engine.status_json(eng: Engine) -> str {
+    std.json.encode(eng.status())
+}

@@ -1,0 +1,488 @@
+namespace bloodquake
+
+pub const PI: f64 = 3.14159265358979323846
+pub const TAU: f64 = 6.28318530717958647692
+pub const HALF_PI: f64 = 1.57079632679489661923
+pub const QUARTER_PI: f64 = 0.78539816339744830962
+pub const DEG_TO_RAD: f64 = 0.01745329251994329577
+pub const RAD_TO_DEG: f64 = 57.2957795130823208768
+pub const EPSILON: f64 = 0.000001
+
+priv const SQRT3: f64 = 1.73205080756887729353
+priv const PI_OVER_6: f64 = 0.52359877559829887308
+priv const TAN_PI_12: f64 = 0.26794919243112270647
+
+@derive(Copy)
+pub struct Vec3 {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+}
+
+pub struct Basis {
+    pub forward: Vec3
+    pub right: Vec3
+    pub up: Vec3
+}
+
+@derive(Copy)
+pub struct Aabb {
+    pub mins: Vec3
+    pub maxs: Vec3
+}
+
+@derive(Copy)
+pub struct Plane {
+    pub normal: Vec3
+    pub dist: f64
+    pub kind: i32
+}
+
+pub fn vec3(x: f64, y: f64, z: f64) -> Vec3 {
+    Vec3 { x, y, z }
+}
+
+pub fn vec3_zero() -> Vec3 {
+    Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+
+pub fn Vec3.add(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+pub fn Vec3.sub(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+pub fn Vec3.scale(v: Vec3, s: f64) -> Vec3 {
+    Vec3 { x: v.x * s, y: v.y * s, z: v.z * s }
+}
+
+pub fn Vec3.neg(v: Vec3) -> Vec3 {
+    Vec3 { x: -v.x, y: -v.y, z: -v.z }
+}
+
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+pub fn Vec3.cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3 {
+        x: a.y * b.z - a.z * b.y
+        y: a.z * b.x - a.x * b.z
+        z: a.x * b.y - a.y * b.x
+    }
+}
+
+pub fn Vec3.len_sq(v: Vec3) -> f64 {
+    v.x * v.x + v.y * v.y + v.z * v.z
+}
+
+pub fn Vec3.len(v: Vec3) -> f64 {
+    det_sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
+}
+
+pub fn Vec3.len_xy(v: Vec3) -> f64 {
+    det_sqrt(v.x * v.x + v.y * v.y)
+}
+
+pub fn Vec3.normalize(v: Vec3) -> Vec3 {
+    let l = v.len()
+    if l < EPSILON {
+        return vec3_zero()
+    }
+    let inv = 1.0 / l
+    Vec3 { x: v.x * inv, y: v.y * inv, z: v.z * inv }
+}
+
+pub fn Vec3.lerp(a: Vec3, b: Vec3, t: f64) -> Vec3 {
+    Vec3 {
+        x: a.x + (b.x - a.x) * t
+        y: a.y + (b.y - a.y) * t
+        z: a.z + (b.z - a.z) * t
+    }
+}
+
+pub fn Vec3.dist_sq(a: Vec3, b: Vec3) -> f64 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    let dz = a.z - b.z
+    dx * dx + dy * dy + dz * dz
+}
+
+pub fn Vec3.dist(a: Vec3, b: Vec3) -> f64 {
+    det_sqrt(a.dist_sq(b))
+}
+
+pub fn Vec3.add_scaled(a: Vec3, b: Vec3, s: f64) -> Vec3 {
+    Vec3 { x: a.x + b.x * s, y: a.y + b.y * s, z: a.z + b.z * s }
+}
+
+/// Converts radians (yaw, pitch, roll) to right-handed Z-up camera/entity basis.
+/// Convention: yaw=0 -> +X, yaw=PI/2 -> +Y, positive pitch looks UP (+Z).
+pub fn angles_to_basis(yaw: f64, pitch: f64, roll: f64) -> Basis {
+    let cy = det_cos(yaw)
+    let sy = det_sin(yaw)
+    let cp = det_cos(pitch)
+    let sp = det_sin(pitch)
+    let cr = det_cos(roll)
+    let sr = det_sin(roll)
+
+    let forward = Vec3 {
+        x: cp * cy
+        y: cp * sy
+        z: sp
+    }
+    // Base right (roll=0) is (sy, -cy, 0); base up (roll=0) is (-sp*cy, -sp*sy, cp).
+    // Apply roll around forward axis.
+    let r0 = Vec3 { x: sy, y: -cy, z: 0.0 }
+    let u0 = Vec3 { x: -sp * cy, y: -sp * sy, z: cp }
+    let right = Vec3 {
+        x: r0.x * cr + u0.x * sr
+        y: r0.y * cr + u0.y * sr
+        z: r0.z * cr + u0.z * sr
+    }
+    let up = Vec3 {
+        x: u0.x * cr - r0.x * sr
+        y: u0.y * cr - r0.y * sr
+        z: u0.z * cr - r0.z * sr
+    }
+    Basis { forward, right, up }
+}
+
+pub fn angles_deg_to_basis(yaw_deg: f64, pitch_deg: f64, roll_deg: f64) -> Basis {
+    angles_to_basis(yaw_deg * DEG_TO_RAD, pitch_deg * DEG_TO_RAD, roll_deg * DEG_TO_RAD)
+}
+
+pub fn aabb(mins: Vec3, maxs: Vec3) -> Aabb {
+    Aabb { mins, maxs }
+}
+
+pub fn Aabb.contains_point(b: Aabb, p: Vec3) -> bool {
+    p.x >= b.mins.x && p.x <= b.maxs.x &&
+    p.y >= b.mins.y && p.y <= b.maxs.y &&
+    p.z >= b.mins.z && p.z <= b.maxs.z
+}
+
+pub fn Aabb.intersects(a: Aabb, b: Aabb) -> bool {
+    a.mins.x <= b.maxs.x && a.maxs.x >= b.mins.x &&
+    a.mins.y <= b.maxs.y && a.maxs.y >= b.mins.y &&
+    a.mins.z <= b.maxs.z && a.maxs.z >= b.mins.z
+}
+
+pub fn Aabb.offset(b: Aabb, delta: Vec3) -> Aabb {
+    Aabb { mins: b.mins.add(delta), maxs: b.maxs.add(delta) }
+}
+
+pub fn Aabb.center(b: Aabb) -> Vec3 {
+    Vec3 {
+        x: (b.mins.x + b.maxs.x) * 0.5
+        y: (b.mins.y + b.maxs.y) * 0.5
+        z: (b.mins.z + b.maxs.z) * 0.5
+    }
+}
+
+pub fn Plane.dist_to(p: Plane, v: Vec3) -> f64 {
+    if p.kind == 0 {
+        return v.x - p.dist
+    }
+    if p.kind == 1 {
+        return v.y - p.dist
+    }
+    if p.kind == 2 {
+        return v.z - p.dist
+    }
+    p.normal.x * v.x + p.normal.y * v.y + p.normal.z * v.z - p.dist
+}
+
+/// Pure deterministic sin(x) (bit-identical across native arm64 and wasm32).
+pub fn det_sin(angle: f64) -> f64 {
+    let x = wrap_angle(angle)
+    let sign = if x < 0.0 { -1.0 } else { 1.0 }
+    let ax = if x < 0.0 { -x } else { x }
+    let r = if ax > HALF_PI { PI - ax } else { ax }
+    let r2 = r * r
+    let s = r * (1.0 - r2 * (1.0 / 6.0 - r2 * (1.0 / 120.0 - r2 * (1.0 / 5040.0 - r2 / 362880.0))))
+    sign * s
+}
+
+/// Pure deterministic cos(x).
+pub fn det_cos(angle: f64) -> f64 {
+    det_sin(angle + HALF_PI)
+}
+
+/// Pure deterministic tan(x).
+pub fn det_tan(angle: f64) -> f64 {
+    let c = det_cos(angle)
+    if abs_f64(c) < 0.0000000001 {
+        return if det_sin(angle) >= 0.0 { 10000000000.0 } else { -10000000000.0 }
+    }
+    det_sin(angle) / c
+}
+
+/// Pure deterministic atan(x) in [-pi/2, pi/2].
+pub fn det_atan(x: f64) -> f64 {
+    let sign = if x < 0.0 { -1.0 } else { 1.0 }
+    let ax = if x < 0.0 { -x } else { x }
+    let inv = ax > 1.0
+    let v = if inv { 1.0 / ax } else { ax }
+    let shifted = v > TAN_PI_12
+    let y = if shifted {
+        (v * SQRT3 - 1.0) / (SQRT3 + v)
+    } else {
+        v
+    }
+    let y2 = y * y
+    let p = y * (1.0 - y2 * (1.0 / 3.0 - y2 * (1.0 / 5.0 - y2 * (1.0 / 7.0 - y2 * (1.0 / 9.0 - y2 * (1.0 / 11.0 - y2 / 13.0))))))
+    let res = if shifted { PI_OVER_6 + p } else { p }
+    let final_mag = if inv { HALF_PI - res } else { res }
+    sign * final_mag
+}
+
+/// Pure deterministic atan2(y, x) in [-pi, pi].
+pub fn det_atan2(y: f64, x: f64) -> f64 {
+    if x > 0.0 {
+        return det_atan(y / x)
+    }
+    if x < 0.0 {
+        if y >= 0.0 {
+            return det_atan(y / x) + PI
+        }
+        return det_atan(y / x) - PI
+    }
+    if y > 0.0 {
+        return HALF_PI
+    }
+    if y < 0.0 {
+        return -HALF_PI
+    }
+    0.0
+}
+
+/// Pure deterministic Newton-Raphson sqrt(x).
+pub fn det_sqrt(x: f64) -> f64 {
+    if !(x > 0.0) {
+        return 0.0
+    }
+    let g = if x > 1.0 { x * 0.5 } else { 1.0 }
+    for _ in 0..20 {
+        g = 0.5 * (g + x / g)
+    }
+    g
+}
+
+pub fn wrap_angle(a: f64) -> f64 {
+    if !(a == a) || a > 1000000000000.0 || a < -1000000000000.0 {
+        return 0.0
+    }
+    let x = a
+    if x > 100.0 || x < -100.0 {
+        let k = floor_i64((x + PI) / TAU)
+        x = x - k.to_f64() * TAU
+    }
+    while x > PI {
+        x = x - TAU
+    }
+    while x < -PI {
+        x = x + TAU
+    }
+    x
+}
+
+pub fn wrap_deg(d: f64) -> f64 {
+    if !(d == d) || d > 1000000000000.0 || d < -1000000000000.0 {
+        return 0.0
+    }
+    let k = floor_i64(d / 360.0)
+    let r = d - k.to_f64() * 360.0
+    if r < 0.0 { r + 360.0 } else if r >= 360.0 { r - 360.0 } else { r }
+}
+
+pub fn abs_f64(x: f64) -> f64 {
+    if x < 0.0 { -x } else { x }
+}
+
+pub fn min_f64(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
+
+pub fn max_f64(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+pub fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn lerp_f64(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+
+pub fn floor_i64(x: f64) -> i64 {
+    let t = x.to_i64()
+    if t.to_f64() > x { t - 1 } else { t }
+}
+
+pub fn ceil_i64(x: f64) -> i64 {
+    let t = x.to_i64()
+    if t.to_f64() < x { t + 1 } else { t }
+}
+
+pub fn min_i64(a: i64, b: i64) -> i64 {
+    if a < b { a } else { b }
+}
+
+pub fn max_i64(a: i64, b: i64) -> i64 {
+    if a > b { a } else { b }
+}
+
+pub fn clamp_i64(x: i64, lo: i64, hi: i64) -> i64 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+pub fn max_u64(a: u64, b: u64) -> u64 {
+    if a > b { a } else { b }
+}
+
+pub fn clamp_u8_i64(x: i64) -> u8 {
+    if x < 0 { 0 } else if x > 255 { 255 } else { x.to_u8() }
+}
+
+pub fn mod_pos_i64(a: i64, m: i64) -> u64 {
+    if m <= 0 {
+        return 0
+    }
+    let r = a % m
+    if r < 0 { (r + m).to_u64() } else { r.to_u64() }
+}
+
+pub fn fnv1a_init() -> u64 {
+    14695981039346656037
+}
+
+@overflow(wrap)
+pub fn fnv1a_update(hash: u64, byte: u8) -> u64 {
+    let h = hash ^ byte.to_u64()
+    h * 1099511628211
+}
+
+pub fn fnv1a_u32(hash: u64, v: u32) -> u64 {
+    let h0 = fnv1a_update(hash, (v & 255).to_u8())
+    let h1 = fnv1a_update(h0, ((v >> 8) & 255).to_u8())
+    let h2 = fnv1a_update(h1, ((v >> 16) & 255).to_u8())
+    fnv1a_update(h2, ((v >> 24) & 255).to_u8())
+}
+
+// Little-endian binary readers
+
+pub fn read_u16_le(b: [u8], off: u64) -> u16 {
+    if b.len() < 2 || off > b.len() - 2 {
+        return 0
+    }
+    b[off].to_u16() | (b[off + 1].to_u16() << 8)
+}
+
+pub fn read_i16_le(b: [u8], off: u64) -> i16 {
+    read_u16_le(b, off).to_i16()
+}
+
+pub fn read_u32_le(b: [u8], off: u64) -> u32 {
+    if b.len() < 4 || off > b.len() - 4 {
+        return 0
+    }
+    b[off].to_u32() |
+    (b[off + 1].to_u32() << 8) |
+    (b[off + 2].to_u32() << 16) |
+    (b[off + 3].to_u32() << 24)
+}
+
+pub fn read_i32_le(b: [u8], off: u64) -> i32 {
+    read_u32_le(b, off).to_i32()
+}
+
+pub fn read_f32_le(b: [u8], off: u64) -> f64 {
+    let bits = read_u32_le(b, off)
+    let f = std.f32.from_bits(bits)
+    if std.f32.is_nan(f) || std.f32.is_infinite(f) {
+        return 0.0
+    }
+    f.to_f64()
+}
+
+pub fn push_f32_le(mut out: std.bytes.Bytes, v: f64) -> () {
+    let bits = std.f32.to_bits(v.to_f32())
+    out.push_u32_le(bits)
+}
+
+pub fn push_i16_le(mut out: std.bytes.Bytes, v: i16) -> () {
+    out.push_u16_le(v.to_u16())
+}
+
+pub fn push_i32_le(mut out: std.bytes.Bytes, v: i32) -> () {
+    out.push_u32_le(v.to_u32())
+}
+
+pub fn to_lower_byte(ch: u8) -> u8 {
+    if ch >= 'A' && ch <= 'Z' { ch + 32 } else { ch }
+}
+
+pub fn to_upper_byte(ch: u8) -> u8 {
+    if ch >= 'a' && ch <= 'z' { ch - 32 } else { ch }
+}
+
+pub fn to_lower_ascii(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        out.push_byte(to_lower_byte(s.byte(i)))
+    }
+    out.to_str() ?? ""
+}
+
+pub fn to_upper_ascii(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        out.push_byte(to_upper_byte(s.byte(i)))
+    }
+    out.to_str() ?? ""
+}
+
+pub fn read_cstr(b: [u8], off: u64, max_len: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(max_len)
+    for i in 0..max_len {
+        if off + i >= b.len() {
+            break
+        }
+        let ch = b[off + i]
+        if ch == 0 {
+            break
+        }
+        if ch >= 32 && ch < 127 {
+            out.push_byte(ch)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn pack_rgba(r: u8, g: u8, b: u8, a: u8) -> u32 {
+    r.to_u32() | (g.to_u32() << 8) | (b.to_u32() << 16) | (a.to_u32() << 24)
+}
+
+pub fn unpack_r(rgba: u32) -> u8 {
+    (rgba & 255).to_u8()
+}
+
+pub fn unpack_g(rgba: u32) -> u8 {
+    ((rgba >> 8) & 255).to_u8()
+}
+
+pub fn unpack_b(rgba: u32) -> u8 {
+    ((rgba >> 16) & 255).to_u8()
+}
+
+pub fn unpack_a(rgba: u32) -> u8 {
+    ((rgba >> 24) & 255).to_u8()
+}

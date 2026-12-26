@@ -1,6 +1,384 @@
 namespace bloodquake.wasm
 
+priv struct WasmHost {
+    engine: bloodquake.Engine
+    last_sfx_vol: u8
+    last_sfx_pan: i8
+}
+
+priv fn slice_to_vec(bytes: [u8]) -> Vec<u8> {
+    if bytes.len() == 0 {
+        return []
+    }
+    let buf = std.bytes.Bytes.with_capacity(bytes.len())
+    buf.push_bytes(bytes)
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+priv fn write_str_to_slice(s: str, mut out: [u8]) -> i32 {
+    let n = s.len()
+    if n > out.len() {
+        return -(n.to_i32())
+    }
+    for i in 0..n {
+        out[i] = s.byte(i)
+    }
+    n.to_i32()
+}
+
+priv fn pop_sfx_event(mut host: WasmHost) -> u32 {
+    match host.engine.sfx_pop() {
+        .Some(ev) => {
+            host.last_sfx_vol = ev.vol
+            host.last_sfx_pan = ev.pan
+            let pan_u32: u32 = if ev.pan < 0 {
+                (ev.pan.to_i32() + 256).to_u32()
+            } else {
+                ev.pan.to_u32()
+            }
+            ev.id.to_u32() | (ev.vol.to_u32() << 16) | ((pan_u32 & 255) << 24)
+        }
+        .None => {
+            host.last_sfx_vol = 0
+            host.last_sfx_pan = 0
+            0
+        }
+    }
+}
+
 @export("bloodquake_abi_version")
 pub fn bloodquake_abi_version() -> u32 {
     bloodquake.abi_version()
+}
+
+@export("bq_width")
+pub fn bq_width() -> u32 {
+    bloodquake.SCREEN_W.to_u32()
+}
+
+@export("bq_height")
+pub fn bq_height() -> u32 {
+    bloodquake.SCREEN_H.to_u32()
+}
+
+@export("bq_fb_len")
+pub fn bq_fb_len() -> u32 {
+    bloodquake.FB_BYTES.to_u32()
+}
+
+/// Initializes a persistent Engine from `pak` bytes (or built-in deterministic demo when empty).
+/// Returns an opaque non-zero handle, or 0 on error.
+@export("bq_init")
+pub fn bq_init(pak: [u8]) -> u64 {
+    let eng = try {
+        if pak.len() == 0 {
+            bloodquake.Engine.from_demo()?
+        } else {
+            bloodquake.Engine.from_pak_bytes(slice_to_vec(pak))?
+        }
+    } catch {
+        bloodquake.PakError { .. } => return 0
+    }
+    let host = WasmHost {
+        engine: eng
+        last_sfx_vol: 0
+        last_sfx_pan: 0
+    }
+    match std.hot.try_box_new(move host) {
+        .Ok(raw) => raw
+        .Err(_) => 0
+    }
+}
+
+/// Releases persistent Engine handle. Returns 0 on success or < 0 on error.
+@export("bq_destroy")
+pub fn bq_destroy(handle: u64) -> i32 {
+    if handle == 0 {
+        return -1
+    }
+    if std.hot.try_box_drop<WasmHost>(handle) {
+        0
+    } else {
+        -2
+    }
+}
+
+/// Replaces the loaded PAK inside `handle` (empty slice reloads built-in demo).
+/// Atomic on error: preserves previous engine state if parsing fails.
+@export("bq_load_pak")
+pub fn bq_load_pak(handle: u64, pak: [u8]) -> i32 {
+    if handle == 0 {
+        return -1
+    }
+    let .Some(host) = std.hot.try_box_take<WasmHost>(handle) else {
+        return -2
+    }
+    let rc: i32 = try {
+        host.engine.load_pak_bytes(slice_to_vec(pak))?
+        host.last_sfx_vol = 0
+        host.last_sfx_pan = 0
+        0
+    } catch {
+        bloodquake.PakError { .. } => -3
+    }
+    std.hot.box_put(handle, move host)
+    rc
+}
+
+/// Loads a named map (UTF-8 slice, e.g. `"demo"`, `"start"`, `"e1m1"`).
+@export("bq_load_map")
+pub fn bq_load_map(handle: u64, name: [u8]) -> i32 {
+    if handle == 0 {
+        return -1
+    }
+    let .Some(host) = std.hot.try_box_take<WasmHost>(handle) else {
+        return -2
+    }
+    let map_name: Option<str> = try {
+        .Some(std.text.from_utf8_slice(name)?)
+    } catch {
+        std.Malformed { .. } => .None
+    }
+    let rc: i32 = match map_name {
+        .Some(mn) => {
+            try {
+                host.engine.load_map(mn)?
+                host.last_sfx_vol = 0
+                host.last_sfx_pan = 0
+                0
+            } catch {
+                bloodquake.PakError { .. } => -4
+            }
+        }
+        .None => -3
+    }
+    std.hot.box_put(handle, move host)
+    rc
+}
+
+/// Returns the count of playable maps in the loaded PAK.
+@export("bq_map_count")
+pub fn bq_map_count(handle: u64) -> u32 {
+    if handle == 0 {
+        return 0
+    }
+    let .Some(host) = std.hot.try_box_take<WasmHost>(handle) else {
+        return 0
+    }
+    let n = host.engine.map_names().len().to_u32()
+    std.hot.box_put(handle, move host)
+    n
+}
+
+/// Writes a JSON string array of playable map names into `out_json`.
+/// Returns byte length written, or < 0 on error.
+@export("bq_map_list")
+pub fn bq_map_list(handle: u64, mut out_json: [u8]) -> i32 {
+    if handle == 0 {
+        return -1
+    }
+    let .Some(host) = std.hot.try_box_take<WasmHost>(handle) else {
+        return -2
+    }
+    let encoded = std.json.encode(host.engine.map_names())
+    let rc = write_str_to_slice(encoded, mut out_json)
+    std.hot.box_put(handle, move host)
+    rc
+}
+
+/// Sets the frame input state and accumulates mouse-look deltas for the next tick.
+@export("bq_set_input")
+pub fn bq_set_input(
+    handle: u64,
+    buttons: u32,
+    move_fwd: i32,
+    move_side: i32,
+    yaw_delta_mrad: i32,
+    pitch_delta_mrad: i32,
+    weapon_slot: u32,
+) -> i32 {
+    if handle == 0 {
+        return -1
+    }
+    let .Some(host) = std.hot.try_box_take<WasmHost>(handle) else {
+        return -2
+    }
+    let slot_u8: u8 = if weapon_slot > 255 { 0 } else { weapon_slot.to_u8() }
+    host.engine.set_input(buttons, move_fwd, move_side, yaw_delta_mrad, pitch_delta_mrad, slot_u8)
+    std.hot.box_put(handle, move host)
+    0
+}
+
+/// Advances deterministic fixed-timestep simulation by `dt_ms` (without rendering).
+/// Returns pending SFX count (>= 0), or < 0 on error.
+@export("bq_step")
+pub fn bq_step(handle: u64, dt_ms: u32) -> i32 {
+    if handle == 0 {
+        return -1
+    }
+    let .Some(host) = std.hot.try_box_take<WasmHost>(handle) else {
+        return -2
+    }
+    host.engine.step_ms(dt_ms)
+    let pending = host.engine.sfx_count().to_i32()
+    std.hot.box_put(handle, move host)
+    pending
+}
+
+/// Renders the current 3D frame + HUD and copies 320x200 RGBA bytes into `out_rgba`.
+/// Returns 256000 on success, or < 0 on error.
+@export("bq_render")
+pub fn bq_render(handle: u64, mut out_rgba: [u8]) -> i32 {
+    if handle == 0 {
+        return -1
+    }
+    if out_rgba.len() < bloodquake.FB_BYTES {
+        return -3
+    }
+    let .Some(host) = std.hot.try_box_take<WasmHost>(handle) else {
+        return -2
+    }
+    host.engine.render()
+    let _ = std.slice.copy_bytes(mut out_rgba, host.engine.fb_rgba())
+    std.hot.box_put(handle, move host)
+    bloodquake.FB_BYTES.to_i32()
+}
+
+/// Copies the current rendered 320x200 RGBA framebuffer into `out_rgba` without re-rendering.
+@export("bq_copy_fb")
+pub fn bq_copy_fb(handle: u64, mut out_rgba: [u8]) -> i32 {
+    if handle == 0 {
+        return -1
+    }
+    if out_rgba.len() < bloodquake.FB_BYTES {
+        return -3
+    }
+    let .Some(host) = std.hot.try_box_take<WasmHost>(handle) else {
+        return -2
+    }
+    let _ = std.slice.copy_bytes(mut out_rgba, host.engine.fb_rgba())
+    std.hot.box_put(handle, move host)
+    bloodquake.FB_BYTES.to_i32()
+}
+
+/// Encodes `EngineStatus` JSON into `out_json`. Returns byte length written, or < 0 on error.
+@export("bq_status_json")
+pub fn bq_status_json(handle: u64, mut out_json: [u8]) -> i32 {
+    if handle == 0 {
+        return -1
+    }
+    let .Some(host) = std.hot.try_box_take<WasmHost>(handle) else {
+        return -2
+    }
+    let json = host.engine.status_json()
+    let rc = write_str_to_slice(json, mut out_json)
+    std.hot.box_put(handle, move host)
+    rc
+}
+
+@export("bq_sfx_count")
+pub fn bq_sfx_count(handle: u64) -> u32 {
+    if handle == 0 {
+        return 0
+    }
+    let .Some(host) = std.hot.try_box_take<WasmHost>(handle) else {
+        return 0
+    }
+    let n = host.engine.sfx_count().to_u32()
+    std.hot.box_put(handle, move host)
+    n
+}
+
+/// Pops next SFX event packed as `id | (vol << 16) | ((pan as u8) << 24)` (0 if empty).
+/// Also latches `vol` and `pan` for `bq_sfx_pop_vol` / `bq_sfx_pop_pan`.
+@export("bq_sfx_pop")
+pub fn bq_sfx_pop(handle: u64) -> u32 {
+    if handle == 0 {
+        return 0
+    }
+    let .Some(host) = std.hot.try_box_take<WasmHost>(handle) else {
+        return 0
+    }
+    let packed = pop_sfx_event(mut host)
+    std.hot.box_put(handle, move host)
+    packed
+}
+
+/// Pops next SFX event, latching `vol`/`pan`, and returns its SFX ID (0 if empty).
+@export("bq_sfx_pop_id")
+pub fn bq_sfx_pop_id(handle: u64) -> u32 {
+    if handle == 0 {
+        return 0
+    }
+    let .Some(host) = std.hot.try_box_take<WasmHost>(handle) else {
+        return 0
+    }
+    let packed = pop_sfx_event(mut host)
+    std.hot.box_put(handle, move host)
+    packed & 65535
+}
+
+@export("bq_sfx_pop_vol")
+pub fn bq_sfx_pop_vol(handle: u64) -> u32 {
+    if handle == 0 {
+        return 0
+    }
+    let .Some(host) = std.hot.try_box_take<WasmHost>(handle) else {
+        return 0
+    }
+    let v = host.last_sfx_vol.to_u32()
+    std.hot.box_put(handle, move host)
+    v
+}
+
+@export("bq_sfx_pop_pan")
+pub fn bq_sfx_pop_pan(handle: u64) -> i32 {
+    if handle == 0 {
+        return 0
+    }
+    let .Some(host) = std.hot.try_box_take<WasmHost>(handle) else {
+        return 0
+    }
+    let p = host.last_sfx_pan.to_i32()
+    std.hot.box_put(handle, move host)
+    p
+}
+
+@export("bq_player_health")
+pub fn bq_player_health(handle: u64) -> i32 {
+    if handle == 0 {
+        return 0
+    }
+    let .Some(host) = std.hot.try_box_take<WasmHost>(handle) else {
+        return 0
+    }
+    let hp = host.engine.player_health()
+    std.hot.box_put(handle, move host)
+    hp
+}
+
+@export("bq_player_armor")
+pub fn bq_player_armor(handle: u64) -> i32 {
+    if handle == 0 {
+        return 0
+    }
+    let .Some(host) = std.hot.try_box_take<WasmHost>(handle) else {
+        return 0
+    }
+    let arm = host.engine.player_armor()
+    std.hot.box_put(handle, move host)
+    arm
+}
+
+@export("bq_player_ammo")
+pub fn bq_player_ammo(handle: u64) -> i32 {
+    if handle == 0 {
+        return 0
+    }
+    let .Some(host) = std.hot.try_box_take<WasmHost>(handle) else {
+        return 0
+    }
+    let ammo = host.engine.player_ammo()
+    std.hot.box_put(handle, move host)
+    ammo
 }

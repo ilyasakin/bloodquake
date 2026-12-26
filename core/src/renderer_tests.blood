@@ -1,0 +1,540 @@
+namespace bloodquake
+
+priv fn make_test_quad_bsp(move tex: BspTexture, x_dist: f64, with_lightmap: bool, style: u8) -> BspMap {
+    // A vertical quad facing -X at x = x_dist, y in [-64..64], z in [-64..64]
+    let planes: Vec<Plane> = [
+        Plane { normal: vec3(1.0, 0.0, 0.0), dist: x_dist, kind: 0 }
+    ]
+    let vertices: Vec<Vec3> = [
+        vec3(x_dist, -64.0, -64.0)
+        vec3(x_dist, 64.0, -64.0)
+        vec3(x_dist, 64.0, 64.0)
+        vec3(x_dist, -64.0, 64.0)
+    ]
+    let edges: Vec<BspEdge> = [
+        BspEdge { v0: 0, v1: 1 }
+        BspEdge { v0: 1, v1: 2 }
+        BspEdge { v0: 2, v1: 3 }
+        BspEdge { v0: 3, v1: 0 }
+    ]
+    let surfedges: Vec<i32> = [0, 1, 2, 3]
+    let texinfos: Vec<BspTexInfo> = [
+        BspTexInfo {
+            s_axis: vec3(0.0, 1.0, 0.0)
+            s_offset: 64.0
+            t_axis: vec3(0.0, 0.0, -1.0)
+            t_offset: 64.0
+            miptex: 0
+            flags: 0
+        }
+    ]
+    let lightmaps: Vec<u8> = if with_lightmap {
+        Vec.filled<u8>(9 * 9, 200)
+    } else {
+        []
+    }
+    let faces: Vec<BspFace> = [
+        BspFace {
+            plane_idx: 0
+            side: 1
+            first_edge: 0
+            num_edges: 4
+            texinfo_idx: 0
+            style0: if with_lightmap { style } else { 255 }
+            style1: 255
+            style2: 255
+            style3: 255
+            lightofs: if with_lightmap { 0 } else { -1 }
+            tex_min_s: 0
+            tex_min_t: 0
+            extents_s: 128
+            extents_t: 128
+            lm_w: if with_lightmap { 9 } else { 0 }
+            lm_h: if with_lightmap { 9 } else { 0 }
+        }
+    ]
+    let models: Vec<BspModel> = [
+        BspModel {
+            mins: vec3(x_dist - 4.0, -64.0, -64.0)
+            maxs: vec3(x_dist + 4.0, 64.0, 64.0)
+            origin: vec3_zero()
+            headnode0: -1
+            headnode1: -1
+            headnode2: -1
+            headnode3: -1
+            visleafs: 0
+            first_face: 0
+            num_faces: 1
+        }
+    ]
+    BspMap {
+        name: "test_quad"
+        entities: []
+        planes
+        textures: [tex]
+        vertices
+        visibility: []
+        nodes: []
+        texinfos
+        faces
+        lightmaps
+        clipnodes: []
+        leaves: []
+        marksurfaces: []
+        edges
+        surfedges
+        models
+    }
+}
+
+priv fn make_checker_tex(name: str, kind: u8, c0: u8, c1: u8) -> BspTexture {
+    let pixels = Vec.filled<u8>(64 * 64 + 32 * 32 + 16 * 16 + 8 * 8, c0)
+    for y in 0..64 {
+        for x in 0..64 {
+            let v = if (((x >> 3) + (y >> 3)) & 1) == 0 { c0 } else { c1 }
+            pixels[y * 64 + x] = v
+        }
+    }
+    BspTexture {
+        name: name.clone()
+        width: 64
+        height: 64
+        tex_kind: kind
+        is_sky: kind == TEX_SKY
+        is_liquid: kind == TEX_WATER || kind == TEX_SLIME || kind == TEX_LAVA || kind == TEX_TELE
+        is_animated: false
+        mip0_off: 0
+        mip1_off: 4096
+        mip2_off: 5120
+        mip3_off: 5376
+        pixels
+    }
+}
+
+priv fn make_dual_sky_tex() -> BspTexture {
+    // 256x128 sky: left half (0..128) has cloud stripes with transparent index 0; right half (128..256) solid back layer
+    let pixels = Vec.filled<u8>(256 * 128, 0)
+    for y in 0..128 {
+        for x in 0..128 {
+            // Front clouds: non-zero band on part of texture, 0 (transparent) elsewhere
+            let front: u8 = if ((x + y) & 31) < 10 { 220 } else { 0 }
+            pixels[y * 256 + x] = front
+            // Back layer: distinct color pattern
+            let back: u8 = if ((x >> 4) & 1) == 0 { 40 } else { 75 }
+            pixels[y * 256 + 128 + x] = back
+        }
+    }
+    BspTexture {
+        name: "sky1"
+        width: 256
+        height: 128
+        tex_kind: TEX_SKY
+        is_sky: true
+        is_liquid: false
+        is_animated: false
+        mip0_off: 0
+        mip1_off: 0
+        mip2_off: 0
+        mip3_off: 0
+        pixels
+    }
+}
+
+priv fn pixel_rgb(fb: Framebuffer, x: u64, y: u64) -> (u8, u8, u8) {
+    let p = (y * SCREEN_W + x) * 4
+    (fb.rgba[p], fb.rgba[p + 1], fb.rgba[p + 2])
+}
+
+test "near plane clipping keeps polygons strictly in front of camera" {
+    let src: Vec<ClipVert> = [
+        ClipVert { cx: -20.0, cy: -10.0, cz: -10.0, s: 0.0, t: 0.0, shade: 10.0 }
+        ClipVert { cx: 20.0, cy: -10.0, cz: 30.0, s: 40.0, t: 0.0, shade: 30.0 }
+        ClipVert { cx: 20.0, cy: 10.0, cz: 30.0, s: 40.0, t: 20.0, shade: 30.0 }
+        ClipVert { cx: -20.0, cy: 10.0, cz: -10.0, s: 0.0, t: 20.0, shade: 10.0 }
+    ]
+    let dst: Vec<ClipVert> = []
+    clip_poly_near(src, 2.0, mut dst)
+    assert dst.len() == 4
+    for v in dst {
+        assert v.cz >= 1.999
+    }
+    // Fully behind camera clips to empty
+    let behind: Vec<ClipVert> = [
+        ClipVert { cx: 0.0, cy: 0.0, cz: -5.0, s: 0.0, t: 0.0, shade: 0.0 }
+        ClipVert { cx: 5.0, cy: 0.0, cz: -3.0, s: 1.0, t: 0.0, shade: 0.0 }
+        ClipVert { cx: 0.0, cy: 5.0, cz: -2.0, s: 0.0, t: 1.0, shade: 0.0 }
+    ]
+    clip_poly_near(behind, 2.0, mut dst)
+    assert dst.len() == 0
+}
+
+test "lightstyle evaluation matches authentic Quake 1 styles" {
+    assert eval_lightstyle(0, 0.0) == 264
+    assert eval_lightstyle(0, 42.5) == 264
+    assert eval_lightstyle(255, 1.0) == 0
+    // Style 4 is fast strobe "mamamamamama": alternates between 'm' (264) and 'a' (0) every 0.1s
+    assert eval_lightstyle(4, 0.0) == 264
+    assert eval_lightstyle(4, 0.1) == 0
+    assert eval_lightstyle(4, 0.2) == 264
+    // Style 9 is slow strobe "aaaaaaaazzzzzzzz": 'a' (0) then 'z' (550)
+    assert eval_lightstyle(9, 0.0) == 0
+    assert eval_lightstyle(9, 0.8) == 550
+}
+
+test "lightmap style animation modulates rendered surface brightness" {
+    let assets = QuakeAssets.default()
+    let tex = make_checker_tex("stone", TEX_NORMAL, 180, 180)
+    let bsp = make_test_quad_bsp(move tex, 80.0, true, 4) // strobe style 4
+    let scratch = RenderScratch.new()
+    let fb_on = Framebuffer.new()
+    let fb_off = Framebuffer.new()
+
+    let scene_on = RenderScene {
+        cam_pos: vec3_zero()
+        cam_yaw: 0.0
+        cam_pitch: 0.0
+        time: 0.0
+        hud: HudState { show_crosshair: false }
+    }
+    let scene_off = RenderScene {
+        cam_pos: vec3_zero()
+        cam_yaw: 0.0
+        cam_pitch: 0.0
+        time: 0.1
+        hud: HudState { show_crosshair: false }
+    }
+    render_frame(bsp, assets, [], scene_on, mut scratch, mut fb_on)
+    render_frame(bsp, assets, [], scene_off, mut scratch, mut fb_off)
+
+    let (r1, g1, b1) = pixel_rgb(fb_on, 160, 88)
+    let (r2, g2, b2) = pixel_rgb(fb_off, 160, 88)
+    let sum1 = r1.to_u64() + g1.to_u64() + b1.to_u64()
+    let sum2 = r2.to_u64() + g2.to_u64() + b2.to_u64()
+    assert sum1 > sum2
+}
+
+test "z-buffer depth occlusion keeps closer geometry in front regardless of order" {
+    let assets = QuakeAssets.default()
+    let tex_near = make_checker_tex("near_tex", TEX_NORMAL, 200, 200)
+    let tex_far = make_checker_tex("far_tex", TEX_NORMAL, 40, 40)
+
+    // Two overlapping quads: face 0 is NEAR (x=60), face 1 is FAR (x=140).
+    // Even though far face is drawn SECOND, near face must remain visible at screen center!
+    let planes: Vec<Plane> = [
+        Plane { normal: vec3(1.0, 0.0, 0.0), dist: 60.0, kind: 0 }
+        Plane { normal: vec3(1.0, 0.0, 0.0), dist: 140.0, kind: 0 }
+    ]
+    let vertices: Vec<Vec3> = [
+        vec3(60.0, -40.0, -40.0)
+        vec3(60.0, 40.0, -40.0)
+        vec3(60.0, 40.0, 40.0)
+        vec3(60.0, -40.0, 40.0)
+        vec3(140.0, -80.0, -80.0)
+        vec3(140.0, 80.0, -80.0)
+        vec3(140.0, 80.0, 80.0)
+        vec3(140.0, -80.0, 80.0)
+    ]
+    let edges: Vec<BspEdge> = [
+        BspEdge { v0: 0, v1: 1 }
+        BspEdge { v0: 1, v1: 2 }
+        BspEdge { v0: 2, v1: 3 }
+        BspEdge { v0: 3, v1: 0 }
+        BspEdge { v0: 4, v1: 5 }
+        BspEdge { v0: 5, v1: 6 }
+        BspEdge { v0: 6, v1: 7 }
+        BspEdge { v0: 7, v1: 4 }
+    ]
+    let surfedges: Vec<i32> = [0, 1, 2, 3, 4, 5, 6, 7]
+    let texinfos: Vec<BspTexInfo> = [
+        BspTexInfo { s_axis: vec3(0.0, 1.0, 0.0), s_offset: 64.0, t_axis: vec3(0.0, 0.0, -1.0), t_offset: 64.0, miptex: 0, flags: 0 }
+        BspTexInfo { s_axis: vec3(0.0, 1.0, 0.0), s_offset: 64.0, t_axis: vec3(0.0, 0.0, -1.0), t_offset: 64.0, miptex: 1, flags: 0 }
+    ]
+    let faces: Vec<BspFace> = [
+        BspFace { plane_idx: 0, side: 1, first_edge: 0, num_edges: 4, texinfo_idx: 0, style0: 255, style1: 255, style2: 255, style3: 255, lightofs: -1, tex_min_s: 0, tex_min_t: 0, extents_s: 64, extents_t: 64, lm_w: 0, lm_h: 0 }
+        BspFace { plane_idx: 1, side: 1, first_edge: 4, num_edges: 4, texinfo_idx: 1, style0: 255, style1: 255, style2: 255, style3: 255, lightofs: -1, tex_min_s: 0, tex_min_t: 0, extents_s: 64, extents_t: 64, lm_w: 0, lm_h: 0 }
+    ]
+    let models: Vec<BspModel> = [
+        BspModel { mins: vec3(50.0, -90.0, -90.0), maxs: vec3(150.0, 90.0, 90.0), origin: vec3_zero(), headnode0: -1, headnode1: -1, headnode2: -1, headnode3: -1, visleafs: 0, first_face: 0, num_faces: 2 }
+    ]
+    let bsp = BspMap {
+        name: "z_test"
+        entities: []
+        planes
+        textures: [tex_near, tex_far]
+        vertices
+        visibility: []
+        nodes: []
+        texinfos
+        faces
+        lightmaps: []
+        clipnodes: []
+        leaves: []
+        marksurfaces: []
+        edges
+        surfedges
+        models
+    }
+
+    let bsp_near_only = make_test_quad_bsp(make_checker_tex("near_tex", TEX_NORMAL, 200, 200), 60.0, false, 0)
+    let scratch = RenderScratch.new()
+    let fb_both = Framebuffer.new()
+    let fb_near = Framebuffer.new()
+    let scene = RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, hud: HudState { show_crosshair: false } }
+    render_frame(bsp, assets, [], scene, mut scratch, mut fb_both)
+    render_frame(bsp_near_only, assets, [], scene, mut scratch, mut fb_near)
+    assert pixel_rgb(fb_both, 160, 88) == pixel_rgb(fb_near, 160, 88)
+}
+
+test "liquid surface UV warp and underwater screen warp animate over time" {
+    let assets = QuakeAssets.default()
+    let water_tex = make_checker_tex("*water1", TEX_WATER, 32, 160)
+    let bsp = make_test_quad_bsp(move water_tex, 80.0, false, 0)
+    let scratch = RenderScratch.new()
+    let fb0 = Framebuffer.new()
+    let fb1 = Framebuffer.new()
+    let fb_uw = Framebuffer.new()
+
+    let s0 = RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, time: 0.0, hud: HudState { show_crosshair: false } }
+    let s1 = RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, time: 0.9, hud: HudState { show_crosshair: false } }
+    let s_uw = RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, time: 0.9, underwater_contents: CONTENTS_WATER, hud: HudState { show_crosshair: false } }
+
+    render_frame(bsp, assets, [], s0, mut scratch, mut fb0)
+    render_frame(bsp, assets, [], s1, mut scratch, mut fb1)
+    render_frame(bsp, assets, [], s_uw, mut scratch, mut fb_uw)
+
+    assert fb0.hash_fnv1a() != fb1.hash_fnv1a()
+    assert fb1.hash_fnv1a() != fb_uw.hash_fnv1a()
+}
+
+test "scrolling two-layer Quake sky animates and blends front over back" {
+    let assets = QuakeAssets.default()
+    let sky_tex = make_dual_sky_tex()
+    let bsp = make_test_quad_bsp(move sky_tex, 100.0, false, 0)
+    let scratch = RenderScratch.new()
+    let fb0 = Framebuffer.new()
+    let fb1 = Framebuffer.new()
+
+    let s0 = RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, time: 0.0, hud: HudState { show_crosshair: false } }
+    let s1 = RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, time: 1.5, hud: HudState { show_crosshair: false } }
+    render_frame(bsp, assets, [], s0, mut scratch, mut fb0)
+    render_frame(bsp, assets, [], s1, mut scratch, mut fb1)
+
+    assert fb0.hash_fnv1a() != fb1.hash_fnv1a()
+}
+
+test "MDL world entity and view weapon rasterize cleanly in 3D" {
+    let assets = QuakeAssets.default()
+    let wall_tex = make_checker_tex("wall", TEX_NORMAL, 48, 56)
+    let bsp = make_test_quad_bsp(move wall_tex, 180.0, false, 0)
+    let models: Vec<MdlModel> = [
+        build_demo_shotgun_mdl()
+        build_demo_soldier_mdl()
+    ]
+    let scratch = RenderScratch.new()
+    let fb_empty = Framebuffer.new()
+    let fb_ent = Framebuffer.new()
+    let fb_vm = Framebuffer.new()
+
+    let s_empty = RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, hud: HudState { show_crosshair: false } }
+    let s_ent = RenderScene {
+        cam_pos: vec3_zero()
+        cam_yaw: 0.0
+        cam_pitch: 0.0
+        entities: [RenderEntity { model_id: 1, origin: vec3(80.0, 0.0, -8.0), yaw: PI }]
+        hud: HudState { show_crosshair: false }
+    }
+    let s_vm = RenderScene {
+        cam_pos: vec3_zero()
+        cam_yaw: 0.0
+        cam_pitch: 0.0
+        view_weapon: RenderViewWeapon { model_id: 0, frame: 0, muzzle_flash: false }
+        hud: HudState { show_crosshair: false }
+    }
+
+    render_frame(bsp, assets, models, s_empty, mut scratch, mut fb_empty)
+    render_frame(bsp, assets, models, s_ent, mut scratch, mut fb_ent)
+    render_frame(bsp, assets, models, s_vm, mut scratch, mut fb_vm)
+
+    assert fb_ent.hash_fnv1a() != fb_empty.hash_fnv1a()
+    assert fb_vm.hash_fnv1a() != fb_empty.hash_fnv1a()
+}
+
+priv fn load_demo_world() -> (BspMap, QuakeAssets) fails { PakError, BspError } {
+    let pak_bytes = build_demo_pak()
+    let pak = parse_pak(pak_bytes)?
+    let assets = QuakeAssets.from_pak(pak)
+    let .Some(bsp_bytes) = pak.get("maps/demo.bsp") else {
+        fail PakError { message: "demo bsp missing" }
+    }
+    let bsp = parse_bsp("demo", bsp_bytes)?
+    (bsp, assets)
+}
+
+test "brush submodel origin offset moves rendered geometry" {
+    let assets = QuakeAssets.default()
+    let tex = make_checker_tex("door", TEX_NORMAL, 180, 110)
+    let bsp_base = make_test_quad_bsp(move tex, 120.0, false, 0)
+    // Add submodel 1 referencing face 0 (world model has 0 faces so only submodel draws)
+    let models: Vec<BspModel> = [
+        BspModel {
+            mins: vec3(-10.0, -10.0, -10.0)
+            maxs: vec3(10.0, 10.0, 10.0)
+            origin: vec3_zero()
+            headnode0: -1
+            headnode1: -1
+            headnode2: -1
+            headnode3: -1
+            visleafs: 0
+            first_face: 0
+            num_faces: 0
+        }
+        BspModel {
+            mins: vec3(116.0, -64.0, -64.0)
+            maxs: vec3(124.0, 64.0, 64.0)
+            origin: vec3_zero()
+            headnode0: -1
+            headnode1: -1
+            headnode2: -1
+            headnode3: -1
+            visleafs: 0
+            first_face: 0
+            num_faces: 1
+        }
+    ]
+    let bsp = BspMap {
+        name: bsp_base.name
+        entities: bsp_base.entities
+        planes: bsp_base.planes
+        textures: bsp_base.textures
+        vertices: bsp_base.vertices
+        visibility: bsp_base.visibility
+        nodes: bsp_base.nodes
+        texinfos: bsp_base.texinfos
+        faces: bsp_base.faces
+        lightmaps: bsp_base.lightmaps
+        clipnodes: bsp_base.clipnodes
+        leaves: bsp_base.leaves
+        marksurfaces: bsp_base.marksurfaces
+        edges: bsp_base.edges
+        surfedges: bsp_base.surfedges
+        models
+    }
+
+    let scratch = RenderScratch.new()
+    let fb_closed = Framebuffer.new()
+    let fb_open = Framebuffer.new()
+    let s_closed = RenderScene {
+        cam_pos: vec3_zero()
+        cam_yaw: 0.0
+        cam_pitch: 0.0
+        submodels: [RenderSubmodel { model_idx: 1, origin: vec3_zero(), visible: true }]
+        hud: HudState { show_crosshair: false }
+    }
+    let s_open = RenderScene {
+        cam_pos: vec3_zero()
+        cam_yaw: 0.0
+        cam_pitch: 0.0
+        submodels: [RenderSubmodel { model_idx: 1, origin: vec3(0.0, 0.0, 96.0), visible: true }]
+        hud: HudState { show_crosshair: false }
+    }
+    render_frame(bsp, assets, [], s_closed, mut scratch, mut fb_closed)
+    render_frame(bsp, assets, [], s_open, mut scratch, mut fb_open)
+    assert fb_closed.hash_fnv1a() != fb_open.hash_fnv1a()
+}
+
+test "HUD status bar, weapon slots, and damage/pickup flashes update framebuffer" {
+    let assets = QuakeAssets.default()
+    let bsp = make_test_quad_bsp(make_checker_tex("stone", TEX_NORMAL, 96, 104), 100.0, false, 0)
+    let scratch = RenderScratch.new()
+    let fb_base = Framebuffer.new()
+    let fb_pain = Framebuffer.new()
+    let fb_pick = Framebuffer.new()
+    let fb_wpn = Framebuffer.new()
+
+    let base_scene = RenderScene {
+        cam_pos: vec3_zero()
+        cam_yaw: 0.0
+        cam_pitch: 0.0
+        hud: HudState { health: 100, armor: 50, armor_type: 1, ammo: 25, active_weapon: 2, owned_weapons: 62, level_name: "E1M1" }
+    }
+    let pain_scene = RenderScene {
+        cam_pos: vec3_zero()
+        cam_yaw: 0.0
+        cam_pitch: 0.0
+        hud: HudState { health: 40, armor: 50, armor_type: 1, ammo: 25, active_weapon: 2, owned_weapons: 62, pain_flash: 0.8, level_name: "E1M1" }
+    }
+    let pick_scene = RenderScene {
+        cam_pos: vec3_zero()
+        cam_yaw: 0.0
+        cam_pitch: 0.0
+        hud: HudState { health: 100, armor: 50, armor_type: 1, ammo: 25, active_weapon: 2, owned_weapons: 62, pickup_flash: 0.8, level_name: "E1M1" }
+    }
+    let wpn_scene = RenderScene {
+        cam_pos: vec3_zero()
+        cam_yaw: 0.0
+        cam_pitch: 0.0
+        hud: HudState { health: 100, armor: 50, armor_type: 1, ammo: 10, active_weapon: 5, owned_weapons: 62, level_name: "E1M1", message: "ROCKET LAUNCHER", message_timer: 2.0 }
+    }
+
+    render_frame(bsp, assets, [], base_scene, mut scratch, mut fb_base)
+    render_frame(bsp, assets, [], pain_scene, mut scratch, mut fb_pain)
+    render_frame(bsp, assets, [], pick_scene, mut scratch, mut fb_pick)
+    render_frame(bsp, assets, [], wpn_scene, mut scratch, mut fb_wpn)
+
+    let (r0, g0, b0) = pixel_rgb(fb_base, 80, 80)
+    let (rp, gp, bp) = pixel_rgb(fb_pain, 80, 80)
+    let (rk, gk, bk) = pixel_rgb(fb_pick, 80, 80)
+    assert rp > r0
+    assert gp <= g0 + 4
+    assert bp <= b0 + 4
+    assert rk > r0 && gk > g0
+    assert bk <= b0 + 40
+    assert fb_base.hash_fnv1a() != fb_wpn.hash_fnv1a()
+}
+
+test "full demo PAK BSP renders deterministically with distinct camera views" {
+    let loaded: Option<(BspMap, QuakeAssets)> = try {
+        .Some(load_demo_world()?)
+    } catch {
+        PakError { .. } => .None
+        BspError { .. } => .None
+    }
+    let .Some((bsp, assets)) = loaded else {
+        assert false
+        return
+    }
+    let models: Vec<MdlModel> = [build_demo_shotgun_mdl(), build_demo_soldier_mdl()]
+
+    let scene_a = RenderScene {
+        cam_pos: vec3(0.0, 0.0, 32.0)
+        cam_yaw: 0.0
+        cam_pitch: 0.0
+        time: 0.5
+        view_weapon: RenderViewWeapon { model_id: 0 }
+        hud: HudState { health: 100, armor: 50, armor_type: 1, ammo: 25, level_name: "DEMO" }
+    }
+    let scene_b = RenderScene {
+        cam_pos: vec3(0.0, 0.0, 32.0)
+        cam_yaw: 0.75
+        cam_pitch: 0.2
+        time: 0.5
+        view_weapon: RenderViewWeapon { model_id: 0 }
+        hud: HudState { health: 100, armor: 50, armor_type: 1, ammo: 25, level_name: "DEMO" }
+    }
+
+    let s1 = RenderScratch.new()
+    let s2 = RenderScratch.new()
+    let fb1 = Framebuffer.new()
+    let fb2 = Framebuffer.new()
+    let fb_turn = Framebuffer.new()
+
+    render_frame(bsp, assets, models, scene_a, mut s1, mut fb1)
+    render_frame(bsp, assets, models, scene_a, mut s2, mut fb2)
+    render_frame(bsp, assets, models, scene_b, mut s1, mut fb_turn)
+
+    let h1 = fb1.hash_fnv1a()
+    let h2 = fb2.hash_fnv1a()
+    let h_turn = fb_turn.hash_fnv1a()
+    assert h1 == h2
+    assert h1 != h_turn
+}

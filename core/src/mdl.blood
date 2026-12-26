@@ -1,0 +1,691 @@
+namespace bloodquake
+
+pub struct MdlError {
+    pub message: str
+}
+
+@derive(Copy)
+pub struct MdlStVert {
+    pub onseam: bool
+    pub s: i32
+    pub t: i32
+}
+
+@derive(Copy)
+pub struct MdlTri {
+    pub faces_front: bool
+    pub v0: u16
+    pub v1: u16
+    pub v2: u16
+}
+
+@derive(Copy)
+pub struct MdlVert {
+    pub pos: Vec3
+    pub normal_idx: u8
+}
+
+pub struct MdlFrame {
+    pub name: str
+    pub bbox_min: Vec3
+    pub bbox_max: Vec3
+    pub verts: Vec<MdlVert>
+}
+
+pub struct MdlModel {
+    pub name: str
+    pub skin_width: u32
+    pub skin_height: u32
+    pub skins: Vec<Vec<u8>>
+    pub stverts: Vec<MdlStVert>
+    pub tris: Vec<MdlTri>
+    pub frames: Vec<MdlFrame>
+    pub frame_group_start: Vec<u64>
+    pub frame_group_len: Vec<u64>
+    pub bounding_radius: f64
+    pub flags: i32
+}
+
+/// Deterministic unit normal for Quake's 162-entry vertex normal index table.
+pub fn mdl_normal(idx: u8) -> Vec3 {
+    let k = (idx.to_u64() % 162).to_f64()
+    // Golden-angle Fibonacci sphere distribution (162 directions, unit length)
+    let z = 1.0 - (2.0 * (k + 0.5)) / 162.0
+    let r = det_sqrt(max_f64(0.0, 1.0 - z * z))
+    let theta = k * 2.39996322972865332
+    Vec3 {
+        x: r * det_cos(theta)
+        y: r * det_sin(theta)
+        z
+    }
+}
+
+/// Parses a binary Quake 1 `.mdl` (IDPO version 6) alias model.
+pub fn parse_mdl(name: str, bytes: [u8]) -> MdlModel fails { MdlError } {
+    if bytes.len() < 84 {
+        fail MdlError { message: "MDL '$name' too small (< 84 bytes)" }
+    }
+    if bytes[0] != 'I' || bytes[1] != 'D' || bytes[2] != 'P' || bytes[3] != 'O' {
+        fail MdlError { message: "MDL '$name' bad magic (expected IDPO)" }
+    }
+    let version = read_i32_le(bytes, 4)
+    if version != 6 {
+        fail MdlError { message: "MDL '$name' unsupported version (expected 6)" }
+    }
+
+    let scale = Vec3 {
+        x: read_f32_le(bytes, 8)
+        y: read_f32_le(bytes, 12)
+        z: read_f32_le(bytes, 16)
+    }
+    let translate = Vec3 {
+        x: read_f32_le(bytes, 20)
+        y: read_f32_le(bytes, 24)
+        z: read_f32_le(bytes, 28)
+    }
+    let bounding_radius = read_f32_le(bytes, 32)
+    let num_skins_i = read_i32_le(bytes, 48)
+    let skin_w_i = read_i32_le(bytes, 52)
+    let skin_h_i = read_i32_le(bytes, 56)
+    let num_verts_i = read_i32_le(bytes, 60)
+    let num_tris_i = read_i32_le(bytes, 64)
+    let num_frames_i = read_i32_le(bytes, 68)
+    let flags = read_i32_le(bytes, 76)
+
+    if num_skins_i < 0 || skin_w_i <= 0 || skin_h_i <= 0 || num_verts_i <= 0 || num_tris_i <= 0 || num_frames_i <= 0 {
+        fail MdlError { message: "MDL '$name' invalid header dimensions" }
+    }
+    let num_skins = num_skins_i.to_u64()
+    let skin_width = skin_w_i.to_u32()
+    let skin_height = skin_h_i.to_u32()
+    let skin_size = skin_width.to_u64() * skin_height.to_u64()
+    let num_verts = num_verts_i.to_u64()
+    let num_tris = num_tris_i.to_u64()
+    let num_frames = num_frames_i.to_u64()
+
+    let off: u64 = 84
+
+    // 1. Skins (single or group)
+    let skins: Vec<Vec<u8>> = Vec.with_capacity<Vec<u8>>(num_skins)
+    for _ in 0..num_skins {
+        if off + 4 > bytes.len() {
+            fail MdlError { message: "MDL '$name' truncated skin header" }
+        }
+        let group = read_i32_le(bytes, off)
+        off += 4
+        if group == 0 {
+            if off + skin_size > bytes.len() {
+                fail MdlError { message: "MDL '$name' truncated skin data" }
+            }
+            let px: Vec<u8> = Vec.with_capacity<u8>(skin_size)
+            for k in 0..skin_size {
+                px.push(bytes[off + k])
+            }
+            off += skin_size
+            skins.push(move px)
+        } else {
+            if off + 4 > bytes.len() {
+                fail MdlError { message: "MDL '$name' truncated skin group count" }
+            }
+            let nb_i = read_i32_le(bytes, off)
+            off += 4
+            if nb_i <= 0 {
+                fail MdlError { message: "MDL '$name' invalid skin group count" }
+            }
+            let nb = nb_i.to_u64()
+            // Skip intervals (nb * f32)
+            if off + nb * 4 > bytes.len() {
+                fail MdlError { message: "MDL '$name' truncated skin group intervals" }
+            }
+            off += nb * 4
+            for _ in 0..nb {
+                if off + skin_size > bytes.len() {
+                    fail MdlError { message: "MDL '$name' truncated skin group data" }
+                }
+                let px: Vec<u8> = Vec.with_capacity<u8>(skin_size)
+                for k in 0..skin_size {
+                    px.push(bytes[off + k])
+                }
+                off += skin_size
+                skins.push(move px)
+            }
+        }
+    }
+
+    // 2. Texture coordinates (stverts)
+    if off + num_verts * 12 > bytes.len() {
+        fail MdlError { message: "MDL '$name' truncated stverts" }
+    }
+    let stverts: Vec<MdlStVert> = Vec.with_capacity<MdlStVert>(num_verts)
+    for _ in 0..num_verts {
+        let onseam = read_i32_le(bytes, off) != 0
+        let s = read_i32_le(bytes, off + 4)
+        let t = read_i32_le(bytes, off + 8)
+        off += 12
+        stverts.push(MdlStVert { onseam, s, t })
+    }
+
+    // 3. Triangles
+    if off + num_tris * 16 > bytes.len() {
+        fail MdlError { message: "MDL '$name' truncated triangles" }
+    }
+    let tris: Vec<MdlTri> = Vec.with_capacity<MdlTri>(num_tris)
+    for _ in 0..num_tris {
+        let faces_front = read_i32_le(bytes, off) != 0
+        let v0_i = read_i32_le(bytes, off + 4)
+        let v1_i = read_i32_le(bytes, off + 8)
+        let v2_i = read_i32_le(bytes, off + 12)
+        off += 16
+        let v0 = if v0_i >= 0 && v0_i.to_u64() < num_verts { v0_i.to_u16() } else { 0 }
+        let v1 = if v1_i >= 0 && v1_i.to_u64() < num_verts { v1_i.to_u16() } else { 0 }
+        let v2 = if v2_i >= 0 && v2_i.to_u64() < num_verts { v2_i.to_u16() } else { 0 }
+        tris.push(MdlTri { faces_front, v0, v1, v2 })
+    }
+
+    // 4. Frames (single or group)
+    let frames: Vec<MdlFrame> = Vec.with_capacity<MdlFrame>(num_frames)
+    let frame_group_start: Vec<u64> = Vec.with_capacity<u64>(num_frames)
+    let frame_group_len: Vec<u64> = Vec.with_capacity<u64>(num_frames)
+    let single_frame_bytes = 24 + num_verts * 4
+
+    for _ in 0..num_frames {
+        if off + 4 > bytes.len() {
+            fail MdlError { message: "MDL '$name' truncated frame type" }
+        }
+        let ftype = read_i32_le(bytes, off)
+        off += 4
+        let grp_start = frames.len()
+        if ftype == 0 {
+            if off + single_frame_bytes > bytes.len() {
+                fail MdlError { message: "MDL '$name' truncated single frame" }
+            }
+            let frame = read_single_frame(bytes, off, num_verts, scale, translate)
+            off += single_frame_bytes
+            frames.push(move frame)
+            frame_group_start.push(grp_start)
+            frame_group_len.push(1)
+        } else {
+            if off + 12 > bytes.len() {
+                fail MdlError { message: "MDL '$name' truncated frame group header" }
+            }
+            let nb_i = read_i32_le(bytes, off)
+            off += 12 // nb (4) + bboxmin (4) + bboxmax (4)
+            if nb_i <= 0 {
+                fail MdlError { message: "MDL '$name' invalid frame group count" }
+            }
+            let nb = nb_i.to_u64()
+            if off + nb * 4 > bytes.len() {
+                fail MdlError { message: "MDL '$name' truncated frame group intervals" }
+            }
+            off += nb * 4
+            for _ in 0..nb {
+                if off + single_frame_bytes > bytes.len() {
+                    fail MdlError { message: "MDL '$name' truncated group subframe" }
+                }
+                let frame = read_single_frame(bytes, off, num_verts, scale, translate)
+                off += single_frame_bytes
+                frames.push(move frame)
+            }
+            frame_group_start.push(grp_start)
+            frame_group_len.push(nb)
+        }
+    }
+
+    MdlModel {
+        name: name.clone()
+        skin_width
+        skin_height
+        skins
+        stverts
+        tris
+        frames
+        frame_group_start
+        frame_group_len
+        bounding_radius
+        flags
+    }
+}
+
+priv fn unpack_mdl_vec(bytes: [u8], off: u64, scale: Vec3, translate: Vec3) -> Vec3 {
+    Vec3 {
+        x: bytes[off].to_f64() * scale.x + translate.x
+        y: bytes[off + 1].to_f64() * scale.y + translate.y
+        z: bytes[off + 2].to_f64() * scale.z + translate.z
+    }
+}
+
+priv fn read_single_frame(
+    bytes: [u8],
+    off: u64,
+    num_verts: u64,
+    scale: Vec3,
+    translate: Vec3
+) -> MdlFrame {
+    let bbox_min = unpack_mdl_vec(bytes, off, scale, translate)
+    let bbox_max = unpack_mdl_vec(bytes, off + 4, scale, translate)
+    let fname = read_cstr(bytes, off + 8, 16)
+    let verts: Vec<MdlVert> = Vec.with_capacity<MdlVert>(num_verts)
+    let voff = off + 24
+    for i in 0..num_verts {
+        let p = voff + i * 4
+        verts.push(MdlVert {
+            pos: unpack_mdl_vec(bytes, p, scale, translate)
+            normal_idx: bytes[p + 3]
+        })
+    }
+    MdlFrame {
+        name: fname
+        bbox_min
+        bbox_max
+        verts
+    }
+}
+
+/// Encodes an MdlModel into binary Quake 1 IDPO v6 `.mdl` format.
+pub fn serialize_mdl(m: MdlModel) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let num_verts = m.stverts.len()
+    let num_tris = m.tris.len()
+    let num_frames = m.frames.len()
+    let num_skins = m.skins.len()
+
+    // Compute global bounding box across all frames
+    let min_x: f64 = 1000000.0
+    let min_y: f64 = 1000000.0
+    let min_z: f64 = 1000000.0
+    let max_x: f64 = -1000000.0
+    let max_y: f64 = -1000000.0
+    let max_z: f64 = -1000000.0
+    for fi in 0..num_frames {
+        let f = m.frames[fi]
+        for vi in 0..f.verts.len() {
+            let p = f.verts[vi].pos
+            min_x = min_f64(min_x, p.x)
+            min_y = min_f64(min_y, p.y)
+            min_z = min_f64(min_z, p.z)
+            max_x = max_f64(max_x, p.x)
+            max_y = max_f64(max_y, p.y)
+            max_z = max_f64(max_z, p.z)
+        }
+    }
+    if min_x > max_x {
+        min_x = 0.0
+        min_y = 0.0
+        min_z = 0.0
+        max_x = 1.0
+        max_y = 1.0
+        max_z = 1.0
+    }
+    let sx = max_f64(0.001, (max_x - min_x) / 255.0)
+    let sy = max_f64(0.001, (max_y - min_y) / 255.0)
+    let sz = max_f64(0.001, (max_z - min_z) / 255.0)
+
+    // Header (84 bytes)
+    out.push_str("IDPO")
+    push_i32_le(mut out, 6)
+    push_f32_le(mut out, sx)
+    push_f32_le(mut out, sy)
+    push_f32_le(mut out, sz)
+    push_f32_le(mut out, min_x)
+    push_f32_le(mut out, min_y)
+    push_f32_le(mut out, min_z)
+    push_f32_le(mut out, m.bounding_radius)
+    push_f32_le(mut out, 0.0)
+    push_f32_le(mut out, 0.0)
+    push_f32_le(mut out, 0.0)
+    push_i32_le(mut out, num_skins.to_i32())
+    push_i32_le(mut out, m.skin_width.to_i32())
+    push_i32_le(mut out, m.skin_height.to_i32())
+    push_i32_le(mut out, num_verts.to_i32())
+    push_i32_le(mut out, num_tris.to_i32())
+    push_i32_le(mut out, num_frames.to_i32())
+    push_i32_le(mut out, 0) // synctype
+    push_i32_le(mut out, m.flags)
+    push_f32_le(mut out, 1.0) // size
+
+    // Skins (each single)
+    let skin_sz = m.skin_width.to_u64() * m.skin_height.to_u64()
+    for si in 0..num_skins {
+        push_i32_le(mut out, 0) // single skin
+        let sk = m.skins[si]
+        for k in 0..skin_sz {
+            let b = if k < sk.len() { sk[k] } else { 0 }
+            out.push_byte(b)
+        }
+    }
+
+    // STVerts
+    for vi in 0..num_verts {
+        let st = m.stverts[vi]
+        push_i32_le(mut out, if st.onseam { 32 } else { 0 })
+        push_i32_le(mut out, st.s)
+        push_i32_le(mut out, st.t)
+    }
+
+    // Triangles
+    for ti in 0..num_tris {
+        let tri = m.tris[ti]
+        push_i32_le(mut out, if tri.faces_front { 1 } else { 0 })
+        push_i32_le(mut out, tri.v0.to_i32())
+        push_i32_le(mut out, tri.v1.to_i32())
+        push_i32_le(mut out, tri.v2.to_i32())
+    }
+
+    // Frames (each single)
+    for fi in 0..num_frames {
+        let f = m.frames[fi]
+        push_i32_le(mut out, 0) // single frame
+        push_packed_vert(mut out, f.bbox_min, min_x, min_y, min_z, sx, sy, sz, 0)
+        push_packed_vert(mut out, f.bbox_max, min_x, min_y, min_z, sx, sy, sz, 0)
+        for ci in 0..16 {
+            if ci < f.name.len() {
+                out.push_byte(f.name.byte(ci))
+            } else {
+                out.push_byte(0)
+            }
+        }
+        for vi in 0..num_verts {
+            if vi < f.verts.len() {
+                let v = f.verts[vi]
+                push_packed_vert(mut out, v.pos, min_x, min_y, min_z, sx, sy, sz, v.normal_idx)
+            } else {
+                push_packed_vert(mut out, vec3_zero(), min_x, min_y, min_z, sx, sy, sz, 0)
+            }
+        }
+    }
+
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn push_packed_vert(
+    mut out: std.bytes.Bytes,
+    p: Vec3,
+    min_x: f64, min_y: f64, min_z: f64,
+    sx: f64, sy: f64, sz: f64,
+    nidx: u8
+) -> () {
+    let bx = clamp_u8_i64(floor_i64((p.x - min_x) / sx + 0.5))
+    let by = clamp_u8_i64(floor_i64((p.y - min_y) / sy + 0.5))
+    let bz = clamp_u8_i64(floor_i64((p.z - min_z) / sz + 0.5))
+    out.push_byte(bx)
+    out.push_byte(by)
+    out.push_byte(bz)
+    out.push_byte(nidx)
+}
+
+// =========================================================================
+// Procedural Fallback MDL Builders (for demo mode / missing pak0.pak)
+// =========================================================================
+
+priv fn append_box_mesh(
+    mut verts: Vec<MdlVert>,
+    mut stverts: Vec<MdlStVert>,
+    mut tris: Vec<MdlTri>,
+    x0: f64, y0: f64, z0: f64,
+    x1: f64, y1: f64, z1: f64,
+    u0: i32, v0: i32, u1: i32, v1: i32
+) -> () {
+    let base = verts.len().to_u16()
+    // 8 corners of an axis-aligned box
+    verts.push(MdlVert { pos: vec3(x0, y0, z0), normal_idx: 120 }) // 0
+    verts.push(MdlVert { pos: vec3(x1, y0, z0), normal_idx: 90 })  // 1
+    verts.push(MdlVert { pos: vec3(x1, y1, z0), normal_idx: 60 })  // 2
+    verts.push(MdlVert { pos: vec3(x0, y1, z0), normal_idx: 100 }) // 3
+    verts.push(MdlVert { pos: vec3(x0, y0, z1), normal_idx: 30 })  // 4
+    verts.push(MdlVert { pos: vec3(x1, y0, z1), normal_idx: 10 })  // 5
+    verts.push(MdlVert { pos: vec3(x1, y1, z1), normal_idx: 20 })  // 6
+    verts.push(MdlVert { pos: vec3(x0, y1, z1), normal_idx: 40 })  // 7
+
+    stverts.push(MdlStVert { onseam: false, s: u0, t: v1 })
+    stverts.push(MdlStVert { onseam: false, s: u1, t: v1 })
+    stverts.push(MdlStVert { onseam: false, s: u1, t: v1 })
+    stverts.push(MdlStVert { onseam: false, s: u0, t: v1 })
+    stverts.push(MdlStVert { onseam: false, s: u0, t: v0 })
+    stverts.push(MdlStVert { onseam: false, s: u1, t: v0 })
+    stverts.push(MdlStVert { onseam: false, s: u1, t: v0 })
+    stverts.push(MdlStVert { onseam: false, s: u0, t: v0 })
+
+    // 12 triangles (outward-facing CCW winding)
+    // +Z top (4, 5, 6, 7)
+    tris.push(MdlTri { faces_front: true, v0: base + 4, v1: base + 5, v2: base + 6 })
+    tris.push(MdlTri { faces_front: true, v0: base + 4, v1: base + 6, v2: base + 7 })
+    // -Z bottom (0, 3, 2, 1)
+    tris.push(MdlTri { faces_front: true, v0: base + 0, v1: base + 3, v2: base + 2 })
+    tris.push(MdlTri { faces_front: true, v0: base + 0, v1: base + 2, v2: base + 1 })
+    // +X front (1, 2, 6, 5)
+    tris.push(MdlTri { faces_front: true, v0: base + 1, v1: base + 2, v2: base + 6 })
+    tris.push(MdlTri { faces_front: true, v0: base + 1, v1: base + 6, v2: base + 5 })
+    // -X back (3, 0, 4, 7)
+    tris.push(MdlTri { faces_front: true, v0: base + 3, v1: base + 0, v2: base + 4 })
+    tris.push(MdlTri { faces_front: true, v0: base + 3, v1: base + 4, v2: base + 7 })
+    // +Y left (2, 3, 7, 6)
+    tris.push(MdlTri { faces_front: true, v0: base + 2, v1: base + 3, v2: base + 7 })
+    tris.push(MdlTri { faces_front: true, v0: base + 2, v1: base + 7, v2: base + 6 })
+    // -Y right (0, 1, 5, 4)
+    tris.push(MdlTri { faces_front: true, v0: base + 0, v1: base + 1, v2: base + 5 })
+    tris.push(MdlTri { faces_front: true, v0: base + 0, v1: base + 5, v2: base + 4 })
+}
+
+priv fn make_frame_with_offset(name: str, base_verts: Vec<MdlVert>, offset: Vec3, pitch_tilt: f64) -> MdlFrame {
+    let cp = det_cos(pitch_tilt)
+    let sp = det_sin(pitch_tilt)
+    let verts: Vec<MdlVert> = Vec.with_capacity<MdlVert>(base_verts.len())
+    let min_x: f64 = 100000.0
+    let min_y: f64 = 100000.0
+    let min_z: f64 = 100000.0
+    let max_x: f64 = -100000.0
+    let max_y: f64 = -100000.0
+    let max_z: f64 = -100000.0
+    for i in 0..base_verts.len() {
+        let v = base_verts[i]
+        let rx = v.pos.x * cp - v.pos.z * sp + offset.x
+        let ry = v.pos.y + offset.y
+        let rz = v.pos.x * sp + v.pos.z * cp + offset.z
+        min_x = min_f64(min_x, rx)
+        min_y = min_f64(min_y, ry)
+        min_z = min_f64(min_z, rz)
+        max_x = max_f64(max_x, rx)
+        max_y = max_f64(max_y, ry)
+        max_z = max_f64(max_z, rz)
+        verts.push(MdlVert { pos: vec3(rx, ry, rz), normal_idx: v.normal_idx })
+    }
+    MdlFrame {
+        name: name.clone()
+        bbox_min: vec3(min_x, min_y, min_z)
+        bbox_max: vec3(max_x, max_y, max_z)
+        verts
+    }
+}
+
+priv fn build_solid_skin(w: u32, h: u32, c_top: u8, c_mid: u8, c_bot: u8, c_stripe: u8) -> Vec<u8> {
+    let sz = w.to_u64() * h.to_u64()
+    let px: Vec<u8> = Vec.with_capacity<u8>(sz)
+    for y in 0..h.to_u64() {
+        for x in 0..w.to_u64() {
+            let col = if y < h.to_u64() / 3 {
+                c_top
+            } else if y < (h.to_u64() * 2) / 3 {
+                c_mid
+            } else {
+                c_bot
+            }
+            let shade = if ((x + y) & 3) == 0 { c_stripe } else { col }
+            px.push(shade)
+        }
+    }
+    px
+}
+
+priv fn finalize_mdl(
+    name: str,
+    w: u32,
+    h: u32,
+    move skin: Vec<u8>,
+    move stverts: Vec<MdlStVert>,
+    move tris: Vec<MdlTri>,
+    move frames: Vec<MdlFrame>,
+    radius: f64
+) -> MdlModel {
+    let nf = frames.len()
+    let fgs: Vec<u64> = Vec.with_capacity<u64>(nf)
+    let fgl: Vec<u64> = Vec.with_capacity<u64>(nf)
+    for i in 0..nf {
+        fgs.push(i)
+        fgl.push(1)
+    }
+    let skins: Vec<Vec<u8>> = []
+    skins.push(move skin)
+    MdlModel {
+        name: name.clone()
+        skin_width: w
+        skin_height: h
+        skins
+        stverts
+        tris
+        frames
+        frame_group_start: fgs
+        frame_group_len: fgl
+        bounding_radius: radius
+        flags: 0
+    }
+}
+
+/// Procedural fallback view shotgun (`progs/v_shot.mdl`), 4 frames (idle + recoil),
+/// sized to match authentic Quake `v_shot.mdl` bounds (`x: -14..21, y: -1.8..1.8, z: -12.3..-6.5`).
+pub fn build_demo_shotgun_mdl() -> MdlModel {
+    let base_verts: Vec<MdlVert> = []
+    let stverts: Vec<MdlStVert> = []
+    let tris: Vec<MdlTri> = []
+    // Slender twin gunmetal barrels
+    append_box_mesh(mut base_verts, mut stverts, mut tris, 6.0, -1.1, -8.6, 21.5, -0.15, -6.8, 2, 2, 28, 12)
+    append_box_mesh(mut base_verts, mut stverts, mut tris, 6.0, 0.15, -8.6, 21.5, 1.1, -6.8, 2, 2, 28, 12)
+    // Receiver & pump grip
+    append_box_mesh(mut base_verts, mut stverts, mut tris, 0.0, -1.4, -10.4, 12.0, 1.4, -8.2, 4, 14, 28, 22)
+    // Dark wooden stock
+    append_box_mesh(mut base_verts, mut stverts, mut tris, -8.0, -1.2, -12.0, 3.0, 1.2, -9.2, 4, 22, 28, 30)
+
+    let frames: Vec<MdlFrame> = []
+    frames.push(make_frame_with_offset("shot0", base_verts, vec3(0.0, 0.0, 0.0), 0.0))
+    frames.push(make_frame_with_offset("shot1", base_verts, vec3(-2.5, 0.0, 1.0), 0.10))
+    frames.push(make_frame_with_offset("shot2", base_verts, vec3(-1.5, 0.0, 0.5), 0.06))
+    frames.push(make_frame_with_offset("shot3", base_verts, vec3(-0.6, 0.0, 0.15), 0.02))
+
+    // Gunmetal grey top, dark bronze mid, dark walnut stock
+    let skin = build_solid_skin(32, 32, 8, 19, 36, 5)
+    finalize_mdl("progs/v_shot.mdl", 32, 32, move skin, move stverts, move tris, move frames, 24.0)
+}
+
+/// Procedural fallback view axe (`progs/v_axe.mdl`), 4 frames (idle + slash),
+/// positioned on right side matching authentic Quake `v_axe.mdl`.
+pub fn build_demo_axe_mdl() -> MdlModel {
+    let base_verts: Vec<MdlVert> = []
+    let stverts: Vec<MdlStVert> = []
+    let tris: Vec<MdlTri> = []
+    // Handle
+    append_box_mesh(mut base_verts, mut stverts, mut tris, 14.0, -8.8, -16.0, 16.5, -7.2, -5.5, 4, 20, 28, 30)
+    // Steel blade
+    append_box_mesh(mut base_verts, mut stverts, mut tris, 14.0, -10.2, -7.5, 20.5, -5.8, -2.5, 2, 2, 28, 12)
+
+    let frames: Vec<MdlFrame> = []
+    frames.push(make_frame_with_offset("axe0", base_verts, vec3(0.0, 0.0, 0.0), 0.0))
+    frames.push(make_frame_with_offset("axe1", base_verts, vec3(-1.5, -1.5, 2.0), 0.20))
+    frames.push(make_frame_with_offset("axe2", base_verts, vec3(3.0, 5.0, -1.5), -0.30))
+    frames.push(make_frame_with_offset("axe3", base_verts, vec3(1.0, 1.5, -0.5), -0.08))
+
+    let skin = build_solid_skin(32, 32, 9, 70, 36, 6)
+    finalize_mdl("progs/v_axe.mdl", 32, 32, move skin, move stverts, move tris, move frames, 22.0)
+}
+
+/// Procedural fallback view rocket launcher (`progs/v_rock.mdl`), 4 frames,
+/// sized to match authentic Quake `v_rock.mdl` bounds (`x: -35..24, y: -3.1..3.2, z: -14.2..-6.8`).
+pub fn build_demo_rocket_mdl() -> MdlModel {
+    let base_verts: Vec<MdlVert> = []
+    let stverts: Vec<MdlStVert> = []
+    let tris: Vec<MdlTri> = []
+    // Main launch tube
+    append_box_mesh(mut base_verts, mut stverts, mut tris, 2.0, -2.0, -11.4, 22.0, 2.0, -7.4, 2, 2, 28, 18)
+    // Muzzle ring
+    append_box_mesh(mut base_verts, mut stverts, mut tris, 20.0, -2.4, -11.8, 23.5, 2.4, -6.9, 2, 18, 28, 30)
+
+    let frames: Vec<MdlFrame> = []
+    frames.push(make_frame_with_offset("rock0", base_verts, vec3(0.0, 0.0, 0.0), 0.0))
+    frames.push(make_frame_with_offset("rock1", base_verts, vec3(-3.5, 0.0, 1.2), 0.12))
+    frames.push(make_frame_with_offset("rock2", base_verts, vec3(-1.8, 0.0, 0.6), 0.06))
+    frames.push(make_frame_with_offset("rock3", base_verts, vec3(-0.7, 0.0, 0.15), 0.02))
+
+    let skin = build_solid_skin(32, 32, 8, 21, 16, 10)
+    finalize_mdl("progs/v_rock.mdl", 32, 32, move skin, move stverts, move tris, move frames, 26.0)
+}
+
+/// Procedural fallback Quake Grunt soldier (`progs/soldier.mdl`), 6 frames (idle, walk1, walk2, attack, pain, death).
+pub fn build_demo_soldier_mdl() -> MdlModel {
+    let base_verts: Vec<MdlVert> = []
+    let stverts: Vec<MdlStVert> = []
+    let tris: Vec<MdlTri> = []
+    // Legs (-24..-4)
+    append_box_mesh(mut base_verts, mut stverts, mut tris, -5.0, -7.0, -24.0, 5.0, -1.0, -4.0, 2, 20, 14, 30)
+    append_box_mesh(mut base_verts, mut stverts, mut tris, -5.0, 1.0, -24.0, 5.0, 7.0, -4.0, 16, 20, 28, 30)
+    // Torso (-4..18)
+    append_box_mesh(mut base_verts, mut stverts, mut tris, -7.0, -9.0, -4.0, 7.0, 9.0, 18.0, 2, 10, 28, 22)
+    // Helmeted head (18..30)
+    append_box_mesh(mut base_verts, mut stverts, mut tris, -5.0, -5.5, 18.0, 6.0, 5.5, 30.0, 4, 2, 26, 10)
+    // Rifle extending +X
+    append_box_mesh(mut base_verts, mut stverts, mut tris, 4.0, -10.0, 6.0, 22.0, -6.5, 10.0, 2, 2, 28, 8)
+
+    let frames: Vec<MdlFrame> = []
+    frames.push(make_frame_with_offset("stand0", base_verts, vec3(0.0, 0.0, 0.0), 0.0))
+    frames.push(make_frame_with_offset("walk1", base_verts, vec3(0.0, 1.5, 1.5), 0.05))
+    frames.push(make_frame_with_offset("walk2", base_verts, vec3(0.0, -1.5, 1.5), -0.05))
+    frames.push(make_frame_with_offset("shoot", base_verts, vec3(-1.5, 0.0, 0.0), 0.12))
+    frames.push(make_frame_with_offset("pain", base_verts, vec3(-2.5, 0.0, -1.5), -0.22))
+    frames.push(make_frame_with_offset("death", base_verts, vec3(-6.0, 0.0, -18.0), -1.35))
+
+    let skin = build_solid_skin(32, 32, 12, 38, 22, 44)
+    finalize_mdl("progs/soldier.mdl", 32, 32, move skin, move stverts, move tris, move frames, 34.0)
+}
+
+/// Procedural fallback item/projectile models:
+/// kind: 0 = health medkit, 1 = armor, 2 = ammo crate, 3 = rocket projectile.
+pub fn build_demo_item_mdl(kind: u8) -> MdlModel {
+    let base_verts: Vec<MdlVert> = []
+    let stverts: Vec<MdlStVert> = []
+    let tris: Vec<MdlTri> = []
+    let name = if kind == 0 {
+        append_box_mesh(mut base_verts, mut stverts, mut tris, -11.0, -11.0, 0.0, 11.0, 11.0, 14.0, 2, 2, 30, 30)
+        "progs/medkit.mdl"
+    } else if kind == 1 {
+        append_box_mesh(mut base_verts, mut stverts, mut tris, -9.0, -10.0, 0.0, 9.0, 10.0, 22.0, 2, 2, 30, 30)
+        "progs/armor.mdl"
+    } else if kind == 2 {
+        append_box_mesh(mut base_verts, mut stverts, mut tris, -10.0, -8.0, 0.0, 10.0, 8.0, 13.0, 2, 2, 30, 30)
+        "progs/ammo.mdl"
+    } else {
+        // Rocket projectile along +X
+        append_box_mesh(mut base_verts, mut stverts, mut tris, -8.0, -2.5, -2.5, 8.0, 2.5, 2.5, 2, 2, 30, 30)
+        append_box_mesh(mut base_verts, mut stverts, mut tris, -10.0, -4.0, -4.0, -4.0, 4.0, 4.0, 2, 16, 30, 30)
+        "progs/missile.mdl"
+    }
+
+    let skin = if kind == 0 {
+        // Cream medkit with red cross
+        let px: Vec<u8> = Vec.with_capacity<u8>(32 * 32)
+        for y in 0..32 {
+            for x in 0..32 {
+                let in_cross = ((x >= 13 && x <= 18) && (y >= 6 && y <= 25)) ||
+                               ((y >= 13 && y <= 18) && (x >= 6 && x <= 25))
+                px.push(if in_cross { 76 } else { 14 })
+            }
+        }
+        px
+    } else if kind == 1 {
+        build_solid_skin(32, 32, 60, 56, 52, 62)
+    } else if kind == 2 {
+        build_solid_skin(32, 32, 46, 40, 36, 106)
+    } else {
+        build_solid_skin(32, 32, 13, 232, 238, 244)
+    }
+
+    let frames: Vec<MdlFrame> = []
+    frames.push(make_frame_with_offset("idle0", base_verts, vec3(0.0, 0.0, 0.0), 0.0))
+    finalize_mdl(name, 32, 32, move skin, move stverts, move tris, move frames, 16.0)
+}

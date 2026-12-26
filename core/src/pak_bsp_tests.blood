@@ -1,0 +1,441 @@
+namespace bloodquake
+
+test "math deterministic trig basis and little-endian readers" {
+    assert abs_f64(det_sin(0.0)) < 0.0001
+    assert abs_f64(det_cos(0.0) - 1.0) < 0.0001
+    assert abs_f64(det_sin(HALF_PI) - 1.0) < 0.0001
+    assert abs_f64(det_cos(HALF_PI)) < 0.0001
+    assert abs_f64(det_sin(PI)) < 0.0001
+    assert abs_f64(det_cos(PI) + 1.0) < 0.0001
+    assert abs_f64(det_atan2(1.0, 1.0) - QUARTER_PI) < 0.0001
+    assert abs_f64(det_atan2(0.0, -1.0) - PI) < 0.0001
+    assert abs_f64(det_sqrt(2.0) - 1.41421356) < 0.0001
+    assert abs_f64(det_sqrt(144.0) - 12.0) < 0.0001
+
+    // Basis conventions: yaw=0 -> +X, yaw=PI/2 -> +Y, positive pitch looks UP (+Z)
+    let b0 = angles_to_basis(0.0, 0.0, 0.0)
+    assert abs_f64(b0.forward.x - 1.0) < 0.0001
+    assert abs_f64(b0.right.y + 1.0) < 0.0001
+    assert abs_f64(b0.up.z - 1.0) < 0.0001
+
+    let b90 = angles_to_basis(HALF_PI, 0.0, 0.0)
+    assert abs_f64(b90.forward.y - 1.0) < 0.0001
+    assert abs_f64(b90.right.x - 1.0) < 0.0001
+    assert abs_f64(b90.up.z - 1.0) < 0.0001
+
+    let bup = angles_to_basis(0.0, 30.0 * DEG_TO_RAD, 0.0)
+    assert bup.forward.z > 0.49 && bup.forward.z < 0.51
+    assert abs_f64(bup.forward.dot(bup.right)) < 0.0001
+    assert abs_f64(bup.forward.dot(bup.up)) < 0.0001
+    assert abs_f64(bup.right.cross(bup.forward).sub(bup.up).len()) < 0.0001
+
+    // Little-endian binary readers & float round-trip
+    let buf = std.bytes.Bytes.new()
+    buf.push_u16_le(65534) // -2 as i16
+    buf.push_u32_le(4294967291) // -5 as i32
+    push_f32_le(mut buf, -12.5)
+    let raw = std.bytes.Bytes.into_vec(move buf)
+    assert read_u16_le(raw, 0) == 65534
+    assert read_i16_le(raw, 0) == -2
+    assert read_i32_le(raw, 2) == -5
+    assert abs_f64(read_f32_le(raw, 6) + 12.5) < 0.0001
+
+    let px = pack_rgba(12, 34, 56, 255)
+    assert unpack_r(px) == 12
+    assert unpack_g(px) == 34
+    assert unpack_b(px) == 56
+    assert unpack_a(px) == 255
+}
+
+test "pak parser list_maps filtering palette colormap and wad2 qpics" {
+    // Reject invalid PAK
+    let bad_ok = try {
+        let _ = parse_pak([1u8, 2u8, 3u8, 4u8])?
+        true
+    } catch {
+        PakError { .. } => false
+    }
+    assert !bad_ok
+
+    // Build custom PAK testing map ordering, b_* filtering, and 16385B colormap
+    let cmap_bytes: Vec<u8> = Vec.with_capacity<u8>(16385)
+    for l in 0..64 {
+        for c in 0..256 {
+            let v: u8 = if c >= 224 { c.to_u8() } else { ((c * (64 - l)) / 64).to_u8() }
+            cmap_bytes.push(v)
+        }
+    }
+    cmap_bytes.push(255) // 16385th trailing byte like authentic pak0.pak!
+
+    let names: Vec<str> = [
+        "maps/e1m2.bsp",
+        "maps/b_bh10.bsp",
+        "maps/b_shell0.bsp",
+        "maps/e1m1.bsp",
+        "maps/start.bsp",
+        "gfx/colormap.lmp"
+    ]
+    let blobs: Vec<Vec<u8>> = []
+    blobs.push([0u8])
+    blobs.push([0u8])
+    blobs.push([0u8])
+    blobs.push([0u8])
+    blobs.push([0u8])
+    blobs.push(move cmap_bytes)
+
+    let pak = parse_pak(encode_pak(names, blobs))?
+    assert pak.find("MAPS\\START.BSP") is .Some(_)
+    let maps = pak.list_maps()
+    assert maps.len() == 3
+    assert maps[0] == "start"
+    assert maps[1] == "e1m1"
+    assert maps[2] == "e1m2"
+
+    let assets = QuakeAssets.from_pak(pak)
+    assert assets.colormap.table.len() == 16384
+    assert shade_index(assets.colormap, 230, 60) == 230 // fullbright preserved
+    assert shade_index(assets.colormap, 100, 32) == 50
+
+    // Synthetic WAD2 with uppercase SBAR QPic (4x2) + raw 16384B CONCHARS
+    let wad = std.bytes.Bytes.new()
+    let sbar_data = std.bytes.Bytes.new()
+    sbar_data.push_u32_le(4)
+    sbar_data.push_u32_le(2)
+    for k in 0..8 {
+        sbar_data.push_byte((10 + k).to_u8())
+    }
+    let sbar_vec = std.bytes.Bytes.into_vec(move sbar_data)
+
+    let con_vec: Vec<u8> = Vec.with_capacity<u8>(16384)
+    for k in 0..16384 {
+        con_vec.push((k & 255).to_u8())
+    }
+
+    let off0: u32 = 12
+    let off1: u32 = off0 + sbar_vec.len().to_u32()
+    let dir_off: u32 = off1 + con_vec.len().to_u32()
+    wad.push_str("WAD2")
+    wad.push_u32_le(2)
+    wad.push_u32_le(dir_off)
+    wad.push_bytes(sbar_vec)
+    wad.push_bytes(con_vec)
+
+    // Entry 0: SBAR (type 0x42)
+    wad.push_u32_le(off0)
+    wad.push_u32_le(sbar_vec.len().to_u32())
+    wad.push_u32_le(sbar_vec.len().to_u32())
+    wad.push_byte(0x42)
+    wad.push_byte(0)
+    wad.push_u16_le(0)
+    let n0 = "SBAR"
+    for i in 0..16 { wad.push_byte(if i < n0.len() { n0.byte(i) } else { 0 }) }
+
+    // Entry 1: CONCHARS (type 0x44, raw 16384 bytes)
+    wad.push_u32_le(off1)
+    wad.push_u32_le(16384)
+    wad.push_u32_le(16384)
+    wad.push_byte(0x44)
+    wad.push_byte(0)
+    wad.push_u16_le(0)
+    let n1 = "CONCHARS"
+    for i in 0..16 { wad.push_byte(if i < n1.len() { n1.byte(i) } else { 0 }) }
+
+    let w2 = parse_wad2(std.bytes.Bytes.into_vec(move wad))?
+    let .Some(sbar) = w2.get_qpic("sbar") else { assert false; return }
+    assert sbar.width == 4 && sbar.height == 2
+    assert sbar.pixels.len() == 8 && sbar.pixels[0] == 10 && sbar.pixels[7] == 17
+
+    let .Some(con) = w2.get_conchars() else { assert false; return }
+    assert con.width == 128 && con.height == 128
+    assert con.pixels.len() == 16384 && con.pixels[42] == 42
+}
+
+test "demo pak bsp29 parsing textures entities winding and lightmaps" {
+    let pak_bytes = build_demo_pak()
+    let pak = parse_pak(pak_bytes)?
+    let maps = pak.list_maps()
+    assert maps.len() == 1 && maps[0] == "demo"
+
+    let assets = QuakeAssets.from_pak(pak)
+    assert assets.palette.rgba.len() == 256
+    assert assets.colormap.table.len() == 16384
+
+    let .Some(bsp_bytes) = pak.get("maps/demo.bsp") else { assert false; return }
+    let bsp = parse_bsp("demo", bsp_bytes)?
+
+    // All 15 lumps populated
+    assert bsp.textures.len() == 8
+    assert bsp.models.len() == 3 // world *0, func_door *1, func_plat *2
+    assert bsp.faces.len() > 30
+    assert bsp.lightmaps.len() > 100
+    assert bsp.leaves.len() == 6 // leaf 0 solid + 5 visleafs
+
+    // Texture flags & 4 mip levels
+    assert bsp.textures[5].name == "sky1" && bsp.textures[5].is_sky && bsp.textures[5].tex_kind == TEX_SKY
+    assert bsp.textures[5].width == 256 && bsp.textures[5].height == 128
+    assert bsp.textures[6].name == "*water1" && bsp.textures[6].is_liquid && bsp.textures[6].tex_kind == TEX_WATER
+    assert bsp.textures[7].name == "*lava1" && bsp.textures[7].is_liquid && bsp.textures[7].tex_kind == TEX_LAVA
+    assert bsp.textures[0].mip1_off == 4096
+    assert bsp.textures[0].mip2_off == 4096 + 1024
+    assert bsp.textures[0].mip3_off == 4096 + 1024 + 256
+
+    // Verify Quake BSP29 CW front-face winding on EVERY face in demo.bsp!
+    for fi in 0..bsp.faces.len() {
+        let f = bsp.faces[fi]
+        assert f.num_edges == 4
+        assert f.lm_w >= 1 && f.lm_h >= 1
+        let fe = f.first_edge.to_u64()
+        let se0 = bsp.surfedges[fe]
+        let se1 = bsp.surfedges[fe + 1]
+        let se2 = bsp.surfedges[fe + 2]
+        let v0 = bsp.vertices[if se0 >= 0 { bsp.edges[se0.to_u64()].v0.to_u64() } else { bsp.edges[(-se0).to_u64()].v1.to_u64() }]
+        let v1 = bsp.vertices[if se1 >= 0 { bsp.edges[se1.to_u64()].v0.to_u64() } else { bsp.edges[(-se1).to_u64()].v1.to_u64() }]
+        let v2 = bsp.vertices[if se2 >= 0 { bsp.edges[se2.to_u64()].v0.to_u64() } else { bsp.edges[(-se2).to_u64()].v1.to_u64() }]
+        let cr = v1.sub(v0).cross(v2.sub(v0))
+        let p = bsp.planes[f.plane_idx.to_u64()]
+        let n = if f.side == 0 { p.normal } else { p.normal.neg() }
+        // Quake BSP29 winding: (v1-v0) x (v2-v0) points opposite face normal
+        assert cr.dot(n) < -0.001
+    }
+
+    // Entities parsed accurately
+    let found_start = false
+    let found_door = false
+    let found_plat = false
+    let found_tele = false
+    let found_monster = false
+    for i in 0..bsp.entities.len() {
+        let e = bsp.entities[i]
+        if e.classname == "info_player_start" {
+            found_start = true
+            assert abs_f64(e.origin.y + 192.0) < 0.1
+            assert abs_f64(e.angle - 90.0) < 0.1
+        } else if e.classname == "func_door" {
+            found_door = true
+            assert e.model_idx == 1
+            assert e.targetname == "main_door"
+            assert e.get_prop("speed") is .Some("100")
+        } else if e.classname == "func_plat" {
+            found_plat = true
+            assert e.model_idx == 2
+            assert abs_f64(e.height - 80.0) < 0.1
+        } else if e.classname == "trigger_teleport" {
+            found_tele = true
+            assert e.target == "tele_dest1"
+        } else if e.classname == "monster_army" {
+            found_monster = true
+        }
+    }
+    assert found_start && found_door && found_plat && found_tele && found_monster
+}
+
+test "pvs rle decompression and leaf visibility" {
+    // Construct a minimal BspMap with 24 visleafs (3 bytes PVS) and RLE-encoded visibility:
+    // Leaf 1 visofs=0: [0x05, 0x00, 0x01, 0x80] -> decompressed [0x05, 0x00, 0x80]
+    // Visible bits: bit 0 (leaf 1), bit 2 (leaf 3), bit 23 (leaf 24).
+    let leaves: Vec<BspLeaf> = []
+    for i in 0..25 {
+        leaves.push(BspLeaf {
+            contents: if i == 0 { CONTENTS_SOLID } else { CONTENTS_EMPTY }
+            visofs: if i == 1 { 0 } else { -1 }
+            min_x: 0
+            min_y: 0
+            min_z: 0
+            max_x: 0
+            max_y: 0
+            max_z: 0
+            first_marksurface: 0
+            num_marksurfaces: 0
+        })
+    }
+    let models: Vec<BspModel> = []
+    models.push(BspModel {
+        mins: vec3_zero()
+        maxs: vec3_zero()
+        origin: vec3_zero()
+        headnode0: 0
+        headnode1: 0
+        headnode2: 0
+        headnode3: 0
+        visleafs: 24
+        first_face: 0
+        num_faces: 0
+    })
+    let bsp = BspMap {
+        name: "pvs_test"
+        entities: []
+        planes: []
+        textures: []
+        vertices: []
+        visibility: [5u8, 0u8, 1u8, 128u8]
+        nodes: []
+        texinfos: []
+        faces: []
+        lightmaps: []
+        clipnodes: []
+        leaves
+        marksurfaces: []
+        edges: []
+        surfedges: []
+        models
+    }
+
+    let pvs = bsp.decompress_pvs(1)
+    assert pvs.len() == 3
+    assert pvs[0] == 5 && pvs[1] == 0 && pvs[2] == 128
+    assert !is_leaf_visible(pvs, 0)
+    assert is_leaf_visible(pvs, 1)
+    assert !is_leaf_visible(pvs, 2)
+    assert is_leaf_visible(pvs, 3)
+    assert !is_leaf_visible(pvs, 10)
+    assert is_leaf_visible(pvs, 24)
+}
+
+test "demo bsp point_contents and hull 0 1 2 collision including moving submodels" {
+    let pak = parse_pak(build_demo_pak())?
+    let .Some(bsp_bytes) = pak.get("maps/demo.bsp") else { assert false; return }
+    let bsp = parse_bsp("demo", bsp_bytes)?
+
+    // Spatial contents classification
+    assert bsp.point_contents(vec3(0.0, -192.0, 24.0)) == CONTENTS_EMPTY
+    assert bsp.point_contents(vec3(-192.0, -32.0, -20.0)) == CONTENTS_WATER
+    assert bsp.point_contents(vec3(192.0, -32.0, -20.0)) == CONTENTS_LAVA
+    assert bsp.point_contents(vec3(0.0, -32.0, 48.0)) == CONTENTS_SOLID // central pillar
+    assert bsp.point_contents(vec3(0.0, 176.0, 48.0)) == CONTENTS_EMPTY // north corridor
+    assert bsp.point_contents(vec3(0.0, 300.0, 48.0)) == CONTENTS_EMPTY // room 2
+    assert bsp.point_contents(vec3(0.0, 432.0, 48.0)) == CONTENTS_SOLID // under raised balcony
+    assert bsp.point_contents(vec3(0.0, 432.0, 140.0)) == CONTENTS_EMPTY // on top of balcony
+
+    // Free trace inside Room 1
+    let tr_free = bsp.trace_hull(1, vec3(0.0, -192.0, 40.0), vec3(0.0, -120.0, 40.0))
+    assert tr_free.fraction > 0.999 && !tr_free.startsolid && tr_free.hit_model == -1
+
+    // West wall collision at X=-256: hull 0 -> ~-256, hull 1 -> ~-240, hull 2 -> ~-224
+    let tr_w0 = bsp.trace_hull(0, vec3(-100.0, -192.0, 40.0), vec3(-300.0, -192.0, 40.0))
+    assert tr_w0.fraction < 1.0 && abs_f64(tr_w0.endpos.x + 256.0) < 0.2 && tr_w0.plane.normal.x > 0.9
+
+    let tr_w1 = bsp.trace_hull(1, vec3(-100.0, -192.0, 40.0), vec3(-300.0, -192.0, 40.0))
+    assert tr_w1.fraction < 1.0 && abs_f64(tr_w1.endpos.x + 240.0) < 0.2 && tr_w1.hit_model == 0
+
+    let tr_w2 = bsp.trace_hull(2, vec3(-100.0, -192.0, 40.0), vec3(-300.0, -192.0, 40.0))
+    assert tr_w2.fraction < 1.0 && abs_f64(tr_w2.endpos.x + 224.0) < 0.2
+
+    // Floor collision (Z=0): player hull 1 stops at Z=+24 with upward normal
+    let tr_fl = bsp.trace_hull(1, vec3(0.0, -192.0, 80.0), vec3(0.0, -192.0, -20.0))
+    assert tr_fl.fraction < 1.0 && abs_f64(tr_fl.endpos.z - 24.0) < 0.2 && tr_fl.plane.normal.z > 0.9
+
+    // Central pillar collision (Y=-64): player hull 1 stops at Y=-80
+    let tr_pil = bsp.trace_hull(1, vec3(0.0, -192.0, 40.0), vec3(0.0, 0.0, 40.0))
+    assert tr_pil.fraction < 1.0 && abs_f64(tr_pil.endpos.y + 80.0) < 0.2 && tr_pil.plane.normal.y < -0.9
+
+    // Submodel *1 (func_door): closed blocks corridor, opened upward lets player pass!
+    let tr_door_closed = bsp.trace_hull_model(1, 1, vec3_zero(), vec3(0.0, 120.0, 40.0), vec3(0.0, 230.0, 40.0))
+    assert tr_door_closed.fraction < 1.0 && tr_door_closed.hit_model == 1 && abs_f64(tr_door_closed.endpos.y - 148.0) < 0.5
+
+    let tr_door_open = bsp.trace_hull_model(1, 1, vec3(0.0, 0.0, 120.0), vec3(0.0, 120.0, 40.0), vec3(0.0, 230.0, 40.0))
+    assert tr_door_open.fraction > 0.999 && tr_door_open.hit_model == -1
+
+    // Submodel *2 (func_plat): top rises from Z=16 (player Z=40) to Z=96 (player Z=120)
+    let tr_plat_lo = bsp.trace_hull_model(2, 1, vec3_zero(), vec3(0.0, 344.0, 140.0), vec3(0.0, 344.0, 10.0))
+    assert tr_plat_lo.fraction < 1.0 && tr_plat_lo.hit_model == 2 && abs_f64(tr_plat_lo.endpos.z - 40.0) < 0.5
+
+    let tr_plat_hi = bsp.trace_hull_model(2, 1, vec3(0.0, 0.0, 80.0), vec3(0.0, 344.0, 180.0), vec3(0.0, 344.0, 10.0))
+    assert tr_plat_hi.fraction < 1.0 && tr_plat_hi.hit_model == 2 && abs_f64(tr_plat_hi.endpos.z - 120.0) < 0.5
+}
+
+test "mdl parser round-trip and group skin/frame unpacking" {
+    let pak = parse_pak(build_demo_pak())?
+    let .Some(shot_bytes) = pak.get("progs/v_shot.mdl") else { assert false; return }
+    let shot = parse_mdl("progs/v_shot.mdl", shot_bytes)?
+    assert shot.skin_width == 32 && shot.skin_height == 32
+    assert shot.skins.len() == 1
+    assert shot.frames.len() == 4
+    assert shot.tris.len() == 48
+    assert shot.stverts.len() == 32
+
+    let .Some(sol_bytes) = pak.get("progs/soldier.mdl") else { assert false; return }
+    let sol = parse_mdl("progs/soldier.mdl", sol_bytes)?
+    assert sol.frames.len() == 6
+    assert sol.frames[0].name == "stand0"
+    assert sol.frames[5].name == "death"
+
+    // Unit-length normals check
+    for idx in 0..162 {
+        let n = mdl_normal(idx.to_u8())
+        assert abs_f64(n.len() - 1.0) < 0.001
+    }
+
+    // Synthetic MDL with skin group (nb=2) + frame group (nb=2)
+    let out = std.bytes.Bytes.new()
+    out.push_str("IDPO")
+    push_i32_le(mut out, 6)
+    push_f32_le(mut out, 2.0)  // scale.x
+    push_f32_le(mut out, 3.0)  // scale.y
+    push_f32_le(mut out, 4.0)  // scale.z
+    push_f32_le(mut out, -10.0) // trans.x
+    push_f32_le(mut out, 5.0)   // trans.y
+    push_f32_le(mut out, 0.0)   // trans.z
+    push_f32_le(mut out, 20.0)  // bounding_radius
+    push_f32_le(mut out, 0.0)
+    push_f32_le(mut out, 0.0)
+    push_f32_le(mut out, 0.0)
+    push_i32_le(mut out, 1) // num_skins = 1 (a group of 2)
+    push_i32_le(mut out, 2) // skin_width
+    push_i32_le(mut out, 2) // skin_height
+    push_i32_le(mut out, 3) // num_verts
+    push_i32_le(mut out, 1) // num_tris
+    push_i32_le(mut out, 1) // num_frames = 1 (a group of 2)
+    push_i32_le(mut out, 0)
+    push_i32_le(mut out, 0)
+    push_f32_le(mut out, 1.0)
+
+    // Skin group: group=1, nb=2, 2 intervals, 2*4 skin bytes
+    push_i32_le(mut out, 1)
+    push_i32_le(mut out, 2)
+    push_f32_le(mut out, 0.1)
+    push_f32_le(mut out, 0.2)
+    out.push_bytes([1u8, 2u8, 3u8, 4u8])
+    out.push_bytes([5u8, 6u8, 7u8, 8u8])
+
+    // 3 stverts
+    for i in 0..3 {
+        push_i32_le(mut out, if i == 0 { 32 } else { 0 })
+        push_i32_le(mut out, i.to_i32())
+        push_i32_le(mut out, 0)
+    }
+    // 1 tri
+    push_i32_le(mut out, 1)
+    push_i32_le(mut out, 0)
+    push_i32_le(mut out, 1)
+    push_i32_le(mut out, 2)
+
+    // Frame group: ftype=1, nb=2, bboxmin(4), bboxmax(4), 2 intervals, 2 subframes
+    push_i32_le(mut out, 1)
+    push_i32_le(mut out, 2)
+    out.push_bytes([0u8, 0u8, 0u8, 0u8])
+    out.push_bytes([10u8, 10u8, 10u8, 0u8])
+    push_f32_le(mut out, 0.1)
+    push_f32_le(mut out, 0.2)
+    for sf in 0..2 {
+        out.push_bytes([0u8, 0u8, 0u8, 0u8])
+        out.push_bytes([10u8, 10u8, 10u8, 0u8])
+        let nm = if sf == 0 { "grp0" } else { "grp1" }
+        for ci in 0..16 { out.push_byte(if ci < nm.len() { nm.byte(ci) } else { 0 }) }
+        // 3 verts: v0=(10,20,30) -> (10*2-10=10, 20*3+5=65, 30*4+0=120)
+        out.push_bytes([(10 + sf).to_u8(), 20u8, 30u8, 7u8])
+        out.push_bytes([0u8, 0u8, 0u8, 1u8])
+        out.push_bytes([5u8, 5u8, 5u8, 2u8])
+    }
+
+    let parsed = parse_mdl("grp_test", std.bytes.Bytes.into_vec(move out))?
+    assert parsed.skins.len() == 2
+    assert parsed.skins[1][0] == 5
+    assert parsed.frames.len() == 2
+    assert parsed.frame_group_start[0] == 0 && parsed.frame_group_len[0] == 2
+    assert parsed.stverts[0].onseam
+    assert abs_f64(parsed.frames[0].verts[0].pos.x - 10.0) < 0.001
+    assert abs_f64(parsed.frames[0].verts[0].pos.y - 65.0) < 0.001
+    assert abs_f64(parsed.frames[0].verts[0].pos.z - 120.0) < 0.001
+    assert parsed.frames[0].verts[0].normal_idx == 7
+    assert abs_f64(parsed.frames[1].verts[0].pos.x - 12.0) < 0.001
+}
