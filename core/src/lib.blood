@@ -1,0 +1,13 @@
+namespace bloodquake
+
+pub fn version() -> str {
+    "0.1.0"
+}
+
+pub fn abi_version() -> u32 {
+    1u32
+}
+
+test "abi version is 1" {
+    assert abi_version() == 1u32
+}

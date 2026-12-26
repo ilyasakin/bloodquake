@@ -1,0 +1,8 @@
+.blood/
+dist/
+assets/*.pak
+web/*.pak
+web/assets/*.pak
+web/*.wasm
+*.ppm
+.DS_Store

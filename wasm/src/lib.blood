@@ -1,0 +1,6 @@
+namespace bloodquake.wasm
+
+@export("bloodquake_abi_version")
+pub fn bloodquake_abi_version() -> u32 {
+    bloodquake.abi_version()
+}

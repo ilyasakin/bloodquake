@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: v0.0.23
+
+jobs:
+  verify:
+    name: Build, Test & Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Install native & Wasm linker toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang gcc curl ca-certificates gnupg lsb-release
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+          CODENAME="$(lsb_release -cs)"
+          echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] https://apt.llvm.org/${CODENAME}/ llvm-toolchain-${CODENAME}-22 main" | sudo tee /etc/apt/sources.list.d/llvm-22.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lld-22
+          wasm-ld-22 --version
+
+      - name: Cache Blood toolchain
+        id: blood-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.blood
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-tar
+
+      - name: Install Blood toolchain
+        if: steps.blood-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          VER="${BLOOD_VERSION#v}"
+          ARCHIVE="$RUNNER_TEMP/blood-${VER}-linux-x86_64.tar.gz"
+          EXPECTED="22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a"
+          curl -fsSL --proto '=https' --proto-redir '=https' --output "$ARCHIVE" \
+            "https://github.com/anomalyco/blood/releases/download/${BLOOD_VERSION}/blood-${VER}-linux-x86_64.tar.gz"
+          ACTUAL="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "Blood archive checksum mismatch: got $ACTUAL expected $EXPECTED" >&2
+            exit 1
+          fi
+          mkdir -p "$HOME/.blood"
+          tar -xzf "$ARCHIVE" -C "$HOME/.blood"
+          rm -f "$ARCHIVE"
+
+      - name: Add Blood to PATH
+        run: |
+          BLOOD_BIN="$(find "$HOME/.blood" -maxdepth 3 -type f -name blood -perm -u+x | head -n 1)"
+          test -n "$BLOOD_BIN"
+          dirname "$BLOOD_BIN" >> "$GITHUB_PATH"
+          "$BLOOD_BIN" --version
+
+      - name: Verify pure caps:[] & zero unsafe invariants
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            for (const f of ["core/package.blood", "wasm/package.blood"]) {
+              const txt = fs.readFileSync(f, "utf8");
+              if (!/caps\s*:\s*\[\s*\]/.test(txt)) {
+                console.error(`FAIL: ${f} must declare caps: []`);
+                process.exit(1);
+              }
+            }
+            const scan = (d) => {
+              for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+                const p = path.join(d, e.name);
+                if (e.isDirectory()) scan(p);
+                else if (e.name.endsWith(".blood")) {
+                  const lines = fs.readFileSync(p, "utf8").split(/\r?\n/);
+                  lines.forEach((l, i) => {
+                    if (/\b(unsafe|std\.Unsafe)\b/.test(l.replace(/\/\/.*$/, ""))) {
+                      console.error(`FAIL: unsafe in ${p}:${i + 1}`);
+                      process.exit(1);
+                    }
+                  });
+                }
+              }
+            };
+            scan("core");
+            scan("wasm");
+            console.log("OK: caps:[] and zero unsafe verified");
+          '
+
+      - name: Blood check, test, and lint
+        run: |
+          blood check
+          blood test
+          blood lint
