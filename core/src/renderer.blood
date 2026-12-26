@@ -186,8 +186,18 @@ priv struct HudPicCache {
     anum_minus: i32
     face: Vec<i32>
     face_p: Vec<i32>
+    face_invis: i32
+    face_invul: i32
+    face_invis_invul: i32
+    face_quad: i32
     armor: Vec<i32>
     ammo: Vec<i32>
+    key_silver: i32
+    key_gold: i32
+    pow_quad: i32
+    pow_invuln: i32
+    pow_invis: i32
+    pow_suit: i32
     conchars: i32
     pics: Vec<QPic>
 }
@@ -215,6 +225,11 @@ pub struct RenderScratch {
     shaded_rgb: Vec<u32>
     pal_valid: bool
     pal_sig: u64
+    tex_anim_valid: bool
+    tex_anim_sig: u64
+    tex_anim_off: Vec<u64>
+    tex_anim_len: Vec<u64>
+    tex_anim_frames: Vec<u64>
     hud_pics: HudPicCache
 }
 
@@ -230,8 +245,18 @@ priv fn empty_hud_pic_cache() -> HudPicCache {
         anum_minus: -1
         face: Vec.filled<i32>(5, -1)
         face_p: Vec.filled<i32>(5, -1)
+        face_invis: -1
+        face_invul: -1
+        face_invis_invul: -1
+        face_quad: -1
         armor: Vec.filled<i32>(3, -1)
         ammo: Vec.filled<i32>(4, -1)
+        key_silver: -1
+        key_gold: -1
+        pow_quad: -1
+        pow_invuln: -1
+        pow_invis: -1
+        pow_suit: -1
         conchars: -1
         pics: []
     }
@@ -273,6 +298,11 @@ pub fn RenderScratch.new() -> RenderScratch {
         shaded_rgb: Vec.filled<u32>(64 * 256, 0)
         pal_valid: false
         pal_sig: 0
+        tex_anim_valid: false
+        tex_anim_sig: 0
+        tex_anim_off: []
+        tex_anim_len: []
+        tex_anim_frames: []
         hud_pics: empty_hud_pic_cache()
     }
 }
@@ -412,9 +442,10 @@ pub fn render_frame(
     }
     let safe_time = if scene.time == scene.time { scene.time } else { 0.0 }
 
-    // 1. Ensure palette/colormap LUTs and WAD2 HUD pic cache are fresh
+    // 1. Ensure palette/colormap LUTs, WAD2 HUD pic cache, and BSP animated texture chains are fresh
     ensure_palette_luts(assets, mut scratch)
     ensure_hud_pic_cache(assets.wad, mut scratch)
+    ensure_tex_anim_cache(bsp, mut scratch)
 
     // 2. Clear 3D viewport (0..VIEW_H) and 1/z depth buffer
     for i in 0..VIEW_PIXELS {
@@ -467,9 +498,10 @@ pub fn render_frame(
         apply_underwater_warp(scene.underwater_contents, safe_time, mut scratch, mut fb)
     }
 
-    // 11. Pain / pickup viewport flash tint
-    if scene.hud.pain_flash > 0.01 || scene.hud.pickup_flash > 0.01 {
-        apply_screen_flash(scene.hud.pain_flash, scene.hud.pickup_flash, mut fb)
+    // 11. Pain / pickup viewport flash tint (plus subtle crimson tint while dead)
+    let eff_pain = if !scene.hud.alive { max_f64(scene.hud.pain_flash, 0.35) } else { scene.hud.pain_flash }
+    if eff_pain > 0.01 || scene.hud.pickup_flash > 0.01 {
+        apply_screen_flash(eff_pain, scene.hud.pickup_flash, mut fb)
     }
 
     // 12. Subtle crosshair & transient HUD message / level label
@@ -644,27 +676,150 @@ priv fn ensure_palette_luts(assets: QuakeAssets, mut scratch: RenderScratch) -> 
         for row in 0..64 {
             let base = row << 8
             for c in 0..256 {
-                let mapped = cm[base + c].to_u64()
-                scratch.shaded_rgb[base + c] = scratch.base_rgb[mapped]
+                if c >= 224 {
+                    // Authentic Quake 1 fullbright palette indices 224..255 stay self-illuminated
+                    scratch.shaded_rgb[base + c] = scratch.base_rgb[c]
+                } else {
+                    let mapped = cm[base + c].to_u64()
+                    scratch.shaded_rgb[base + c] = scratch.base_rgb[mapped]
+                }
             }
         }
     } else {
-        // Fallback linear brightness ramp if colormap is missing/short
+        // Fallback linear brightness ramp if colormap is missing/short (preserving fullbright 224..255)
         for row in 0..64 {
             let base = row << 8
             let scale_i = clamp_i64((64 - row.to_i64()) * 256 / 36, 12, 320)
             for c in 0..256 {
-                let rgb = scratch.base_rgb[c]
-                let r = clamp_u8_i64(((rgb & 255).to_i64() * scale_i) >> 8).to_u32()
-                let g = clamp_u8_i64((((rgb >> 8) & 255).to_i64() * scale_i) >> 8).to_u32()
-                let b = clamp_u8_i64((((rgb >> 16) & 255).to_i64() * scale_i) >> 8).to_u32()
-                scratch.shaded_rgb[base + c] = r | (g << 8) | (b << 16)
+                if c >= 224 {
+                    scratch.shaded_rgb[base + c] = scratch.base_rgb[c]
+                } else {
+                    let rgb = scratch.base_rgb[c]
+                    let r = clamp_u8_i64(((rgb & 255).to_i64() * scale_i) >> 8).to_u32()
+                    let g = clamp_u8_i64((((rgb >> 8) & 255).to_i64() * scale_i) >> 8).to_u32()
+                    let b = clamp_u8_i64((((rgb >> 16) & 255).to_i64() * scale_i) >> 8).to_u32()
+                    scratch.shaded_rgb[base + c] = r | (g << 8) | (b << 16)
+                }
             }
         }
     }
 
     scratch.pal_valid = true
     scratch.pal_sig = sig
+}
+
+priv fn compute_tex_anim_sig(bsp: BspMap) -> u64 {
+    let h = fnv1a_init()
+    h = fnv1a_u32(h, bsp.textures.len().to_u32())
+    h = fnv1a_u32(h, bsp.faces.len().to_u32())
+    for i in 0..bsp.name.len() {
+        h = fnv1a_update(h, bsp.name.byte(i))
+    }
+    for t in bsp.textures {
+        h = fnv1a_update(h, 0)
+        for k in 0..t.name.len() {
+            h = fnv1a_update(h, t.name.byte(k))
+        }
+    }
+    h
+}
+
+priv fn anim_tex_group_slot(name: str) -> (i32, i32) {
+    // Returns (group, slot) where group 0 = '+0'..'9', group 1 = '+a'..'j', or (-1, -1)
+    if name.len() < 2 || name.byte(0) != '+' {
+        return (-1, -1)
+    }
+    let c = to_lower_byte(name.byte(1))
+    if c >= '0' && c <= '9' {
+        return (0, (c - '0').to_i32())
+    }
+    if c >= 'a' && c <= 'j' {
+        return (1, (c - 'a').to_i32())
+    }
+    (-1, -1)
+}
+
+priv fn anim_tex_suffix_eq(a: str, b: str) -> bool {
+    let na = a.len()
+    if na != b.len() || na < 2 {
+        return false
+    }
+    for k in 2..na {
+        if to_lower_byte(a.byte(k)) != to_lower_byte(b.byte(k)) {
+            return false
+        }
+    }
+    true
+}
+
+/// Builds per-texture circular animation chains for Quake `+0..+9` and `+a..+j` sequences.
+priv fn ensure_tex_anim_cache(bsp: BspMap, mut scratch: RenderScratch) -> () {
+    let sig = compute_tex_anim_sig(bsp)
+    if scratch.tex_anim_valid && scratch.tex_anim_sig == sig {
+        return
+    }
+    let n = bsp.textures.len()
+    scratch.tex_anim_off.clear()
+    scratch.tex_anim_len.clear()
+    scratch.tex_anim_frames.clear()
+    let slots = Vec.filled<i64>(10, -1)
+
+    for i in 0..n {
+        let name_i = bsp.textures[i].name
+        let (grp, my_slot) = anim_tex_group_slot(name_i)
+        if grp < 0 {
+            scratch.tex_anim_off.push(0)
+            scratch.tex_anim_len.push(0)
+            continue
+        }
+        for s in 0..10 {
+            slots[s] = -1
+        }
+        for j in 0..n {
+            let name_j = bsp.textures[j].name
+            let (gj, sj) = anim_tex_group_slot(name_j)
+            if gj == grp && sj >= 0 && sj < 10 && anim_tex_suffix_eq(name_i, name_j) {
+                slots[sj.to_u64()] = j.to_i64()
+            }
+        }
+        let off = scratch.tex_anim_frames.len()
+        let count: u64 = 0
+        for step in 0..10 {
+            let s_idx = ((my_slot.to_u64() + step) % 10)
+            let tid = slots[s_idx]
+            if tid >= 0 {
+                scratch.tex_anim_frames.push(tid.to_u64())
+                count += 1
+            }
+        }
+        scratch.tex_anim_off.push(off)
+        scratch.tex_anim_len.push(count)
+    }
+    scratch.tex_anim_valid = true
+    scratch.tex_anim_sig = sig
+}
+
+/// Resolves an animated Quake BSP texture (`+0..+9` or `+a..+j`) at 5 Hz (`floor(time * 5)`).
+pub fn resolve_animated_tex(tex_idx: u64, time: f64, scratch: RenderScratch) -> u64 {
+    if tex_idx >= scratch.tex_anim_len.len() {
+        return tex_idx
+    }
+    let seq_len = scratch.tex_anim_len[tex_idx]
+    if seq_len <= 1 {
+        return tex_idx
+    }
+    let safe_t = if time == time { time } else { 0.0 }
+    let step = mod_pos_i64(floor_i64(safe_t * 5.0), seq_len.to_i64())
+    let off = scratch.tex_anim_off[tex_idx]
+    if off + step < scratch.tex_anim_frames.len() {
+        scratch.tex_anim_frames[off + step]
+    } else {
+        tex_idx
+    }
+}
+
+priv fn is_invisible_bsp_tex(name: str) -> bool {
+    name == "clip" || name == "trigger" || name == "nodraw" || name == "skip" || name == "hint"
 }
 
 priv fn add_cached_pic(wad: Wad2, upper: str, lower: str, mut pics: Vec<QPic>) -> i32 {
@@ -710,6 +865,10 @@ priv fn ensure_hud_pic_cache(wad: Wad2, mut scratch: RenderScratch) -> () {
         hc.face[f] = add_cached_pic(wad, "FACE$idx", "face$idx", mut pics)
         hc.face_p[f] = add_cached_pic(wad, "FACE_P$idx", "face_p$idx", mut pics)
     }
+    hc.face_invis = add_cached_pic(wad, "FACE_INVIS", "face_invis", mut pics)
+    hc.face_invul = add_cached_pic(wad, "FACE_INVUL2", "face_invul2", mut pics)
+    hc.face_invis_invul = add_cached_pic(wad, "FACE_INV2", "face_inv2", mut pics)
+    hc.face_quad = add_cached_pic(wad, "FACE_QUAD", "face_quad", mut pics)
     hc.armor[0] = add_cached_pic(wad, "SB_ARMOR1", "sb_armor1", mut pics)
     hc.armor[1] = add_cached_pic(wad, "SB_ARMOR2", "sb_armor2", mut pics)
     hc.armor[2] = add_cached_pic(wad, "SB_ARMOR3", "sb_armor3", mut pics)
@@ -717,6 +876,12 @@ priv fn ensure_hud_pic_cache(wad: Wad2, mut scratch: RenderScratch) -> () {
     hc.ammo[1] = add_cached_pic(wad, "SB_NAILS", "sb_nails", mut pics)
     hc.ammo[2] = add_cached_pic(wad, "SB_ROCKET", "sb_rocket", mut pics)
     hc.ammo[3] = add_cached_pic(wad, "SB_CELLS", "sb_cells", mut pics)
+    hc.key_silver = add_cached_pic(wad, "SB_KEY1", "sb_key1", mut pics)
+    hc.key_gold = add_cached_pic(wad, "SB_KEY2", "sb_key2", mut pics)
+    hc.pow_quad = add_cached_pic(wad, "SB_QUAD", "sb_quad", mut pics)
+    hc.pow_invuln = add_cached_pic(wad, "SB_INVULN", "sb_invuln", mut pics)
+    hc.pow_invis = add_cached_pic(wad, "SB_INVIS", "sb_invis", mut pics)
+    hc.pow_suit = add_cached_pic(wad, "SB_SUIT", "sb_suit", mut pics)
 
     if wad.get_conchars() is .Some(cc) {
         hc.conchars = pics.len().to_i32()
@@ -894,8 +1059,16 @@ priv fn render_bsp_face(
     let ti = bsp.texinfos[ti_idx]
     let tex_idx_i = ti.miptex
     let has_tex = tex_idx_i >= 0 && tex_idx_i.to_u64() < bsp.textures.len()
-    let is_sky = has_tex && bsp.textures[tex_idx_i.to_u64()].is_sky
-    let is_liquid = has_tex && bsp.textures[tex_idx_i.to_u64()].is_liquid
+    let tex_idx: u64 = if has_tex {
+        resolve_animated_tex(tex_idx_i.to_u64(), cam.time, scratch)
+    } else {
+        0
+    }
+    if has_tex && is_invisible_bsp_tex(bsp.textures[tex_idx].name) {
+        return
+    }
+    let is_sky = has_tex && bsp.textures[tex_idx].is_sky
+    let is_liquid = has_tex && bsp.textures[tex_idx].is_liquid
 
     // Build camera-space polygon from surfedges
     scratch.clip_a.clear()
@@ -978,11 +1151,11 @@ priv fn render_bsp_face(
         let v1 = scratch.proj_verts[i]
         let v2 = scratch.proj_verts[i + 1]
         if is_sky {
-            raster_tri_sky(bsp.textures[tex_idx_i.to_u64()], v0, v1, v2, cam, mut scratch, mut fb)
+            raster_tri_sky(bsp.textures[tex_idx], v0, v1, v2, cam, mut scratch, mut fb)
         } else if is_liquid {
-            raster_tri_liquid(bsp.textures[tex_idx_i.to_u64()], v0, v1, v2, cam.time, mut scratch, mut fb)
+            raster_tri_liquid(bsp.textures[tex_idx], v0, v1, v2, cam.time, mut scratch, mut fb)
         } else if has_tex {
-            raster_tri_bsp(bsp.textures[tex_idx_i.to_u64()], face, has_lm, v0, v1, v2, mut scratch, mut fb)
+            raster_tri_bsp(bsp.textures[tex_idx], face, has_lm, v0, v1, v2, mut scratch, mut fb)
         } else {
             raster_tri_flat(v0, v1, v2, 110, 104, 96, mut scratch, mut fb)
         }
@@ -1209,7 +1382,7 @@ priv fn raster_tri_bsp(
         let iz_short: f64 = 0.0
         let uoz_short: f64 = 0.0
         let voz_short: f64 = 0.0
-        if py < v1.sy && dy_top > 0.0001 {
+        if (py < v1.sy || dy_bot <= 0.0001) && dy_top > 0.0001 {
             let t_s = clamp_f64((py - v0.sy) / dy_top, 0.0, 1.0)
             x_short = v0.sx + (v1.sx - v0.sx) * t_s
             iz_short = v0.inv_z + (v1.inv_z - v0.inv_z) * t_s
@@ -1420,7 +1593,7 @@ priv fn raster_tri_liquid(
         let iz_short: f64 = 0.0
         let uoz_short: f64 = 0.0
         let voz_short: f64 = 0.0
-        if py < v1.sy && dy_top > 0.0001 {
+        if (py < v1.sy || dy_bot <= 0.0001) && dy_top > 0.0001 {
             let t_s = clamp_f64((py - v0.sy) / dy_top, 0.0, 1.0)
             x_short = v0.sx + (v1.sx - v0.sx) * t_s
             iz_short = v0.inv_z + (v1.inv_z - v0.inv_z) * t_s
@@ -1563,7 +1736,7 @@ priv fn raster_tri_sky(
 
         let x_short: f64 = 0.0
         let iz_short: f64 = 0.0
-        if py < v1.sy && dy_top > 0.0001 {
+        if (py < v1.sy || dy_bot <= 0.0001) && dy_top > 0.0001 {
             let t_s = clamp_f64((py - v0.sy) / dy_top, 0.0, 1.0)
             x_short = v0.sx + (v1.sx - v0.sx) * t_s
             iz_short = v0.inv_z + (v1.inv_z - v0.inv_z) * t_s
@@ -1603,8 +1776,8 @@ priv fn raster_tri_sky(
         while x < x1 {
             let rem = x1 - x
             let seg = if rem > SPAN_SUBDIV { SPAN_SUBDIV } else { rem }
-            let x_end_col = if x + seg < SCREEN_W { x + seg } else { SCREEN_W - 1 }
-            let (su_next, sv_next) = sky_uv_at(base_dx, base_dy, base_dz, cam.right, scratch.col_kx[x_end_col])
+            let kx_end = scratch.col_kx[x] + seg.to_f64() / PROJ_X
+            let (su_next, sv_next) = sky_uv_at(base_dx, base_dy, base_dz, cam.right, kx_end)
 
             let inv_seg = 1.0 / seg.to_f64()
             let u_fp = floor_i64(su_cur * 65536.0)
@@ -1709,7 +1882,7 @@ priv fn raster_tri_flat(
 
         let x_short: f64 = 0.0
         let iz_short: f64 = 0.0
-        if py < v1.sy && dy_top > 0.0001 {
+        if (py < v1.sy || dy_bot <= 0.0001) && dy_top > 0.0001 {
             let t_s = clamp_f64((py - v0.sy) / dy_top, 0.0, 1.0)
             x_short = v0.sx + (v1.sx - v0.sx) * t_s
             iz_short = v0.inv_z + (v1.inv_z - v0.inv_z) * t_s
@@ -1769,8 +1942,25 @@ priv fn render_world_entity(
         return
     }
 
+    let frame_idx = ent.frame % mdl.frames.len()
+    let skin_idx = ent.skin % mdl.skins.len()
+    let frame = mdl.frames[frame_idx]
+    let skin = mdl.skins[skin_idx]
+    let sw = mdl.skin_width.to_u64()
+    let sh = mdl.skin_height.to_u64()
+    if sw == 0 || sh == 0 || skin.len() < sw * sh {
+        return
+    }
+
     let scale = if ent.scale > 0.01 { ent.scale } else { 1.0 }
-    let radius = max_f64(mdl.bounding_radius * scale, 32.0)
+    let max_coord = max_f64(
+        max_f64(abs_f64(frame.bbox_min.x), abs_f64(frame.bbox_max.x)),
+        max_f64(
+            max_f64(abs_f64(frame.bbox_min.y), abs_f64(frame.bbox_max.y)),
+            max_f64(abs_f64(frame.bbox_min.z), abs_f64(frame.bbox_max.z))
+        )
+    )
+    let radius = max_f64(max_f64(mdl.bounding_radius, max_coord * 1.75) * scale, 48.0)
     // Frustum sphere check
     let rel = ent.origin.sub(cam.pos)
     let cz_center = rel.dot(cam.fwd)
@@ -1783,16 +1973,6 @@ priv fn render_world_entity(
         return
     }
     if abs_f64(cy_center) - radius > cz_center * TOP_SLOPE + radius {
-        return
-    }
-
-    let frame_idx = ent.frame % mdl.frames.len()
-    let skin_idx = ent.skin % mdl.skins.len()
-    let frame = mdl.frames[frame_idx]
-    let skin = mdl.skins[skin_idx]
-    let sw = mdl.skin_width.to_u64()
-    let sh = mdl.skin_height.to_u64()
-    if sw == 0 || sh == 0 || skin.len() < sw * sh {
         return
     }
 
@@ -2035,7 +2215,7 @@ priv fn raster_tri_mdl(
         let uoz_short: f64 = 0.0
         let voz_short: f64 = 0.0
         let sh_short: f64 = 0.0
-        if py < v1.sy && dy_top > 0.0001 {
+        if (py < v1.sy || dy_bot <= 0.0001) && dy_top > 0.0001 {
             let t_s = clamp_f64((py - v0.sy) / dy_top, 0.0, 1.0)
             x_short = v0.sx + (v1.sx - v0.sx) * t_s
             iz_short = v0.inv_z + (v1.inv_z - v0.inv_z) * t_s
@@ -2263,6 +2443,9 @@ priv fn draw_crosshair(mut fb: Framebuffer) -> () {
 }
 
 priv fn draw_viewport_overlays(hud: HudState, scratch: RenderScratch, mut fb: Framebuffer) -> () {
+    // Active keys & powerups strip at bottom-left just above status bar (Silver/Gold keys + Quad/Pent/Ring/Suit)
+    draw_item_icons(hud.items_mask, scratch, mut fb)
+
     // Compact weapon slot strip [1..5] at bottom-right just above status bar
     let bx: u64 = 246
     let by: u64 = VIEW_H - 11
@@ -2285,18 +2468,218 @@ priv fn draw_viewport_overlays(hud: HudState, scratch: RenderScratch, mut fb: Fr
         }
     }
 
-    // Subtle level name in top-left corner
+    // Subtle level name in top-left corner with darkened backing for legibility
     if !hud.level_name.is_empty() {
-        draw_hud_text(5, 4, hud.level_name, scratch, 212, 184, 120, mut fb)
+        let cw: u64 = if scratch.hud_pics.conchars >= 0 { 8 } else { 5 }
+        let ch_h: u64 = if scratch.hud_pics.conchars >= 0 { 8 } else { 5 }
+        let lw = min_u64(hud.level_name.len() * cw, SCREEN_W - 12)
+        darken_rect(3, 2, lw + 4, ch_h + 4, 150, mut fb)
+        draw_hud_text_styled(5, 4, hud.level_name, scratch, false, 212, 184, 120, mut fb)
     }
 
-    // Transient centered pickup/trigger message
-    if hud.message_timer > 0.0 && !hud.message.is_empty() {
-        let char_w: u64 = if scratch.hud_pics.conchars >= 0 { 8 } else { 5 }
-        let msg_w = min_u64(hud.message.len() * char_w, SCREEN_W - 8)
-        let mx = (SCREEN_W - msg_w) / 2
-        draw_hud_text(mx, 16, hud.message, scratch, 248, 224, 148, mut fb)
+    // Transient centered status message (key needed, secret found, level name, pickups)
+    if hud.alive && hud.message_timer > 0.0 && !hud.message.is_empty() {
+        draw_centered_message_box(hud.message, 18, scratch, true, 248, 224, 148, mut fb)
     }
+
+    // Clean persistent death prompt when player is dead
+    if !hud.alive {
+        darken_rect(36, 56, 248, 48, 96, mut fb)
+        draw_rect_outline(36, 56, 248, 48, 186, 48, 36, mut fb)
+        draw_centered_line("YOU DIED", 66, scratch, true, 242, 86, 68, mut fb)
+        draw_centered_line("PRESS FIRE OR SPACE", 82, scratch, false, 240, 224, 188, mut fb)
+        draw_centered_line("TO RESPAWN", 92, scratch, false, 220, 196, 156, mut fb)
+    }
+}
+
+priv fn draw_item_icons(items_mask: u32, scratch: RenderScratch, mut fb: Framebuffer) -> () {
+    if items_mask == 0 {
+        return
+    }
+    let hc = scratch.hud_pics
+    let x: i64 = 4
+    let y: i64 = VIEW_H_I64 - 18
+
+    if (items_mask & ITEM_KEY_SILVER) != 0 {
+        draw_item_slot(hc, hc.key_silver, x, y, 'S', 184, 210, 232, scratch.base_rgb, mut fb)
+        x += 18
+    }
+    if (items_mask & ITEM_KEY_GOLD) != 0 {
+        draw_item_slot(hc, hc.key_gold, x, y, 'G', 246, 204, 72, scratch.base_rgb, mut fb)
+        x += 18
+    }
+    if (items_mask & ITEM_QUAD) != 0 {
+        draw_item_slot(hc, hc.pow_quad, x, y, 'Q', 96, 178, 248, scratch.base_rgb, mut fb)
+        x += 18
+    }
+    if (items_mask & ITEM_INVULN) != 0 {
+        draw_item_slot(hc, hc.pow_invuln, x, y, 'P', 238, 84, 64, scratch.base_rgb, mut fb)
+        x += 18
+    }
+    if (items_mask & ITEM_INVIS) != 0 {
+        draw_item_slot(hc, hc.pow_invis, x, y, 'R', 228, 192, 112, scratch.base_rgb, mut fb)
+        x += 18
+    }
+    if (items_mask & ITEM_SUIT) != 0 {
+        draw_item_slot(hc, hc.pow_suit, x, y, 'B', 96, 214, 108, scratch.base_rgb, mut fb)
+    }
+}
+
+priv fn draw_item_slot(
+    hc: HudPicCache,
+    pic_id: i32,
+    x: i64,
+    y: i64,
+    fallback_ch: u8,
+    r: u8,
+    g: u8,
+    b: u8,
+    base_rgb: Vec<u32>,
+    mut fb: Framebuffer
+) -> () {
+    if pic_id >= 0 && pic_id.to_u64() < hc.pics.len() {
+        blit_qpic_id(hc, pic_id, x, y, base_rgb, mut fb)
+        return
+    }
+    let ux = x.to_u64()
+    let uy = y.to_u64()
+    draw_rect(ux, uy, 16, 16, 36, 32, 28, mut fb)
+    draw_rect_outline(ux, uy, 16, 16, r, g, b, mut fb)
+    draw_glyph_3x5(ux + 6, uy + 5, fallback_ch, r, g, b, mut fb)
+}
+
+priv fn darken_rect(x: u64, y: u64, w: u64, h: u64, keep_256: i64, mut fb: Framebuffer) -> () {
+    let x1 = min_u64(x + w, SCREEN_W)
+    let y1 = min_u64(y + h, SCREEN_H)
+    for py in y..y1 {
+        let row = py * SCREEN_W
+        for px in x..x1 {
+            let p = (row + px) * 4
+            fb.rgba[p] = ((fb.rgba[p].to_i64() * keep_256) >> 8).to_u8()
+            fb.rgba[p + 1] = ((fb.rgba[p + 1].to_i64() * keep_256) >> 8).to_u8()
+            fb.rgba[p + 2] = ((fb.rgba[p + 2].to_i64() * keep_256) >> 8).to_u8()
+        }
+    }
+}
+
+priv fn draw_centered_line(
+    line: str,
+    y: u64,
+    scratch: RenderScratch,
+    gold: bool,
+    r: u8,
+    g: u8,
+    b: u8,
+    mut fb: Framebuffer
+) -> () {
+    let char_w: u64 = if scratch.hud_pics.conchars >= 0 { 8 } else { 5 }
+    let w = min_u64(line.len() * char_w, SCREEN_W - 8)
+    let x = (SCREEN_W - w) / 2
+    draw_hud_text_styled(x, y, line, scratch, gold, r, g, b, mut fb)
+}
+
+priv fn draw_centered_message_box(
+    msg: str,
+    top_y: u64,
+    scratch: RenderScratch,
+    gold: bool,
+    r: u8,
+    g: u8,
+    b: u8,
+    mut fb: Framebuffer
+) -> () {
+    let use_cc = scratch.hud_pics.conchars >= 0
+    let char_w: u64 = if use_cc { 8 } else { 5 }
+    let line_h: u64 = if use_cc { 10 } else { 7 }
+    let max_chars: u64 = if use_cc { 36 } else { 56 }
+
+    // Split into up to 3 wrapped lines on word boundaries
+    let lines: Vec<str> = []
+    let start: u64 = 0
+    let n = msg.len()
+    while start < n && lines.len() < 3 {
+        while start < n && msg.byte(start) == ' ' {
+            start += 1
+        }
+        if start >= n {
+            break
+        }
+        let rem = n - start
+        if rem <= max_chars || lines.len() == 2 {
+            let end = min_u64(start + max_chars, n)
+            lines.push(msg[start..end].clone())
+            start = end
+        } else {
+            let split = start + max_chars
+            let found_sp = split
+            let k = split
+            while k > start {
+                if msg.byte(k) == ' ' {
+                    found_sp = k
+                    break
+                }
+                k -= 1
+            }
+            let end = if found_sp > start { found_sp } else { split }
+            lines.push(msg[start..end].clone())
+            start = end
+        }
+    }
+    if lines.is_empty() {
+        return
+    }
+
+    let max_len: u64 = 0
+    for ln in lines {
+        if ln.len() > max_len {
+            max_len = ln.len()
+        }
+    }
+    let box_w = min_u64(max_len * char_w + 10, SCREEN_W - 8)
+    let box_h = lines.len() * line_h + 6
+    let box_x = (SCREEN_W - box_w) / 2
+    darken_rect(box_x, top_y - 3, box_w, box_h, 112, mut fb)
+    draw_rect_outline(box_x, top_y - 3, box_w, box_h, 134, 102, 62, mut fb)
+
+    let cy = top_y
+    for ln in lines {
+        draw_centered_line(ln, cy, scratch, gold, r, g, b, mut fb)
+        cy += line_h
+    }
+}
+
+priv fn pick_ranger_face(hud: HudState, hc: HudPicCache) -> i32 {
+    // Authentic Quake 1 Sbar_DrawFace priority: invis+invul -> quad -> invis -> invul -> health/pain tier
+    let has_invis = (hud.items_mask & ITEM_INVIS) != 0
+    let has_invul = (hud.items_mask & ITEM_INVULN) != 0
+    let has_quad = (hud.items_mask & ITEM_QUAD) != 0
+    if has_invis && has_invul && hc.face_invis_invul >= 0 {
+        return hc.face_invis_invul
+    }
+    if has_quad && hc.face_quad >= 0 {
+        return hc.face_quad
+    }
+    if has_invis && hc.face_invis >= 0 {
+        return hc.face_invis
+    }
+    if has_invul && hc.face_invul >= 0 {
+        return hc.face_invul
+    }
+
+    let health_clamped = clamp_i64(hud.health.to_i64(), 0, 999)
+    let f_idx: u64 = if health_clamped >= 80 {
+        0
+    } else if health_clamped >= 60 {
+        1
+    } else if health_clamped >= 40 {
+        2
+    } else if health_clamped >= 20 {
+        3
+    } else {
+        4
+    }
+    let face_pid = if hud.pain_flash > 0.1 || !hud.alive { hc.face_p[f_idx] } else { hc.face[f_idx] }
+    if face_pid >= 0 { face_pid } else { hc.face[f_idx] }
 }
 
 priv fn draw_status_bar(hud: HudState, scratch: RenderScratch, mut fb: Framebuffer) -> () {
@@ -2318,21 +2701,9 @@ priv fn draw_status_bar(hud: HudState, scratch: RenderScratch, mut fb: Framebuff
         }
         draw_qpic_num(hc, max_i64(hud.armor.to_i64(), 0), 24, VIEW_H_I64, hud.armor <= 25 && hud.armor > 0, scratch.base_rgb, mut fb)
 
-        // Ranger face at (112, 176): FACE1 (idx 0) = healthy 80..100, FACE5 (idx 4) = critical <20
+        // Ranger face at (112, 176): powerup overrides + FACE1..5 / FACE_P1..5
         let health_clamped = clamp_i64(hud.health.to_i64(), 0, 999)
-        let f_idx: u64 = if health_clamped >= 80 {
-            0
-        } else if health_clamped >= 60 {
-            1
-        } else if health_clamped >= 40 {
-            2
-        } else if health_clamped >= 20 {
-            3
-        } else {
-            4
-        }
-        let face_pid = if hud.pain_flash > 0.1 || !hud.alive { hc.face_p[f_idx] } else { hc.face[f_idx] }
-        let final_face = if face_pid >= 0 { face_pid } else { hc.face[f_idx] }
+        let final_face = pick_ranger_face(hud, hc)
         blit_qpic_id(hc, final_face, 112, VIEW_H_I64, scratch.base_rgb, mut fb)
 
         // Health 3-digit value at (136, 176)
@@ -2390,6 +2761,10 @@ priv fn draw_status_bar(hud: HudState, scratch: RenderScratch, mut fb: Framebuff
     } else {
         (164, 158, 148)
     }
+    if hud.armor > 0 {
+        draw_rect(76, 182, 14, 12, ar / 2, ag / 2, ab / 2, mut fb)
+        draw_rect_outline(76, 182, 14, 12, ar, ag, ab, mut fb)
+    }
     draw_num_large(12, 188, max_i64(hud.armor.to_i64(), 0), ar, ag, ab, mut fb)
 
     // Health panel + Ranger visor badge
@@ -2405,8 +2780,19 @@ priv fn draw_status_bar(hud: HudState, scratch: RenderScratch, mut fb: Framebuff
     let (hr, hg, hb): (u8, u8, u8) = if disp_hp <= 25 { (238, 66, 52) } else { (240, 214, 142) }
     draw_num_large(138, 188, disp_hp, hr, hg, hb, mut fb)
 
-    // Ammo panel
-    draw_text_3x5(226, 180, "AMMO", 184, 152, 108, mut fb)
+    // Ammo panel (matching active weapon type)
+    let ammo_label = if hud.active_weapon == 2 || hud.active_weapon == 3 {
+        "SHELLS"
+    } else if hud.active_weapon == 4 {
+        "NAILS"
+    } else if hud.active_weapon == 5 {
+        "ROCKETS"
+    } else if hud.active_weapon >= 6 {
+        "CELLS"
+    } else {
+        "MELEE"
+    }
+    draw_text_3x5(226, 180, ammo_label, 184, 152, 108, mut fb)
     if hud.ammo >= 0 {
         let (mr, mg, mb): (u8, u8, u8) = if hud.ammo <= 10 { (238, 66, 52) } else { (240, 214, 142) }
         draw_num_large(228, 188, hud.ammo.to_i64(), mr, mg, mb, mut fb)
@@ -2482,11 +2868,12 @@ priv fn draw_qpic_num(
     blit_qpic_id(hc, id2, x + 48, y, base_rgb, mut fb)
 }
 
-priv fn draw_hud_text(
+priv fn draw_hud_text_styled(
     x: u64,
     y: u64,
     text: str,
     scratch: RenderScratch,
+    gold: bool,
     r: u8,
     g: u8,
     b: u8,
@@ -2499,7 +2886,8 @@ priv fn draw_hud_text(
             let cx = x
             for i in 0..text.len() {
                 if cx + 8 > SCREEN_W { break }
-                let ch = text.byte(i).to_u64()
+                let raw_ch = text.byte(i).to_u64()
+                let ch = if gold && raw_ch >= 32 && raw_ch < 127 { raw_ch | 128 } else { raw_ch }
                 let cell_x = (ch & 15) * 8
                 let cell_y = ((ch >> 4) & 15) * 8
                 for py in 0..8 {

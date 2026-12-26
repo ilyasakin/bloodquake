@@ -33,6 +33,17 @@ export const BTN = Object.freeze({
 
 const STATUS_CAP = 16384;
 const MAPLIST_CAP = 8192;
+const MAX_DYNAMIC_BUF = 2 * 1024 * 1024;
+
+function normalizeBytes(input) {
+  if (!input) return null;
+  if (input instanceof Uint8Array) return input;
+  if (input instanceof ArrayBuffer) return new Uint8Array(input);
+  if (ArrayBuffer.isView(input)) {
+    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  }
+  throw new TypeError('Expected Uint8Array, ArrayBuffer, or null for PAK data');
+}
 
 export class BloodQuakeWasm {
   constructor(instance) {
@@ -91,6 +102,30 @@ export class BloodQuakeWasm {
     }
   }
 
+  _readDynamicString(fn, scratchPtr, scratchCap, scratchViewName) {
+    const n = fn(this.handle, scratchPtr, scratchCap) | 0;
+    if (n >= 0) {
+      this._syncViews();
+      return this.dec.decode(this[scratchViewName].subarray(0, n));
+    }
+    const needed = -n;
+    if (needed <= scratchCap || needed > MAX_DYNAMIC_BUF) {
+      throw new Error(`Wasm string export failed (${n})`);
+    }
+    let tmpPtr = 0;
+    try {
+      tmpPtr = this.e.blood_alloc(needed, 8) >>> 0;
+      if (tmpPtr === 0) throw new Error(`Wasm allocation failed (${needed} bytes)`);
+      const m = fn(this.handle, tmpPtr, needed) | 0;
+      if (m < 0) throw new Error(`Wasm string export retry failed (${m})`);
+      return this.dec.decode(new Uint8Array(this.e.memory.buffer, tmpPtr, m));
+    } finally {
+      if (tmpPtr !== 0) {
+        this.e.blood_free(tmpPtr, needed);
+      }
+    }
+  }
+
   isActive() {
     return this.handle !== 0n;
   }
@@ -100,15 +135,16 @@ export class BloodQuakeWasm {
    * (or built-in deterministic demo map when null/empty). Atomic on error.
    */
   init(pakBytes = null) {
+    const bytes = normalizeBytes(pakBytes);
     const prevHandle = this.handle;
     let pakPtr = 0;
     let pakLen = 0;
     try {
-      if (pakBytes && pakBytes.length > 0) {
-        pakLen = pakBytes.length;
+      if (bytes && bytes.length > 0) {
+        pakLen = bytes.length;
         pakPtr = this.e.blood_alloc(pakLen, 16) >>> 0;
         if (pakPtr === 0) throw new Error('Wasm allocation failed for PAK buffer');
-        new Uint8Array(this.e.memory.buffer, pakPtr, pakLen).set(pakBytes);
+        new Uint8Array(this.e.memory.buffer, pakPtr, pakLen).set(bytes);
       }
       const h = this.e.bq_init(pakPtr, pakLen);
       if (h === 0n) {
@@ -136,14 +172,15 @@ export class BloodQuakeWasm {
     if (this.handle === 0n) {
       return this.init(pakBytes);
     }
+    const bytes = normalizeBytes(pakBytes);
     let pakPtr = 0;
     let pakLen = 0;
     try {
-      if (pakBytes && pakBytes.length > 0) {
-        pakLen = pakBytes.length;
+      if (bytes && bytes.length > 0) {
+        pakLen = bytes.length;
         pakPtr = this.e.blood_alloc(pakLen, 16) >>> 0;
         if (pakPtr === 0) throw new Error('Wasm allocation failed for PAK buffer');
-        new Uint8Array(this.e.memory.buffer, pakPtr, pakLen).set(pakBytes);
+        new Uint8Array(this.e.memory.buffer, pakPtr, pakLen).set(bytes);
       }
       const rc = this.e.bq_load_pak(this.handle, pakPtr, pakLen) | 0;
       if (rc < 0) {
@@ -189,11 +226,14 @@ export class BloodQuakeWasm {
 
   getMapList() {
     if (this.handle === 0n) return [];
-    const n = this.e.bq_map_list(this.handle, this.mapListPtr, MAPLIST_CAP) | 0;
-    if (n <= 0) return [];
-    this._syncViews();
-    const raw = this.dec.decode(this._mapListView.subarray(0, n));
     try {
+      const raw = this._readDynamicString(
+        (h, ptr, cap) => this.e.bq_map_list(h, ptr, cap),
+        this.mapListPtr,
+        MAPLIST_CAP,
+        '_mapListView',
+      );
+      if (!raw) return [];
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed) ? parsed : [];
     } catch (_) {
@@ -268,12 +308,12 @@ export class BloodQuakeWasm {
 
   status() {
     if (this.handle === 0n) throw new Error('No active bloodquake engine handle');
-    const n = this.e.bq_status_json(this.handle, this.statusPtr, STATUS_CAP) | 0;
-    if (n < 0) {
-      throw new Error(`bq_status_json failed (${n})`);
-    }
-    this._syncViews();
-    const raw = this.dec.decode(this._statusView.subarray(0, n));
+    const raw = this._readDynamicString(
+      (h, ptr, cap) => this.e.bq_status_json(h, ptr, cap),
+      this.statusPtr,
+      STATUS_CAP,
+      '_statusView',
+    );
     const parsed = JSON.parse(raw);
     const hashMatch = raw.match(/"frame_hash":(\d+)/);
     parsed.frame_hash_exact = hashMatch ? BigInt(hashMatch[1]) : 0n;

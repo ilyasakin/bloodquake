@@ -177,25 +177,46 @@ priv struct PlayInputState {
     hold_look_up: u32
     hold_look_down: u32
     hold_run: u32
+    hold_fire: u32
     tap_buttons: u32
     weapon_slot: u8
     cycle_map: bool
+    restart_map: bool
     quit: bool
+}
+
+priv fn clear_play_holds(mut st: PlayInputState) -> () {
+    st.hold_fwd = 0
+    st.hold_back = 0
+    st.hold_left = 0
+    st.hold_right = 0
+    st.hold_turn_left = 0
+    st.hold_turn_right = 0
+    st.hold_look_up = 0
+    st.hold_look_down = 0
+    st.hold_run = 0
+    st.hold_fire = 0
+    st.tap_buttons = 0
+    st.weapon_slot = 0
 }
 
 priv fn apply_arrow_code(mut st: PlayInputState, code: u8, shifted: bool) -> () {
     if code == 'A' {
-        st.hold_look_up = 3
-        if shifted { st.hold_run = 3 }
+        st.hold_look_up = 4
+        st.hold_look_down = 0
+        if shifted { st.hold_run = 4 }
     } else if code == 'B' {
-        st.hold_look_down = 3
-        if shifted { st.hold_run = 3 }
+        st.hold_look_down = 4
+        st.hold_look_up = 0
+        if shifted { st.hold_run = 4 }
     } else if code == 'C' {
-        st.hold_turn_right = 3
-        if shifted { st.hold_run = 3 }
+        st.hold_turn_right = 4
+        st.hold_turn_left = 0
+        if shifted { st.hold_run = 4 }
     } else if code == 'D' {
-        st.hold_turn_left = 3
-        if shifted { st.hold_run = 3 }
+        st.hold_turn_left = 4
+        st.hold_turn_right = 0
+        if shifted { st.hold_run = 4 }
     }
 }
 
@@ -245,26 +266,30 @@ priv fn parse_terminal_bytes(bytes: [u8], mut st: PlayInputState) -> () {
                 i += 2
                 continue
             }
-        } else if b == 'w' { st.hold_fwd = 5 }
-        else if b == 'W' { st.hold_fwd = 5; st.hold_run = 5 }
-        else if b == 's' { st.hold_back = 5 }
-        else if b == 'S' { st.hold_back = 5; st.hold_run = 5 }
-        else if b == 'a' { st.hold_left = 5 }
-        else if b == 'A' { st.hold_left = 5; st.hold_run = 5 }
-        else if b == 'd' { st.hold_right = 5 }
-        else if b == 'D' { st.hold_right = 5; st.hold_run = 5 }
-        else if b == 'j' || b == 'J' { st.hold_turn_left = 4 }
-        else if b == 'l' || b == 'L' { st.hold_turn_right = 4 }
-        else if b == 'i' || b == 'I' { st.hold_look_up = 3 }
-        else if b == 'k' || b == 'K' { st.hold_look_down = 3 }
+        } else if b == 'w' { st.hold_fwd = 6; st.hold_back = 0 }
+        else if b == 'W' { st.hold_fwd = 6; st.hold_back = 0; st.hold_run = 6 }
+        else if b == 's' { st.hold_back = 6; st.hold_fwd = 0 }
+        else if b == 'S' { st.hold_back = 6; st.hold_fwd = 0; st.hold_run = 6 }
+        else if b == 'a' { st.hold_left = 6; st.hold_right = 0 }
+        else if b == 'A' { st.hold_left = 6; st.hold_right = 0; st.hold_run = 6 }
+        else if b == 'd' { st.hold_right = 6; st.hold_left = 0 }
+        else if b == 'D' { st.hold_right = 6; st.hold_left = 0; st.hold_run = 6 }
+        else if b == 'j' || b == 'J' { st.hold_turn_left = 4; st.hold_turn_right = 0 }
+        else if b == 'l' || b == 'L' { st.hold_turn_right = 4; st.hold_turn_left = 0 }
+        else if b == 'i' || b == 'I' { st.hold_look_up = 4; st.hold_look_down = 0 }
+        else if b == 'k' || b == 'K' { st.hold_look_down = 4; st.hold_look_up = 0 }
         else if b == ' ' { st.tap_buttons = st.tap_buttons | bloodquake.BTN_JUMP }
         else if b == 'e' || b == 'E' { st.tap_buttons = st.tap_buttons | bloodquake.BTN_USE }
-        else if b == 'f' || b == 'F' || b == '\r' || b == '\n' { st.tap_buttons = st.tap_buttons | bloodquake.BTN_FIRE }
+        else if b == 'f' || b == 'F' || b == '\r' || b == '\n' {
+            st.tap_buttons = st.tap_buttons | bloodquake.BTN_FIRE
+            st.hold_fire = 2
+        }
         else if b == '1' { st.weapon_slot = 1 }
         else if b == '2' { st.weapon_slot = 2 }
         else if b == '3' { st.weapon_slot = 3 }
         else if b == '4' { st.weapon_slot = 4 }
         else if b == '5' { st.weapon_slot = 5 }
+        else if b == 'r' || b == 'R' { st.restart_map = true }
         else if b == 'm' || b == 'M' || b == '\t' { st.cycle_map = true }
         i += 1
     }
@@ -317,8 +342,9 @@ priv fn run_play_mode(
         _ => ?
     }
 
-    let is_tty = std.sys.Stdio.is_tty(0)
-    let saved_mode: Option<std.sys.TtyMode> = if is_tty {
+    let in_is_tty = std.sys.Stdio.is_tty(0)
+    let out_is_tty = std.sys.Stdio.is_tty(1)
+    let saved_mode: Option<std.sys.TtyMode> = if in_is_tty {
         let fd0 = std.os.from_raw(0)
         let m: Option<std.sys.TtyMode> = try {
             .Some(std.sys.Tty.raw_mode(fd0)?)
@@ -365,7 +391,7 @@ priv fn run_play_mode(
         }
     }
 
-    if is_tty {
+    if out_is_tty {
         alt_screen_entered = try {
             std.sys.Stdio.write_out("\x1b[?1049h\x1b[?25l\x1b[2J")?
             true
@@ -393,7 +419,7 @@ priv fn run_play_mode(
     let events: Vec<std.sys.PollEvent> = Vec.with_capacity(8)
     let inbuf = std.bytes.Bytes.with_capacity(128)
     let outbuf = std.bytes.Bytes.with_capacity(131072)
-    let status_buf = std.bytes.Bytes.with_capacity(192)
+    let status_buf = std.bytes.Bytes.with_capacity(256)
 
     let input = PlayInputState {
         hold_fwd: 0
@@ -405,9 +431,11 @@ priv fn run_play_mode(
         hold_look_up: 0
         hold_look_down: 0
         hold_run: 0
+        hold_fire: 0
         tap_buttons: 0
         weapon_slot: 0
         cycle_map: false
+        restart_map: false
         quit: false
     }
 
@@ -425,7 +453,7 @@ priv fn run_play_mode(
             break
         }
 
-        let tsize: (u64, u64) = if is_tty { query_term_size() } else { (80, 25) }
+        let tsize: (u64, u64) = if out_is_tty { query_term_size() } else { (80, 25) }
         let (raw_cols, raw_rows) = tsize
         let safe_cols = if raw_cols == 0 { 80 } else { raw_cols }
         let safe_rows = if raw_rows == 0 { 25 } else { raw_rows }
@@ -438,10 +466,10 @@ priv fn run_play_mode(
 
         eng.render()
         let raw_ansi = render_ansi_halfblock_sized(eng.fb_rgba(), draw_cols, draw_rows)
-        let ansi = if is_tty { raw_ansi.replace("\n", "\r\n") } else { raw_ansi }
+        let ansi = if out_is_tty { raw_ansi.replace("\n", "\r\n") } else { raw_ansi }
         let st = eng.status()
         outbuf.clear()
-        if is_tty {
+        if out_is_tty {
             if resized {
                 outbuf.push_str("\x1b[2J\x1b[H")
             } else {
@@ -453,8 +481,12 @@ priv fn run_play_mode(
         status_buf.clear()
         status_buf.push_str(" BLOODQUAKE | ")
         status_buf.push_str(st.map_name)
-        status_buf.push_str(" | HP:")
-        status_buf.push_i64(st.health.to_i64())
+        if !st.alive {
+            status_buf.push_str(" | DEAD (Space/R)")
+        } else {
+            status_buf.push_str(" | HP:")
+            status_buf.push_i64(st.health.to_i64())
+        }
         status_buf.push_str(" ARM:")
         status_buf.push_i64(st.armor.to_i64())
         status_buf.push_str(" AMMO:")
@@ -465,7 +497,12 @@ priv fn run_play_mode(
         status_buf.push_u64(st.kills.to_u64())
         status_buf.push_byte('/')
         status_buf.push_u64(st.total_monsters.to_u64())
-        status_buf.push_str(" | WASD Arrows/IJKL Space:Jump F:Fire E:Use 1-5:Wpn M:Map Q/Esc:Quit ")
+        if !st.message.is_empty() {
+            status_buf.push_str(" | ")
+            status_buf.push_str(st.message)
+        } else {
+            status_buf.push_str(" | WASD Arrows/IJKL Space:Jump F:Fire E:Use 1-5:Wpn M:Map Q/Esc:Quit ")
+        }
         let status_line = status_buf.to_str() ?? ""
         outbuf.push_str("\x1b[7m")
         push_truncated_ascii(mut outbuf, status_line, safe_cols)
@@ -480,6 +517,7 @@ priv fn run_play_mode(
         input.tap_buttons = 0
         input.weapon_slot = 0
         input.cycle_map = false
+        input.restart_map = false
         if poll_registered {
             let elapsed = std.sys.Clock.now() - tick_start
             let wait_ns = if elapsed < frame_ns { frame_ns - elapsed } else { 0 }
@@ -491,7 +529,7 @@ priv fn run_play_mode(
             if nready > 0 {
                 inbuf.clear()
                 let nread = try {
-                    std.sys.Stdio.read_in_max(mut inbuf, 64)?
+                    std.sys.Stdio.read_in_max(mut inbuf, 128)?
                 } catch {
                     std.sys.IoError { .. } => 0
                 }
@@ -522,7 +560,7 @@ priv fn run_play_mode(
         } else {
             inbuf.clear()
             let nread = try {
-                std.sys.Stdio.read_in_max(mut inbuf, 64)?
+                std.sys.Stdio.read_in_max(mut inbuf, 128)?
             } catch {
                 std.sys.IoError { .. } => 0
             }
@@ -541,7 +579,20 @@ priv fn run_play_mode(
         }
 
         if input.cycle_map {
+            clear_play_holds(mut input)
             cycle_engine_map(mut eng)
+            continue
+        }
+
+        if input.restart_map && !st.alive {
+            clear_play_holds(mut input)
+            let cur_map = eng.bsp.name.clone()
+            let _ = try {
+                eng.load_map(cur_map)?
+                true
+            } catch {
+                bloodquake.PakError { .. } => false
+            }
             continue
         }
 
@@ -551,14 +602,15 @@ priv fn run_play_mode(
         if input.hold_left > 0 { buttons = buttons | bloodquake.BTN_LEFT; input.hold_left -= 1 }
         if input.hold_right > 0 { buttons = buttons | bloodquake.BTN_RIGHT; input.hold_right -= 1 }
         if input.hold_run > 0 { buttons = buttons | bloodquake.BTN_RUN; input.hold_run -= 1 }
+        if input.hold_fire > 0 { buttons = buttons | bloodquake.BTN_FIRE; input.hold_fire -= 1 }
 
         let yaw_mrad: i32 = 0
-        if input.hold_turn_left > 0 { yaw_mrad += 45; input.hold_turn_left -= 1 }
-        if input.hold_turn_right > 0 { yaw_mrad -= 45; input.hold_turn_right -= 1 }
+        if input.hold_turn_left > 0 { yaw_mrad += 42; input.hold_turn_left -= 1 }
+        if input.hold_turn_right > 0 { yaw_mrad -= 42; input.hold_turn_right -= 1 }
 
         let pitch_mrad: i32 = 0
-        if input.hold_look_up > 0 { pitch_mrad -= 30; input.hold_look_up -= 1 }
-        if input.hold_look_down > 0 { pitch_mrad += 30; input.hold_look_down -= 1 }
+        if input.hold_look_up > 0 { pitch_mrad -= 28; input.hold_look_up -= 1 }
+        if input.hold_look_down > 0 { pitch_mrad += 28; input.hold_look_down -= 1 }
 
         eng.set_input(buttons, 0, 0, yaw_mrad, pitch_mrad, input.weapon_slot)
         eng.step_ms(bloodquake.FIXED_DT_MS)

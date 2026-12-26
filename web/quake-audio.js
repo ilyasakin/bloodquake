@@ -3,12 +3,16 @@
  * Pure ES module, zero dependencies — works in both Browser (WebAudio) and Node.js (parsing/tests).
  *
  * Features:
- *  1. Direct Quake 1 `PACK` (.pak) archive reader extracting all `sound/*.wav` lumps.
- *  2. Pure-JS RIFF/WAVE PCM decoder (8-bit unsigned & 16-bit signed, mono/stereo, 11025/22050/44100 Hz)
- *     so authentic Quake 1 11kHz 8-bit WAVs decode reliably in every browser & Node.js.
- *  3. Spatial stereo panning (`StereoPannerNode`) + volume scaling per SFX event.
- *  4. Procedural Quake-style WebAudio synth SFX fallback for every sound ID when running in demo mode
- *     without a `.pak` file, plus a subtle dark industrial gothic ambient drone.
+ *  1. Direct Quake 1 `PACK` (.pak) archive reader extracting all `sound/*.wav` lumps
+ *     completely independently of `AudioContext` (works before or after user gesture).
+ *  2. Pure-JS RIFF/WAVE PCM decoder handling arbitrary chunk order (`fmt `, `LIST`,
+ *     `cue `, `smpl`, `fact`, `data`, etc.), 8-bit unsigned & 16-bit signed PCM, mono/stereo,
+ *     11025/22050/44100 Hz — decodes synchronously into WebAudio `AudioBuffer` with zero latency.
+ *  3. Gesture-safe first-click unlock (`AudioContext` is NEVER created outside a user gesture),
+ *     silent-buffer hardware kick, automatic `resume()` retry, and short-TTL pending SFX queue so
+ *     sounds triggered on the very first click play the instant CoreAudio/WebAudio starts running.
+ *  4. Master gain + `DynamicsCompressorNode` headroom limiter + `StereoPannerNode` spatial pan.
+ *  5. Procedural Quake-style WebAudio synth SFX fallback for every sound ID + dark ambient drone.
  */
 
 export const SFX_ID = Object.freeze({
@@ -41,9 +45,13 @@ export const SFX_ID = Object.freeze({
   DEMON_SIGHT: 27,
   WATER_ENTER: 28,
   LAVA_BURN: 29,
+  SECRET: 30,
+  KEY_PICKUP: 31,
+  DOOR_LOCKED: 32,
+  POWERUP: 33,
 });
 
-/** Canonical pak0.pak WAV lookup paths (with fallbacks) matching core/src/game.blood SFX IDs 1..29. */
+/** Canonical pak0.pak WAV lookup paths (with fallbacks) matching core/src/game.blood SFX IDs 1..33. */
 export const SFX_PATHS = Object.freeze({
   1: ['weapons/ax1.wav', 'player/axhit2.wav'],
   2: ['weapons/guncock.wav'],
@@ -74,7 +82,27 @@ export const SFX_PATHS = Object.freeze({
   27: ['demon/sight2.wav', 'demon/dland2.wav'],
   28: ['player/inh2o.wav', 'misc/h2ohit1.wav', 'player/h2ojump.wav'],
   29: ['player/lburn1.wav', 'player/lburn2.wav', 'player/pain1.wav'],
+  30: ['misc/secret.wav', 'misc/talk.wav'],
+  31: ['misc/medkey.wav', 'misc/runekey.wav'],
+  32: ['doors/medtry.wav', 'doors/basetry.wav', 'doors/runetry.wav'],
+  33: ['items/damage.wav', 'items/protect.wav', 'items/inv1.wav'],
 });
+
+function toUint8Array(input) {
+  if (!input) return null;
+  if (input instanceof Uint8Array) return input;
+  if (input instanceof ArrayBuffer) return new Uint8Array(input);
+  if (ArrayBuffer.isView(input)) {
+    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  }
+  return null;
+}
+
+function nowMs() {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
 
 function readU16LE(bytes, off) {
   return bytes[off] | (bytes[off + 1] << 8);
@@ -98,7 +126,8 @@ function readAscii(bytes, off, len) {
  * Parses a Quake 1 `PACK` archive and extracts all `sound/*.wav` entries.
  * Keys in the returned `Map` are lowercase paths relative to `sound/` (e.g. `weapons/guncock.wav`).
  */
-export function parsePakAudioLumps(pakBytes) {
+export function parsePakAudioLumps(pakInput) {
+  const pakBytes = toUint8Array(pakInput);
   const wavs = new Map();
   if (!pakBytes || pakBytes.length < 12) {
     return { wavs, entryCount: 0 };
@@ -128,10 +157,12 @@ export function parsePakAudioLumps(pakBytes) {
 }
 
 /**
- * Pure-JS RIFF/WAVE PCM decoder supporting 8-bit unsigned and 16-bit signed PCM (mono/stereo).
- * Returns `{ sampleRate, channels, frames, data: Float32Array[] }` or `null` if unsupported.
+ * Pure-JS RIFF/WAVE PCM decoder supporting arbitrary RIFF chunk order (`fmt `, `LIST`,
+ * `cue `, `smpl`, `fact`, `data`, etc.), 8-bit unsigned and 16-bit signed PCM (mono/stereo).
+ * Returns `{ sampleRate, channels, bitsPerSample, frames, data: Float32Array[] }` or `null`.
  */
-export function decodeWavPcm(wavBytes) {
+export function decodeWavPcm(wavInput) {
+  const wavBytes = toUint8Array(wavInput);
   if (!wavBytes || wavBytes.length < 44) return null;
   if (readAscii(wavBytes, 0, 4) !== 'RIFF' || readAscii(wavBytes, 8, 4) !== 'WAVE') {
     return null;
@@ -141,6 +172,7 @@ export function decodeWavPcm(wavBytes) {
   let channels = 0;
   let sampleRate = 0;
   let bitsPerSample = 0;
+  let hasFmt = false;
   let dataOff = -1;
   let dataLen = 0;
 
@@ -149,21 +181,33 @@ export function decodeWavPcm(wavBytes) {
     const id = readAscii(wavBytes, off, 4);
     const chunkSize = readU32LE(wavBytes, off + 4);
     const payload = off + 8;
+
     if (id === 'fmt ' && chunkSize >= 16 && payload + 16 <= wavBytes.length) {
       audioFormat = readU16LE(wavBytes, payload);
       channels = readU16LE(wavBytes, payload + 2);
       sampleRate = readU32LE(wavBytes, payload + 4);
       bitsPerSample = readU16LE(wavBytes, payload + 14);
-    } else if (id === 'data') {
+      // Handle WAVE_FORMAT_EXTENSIBLE (0xFFFE) with PCM subformat GUID (0x0001)
+      if (audioFormat === 0xfffe && chunkSize >= 40 && payload + 26 <= wavBytes.length) {
+        const subFormat = readU16LE(wavBytes, payload + 24);
+        if (subFormat === 1) audioFormat = 1;
+      }
+      hasFmt = true;
+    } else if (id === 'data' && dataOff < 0) {
       dataOff = payload;
       dataLen = Math.min(chunkSize, Math.max(0, wavBytes.length - payload));
-      break;
     }
-    off = payload + chunkSize + (chunkSize & 1);
+
+    if (hasFmt && dataOff >= 0) break;
+
+    const padded = chunkSize + (chunkSize & 1);
+    const nextOff = payload + padded;
+    if (nextOff <= off) break;
+    off = nextOff;
   }
 
-  if (audioFormat !== 1 || channels < 1 || channels > 2) return null;
-  if (sampleRate < 4000 || sampleRate > 96000) return null;
+  if (!hasFmt || audioFormat !== 1 || channels < 1 || channels > 2) return null;
+  if (sampleRate < 4000 || sampleRate > 192000) return null;
   if (bitsPerSample !== 8 && bitsPerSample !== 16) return null;
   if (dataOff < 0 || dataLen === 0) return null;
 
@@ -196,37 +240,96 @@ export function decodeWavPcm(wavBytes) {
     }
   }
 
-  return { sampleRate, channels, frames, data: chData };
+  return { sampleRate, channels, bitsPerSample, frames, data: chData };
 }
+
+function createResampledBuffer(ctx, pcm) {
+  try {
+    const ab = ctx.createBuffer(pcm.channels, pcm.frames, pcm.sampleRate);
+    for (let c = 0; c < pcm.channels; c++) {
+      if (typeof ab.copyToChannel === 'function') {
+        ab.copyToChannel(pcm.data[c], c);
+      } else {
+        ab.getChannelData(c).set(pcm.data[c]);
+      }
+    }
+    return ab;
+  } catch (_) {
+    // Fallback linear resample to ctx.sampleRate if host rejects an unusual WAV sample rate
+    const targetRate = ctx.sampleRate || 44100;
+    const ratio = targetRate / pcm.sampleRate;
+    const outFrames = Math.max(1, Math.round(pcm.frames * ratio));
+    const ab = ctx.createBuffer(pcm.channels, outFrames, targetRate);
+    for (let c = 0; c < pcm.channels; c++) {
+      const src = pcm.data[c];
+      const dst = ab.getChannelData(c);
+      for (let i = 0; i < outFrames; i++) {
+        const pos = i / ratio;
+        const i0 = Math.min(pcm.frames - 1, Math.floor(pos));
+        const i1 = Math.min(pcm.frames - 1, i0 + 1);
+        const frac = pos - i0;
+        dst[i] = src[i0] + (src[i1] - src[i0]) * frac;
+      }
+    }
+    return ab;
+  }
+}
+
+const PENDING_SFX_MAX = 8;
+const PENDING_SFX_TTL_MS = 600;
 
 export class QuakeAudio {
   constructor(options = {}) {
     this.onStateChange = options.onStateChange || null;
     this.ctx = null;
+    this.compressor = null;
     this.masterGain = null;
     this.sfxGain = null;
     this.ambientGain = null;
     this.noiseBuffer = null;
 
+    this.masterVolume = typeof options.masterVolume === 'number'
+      ? Math.max(0, Math.min(1, options.masterVolume))
+      : 0.85;
     this.sfxMuted = false;
     this.ambientMuted = false;
     this.rawWavs = new Map();
     this.decodedBuffers = new Map();
     this.lastPlayedMs = new Map();
 
+    this._pendingSfx = [];
+    this._kicked = false;
     this._ambientStarted = false;
     this._ambientNodes = [];
-    this._ambientTimer = null;
   }
 
   _ensureContext() {
     if (this.ctx) return this.ctx;
     const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
     if (!AudioCtx) return null;
-    this.ctx = new AudioCtx();
+
+    try {
+      this.ctx = new AudioCtx({ latencyHint: 'interactive' });
+    } catch (_) {
+      this.ctx = new AudioCtx();
+    }
+
     this.masterGain = this.ctx.createGain();
-    this.masterGain.gain.value = 0.85;
-    this.masterGain.connect(this.ctx.destination);
+    this.masterGain.gain.value = this.masterVolume;
+
+    // Master limiter / dynamics compressor prevents clipping on rapid shotgun/rocket/door bursts
+    if (typeof this.ctx.createDynamicsCompressor === 'function') {
+      this.compressor = this.ctx.createDynamicsCompressor();
+      this.compressor.threshold.value = -10;
+      this.compressor.knee.value = 16;
+      this.compressor.ratio.value = 8;
+      this.compressor.attack.value = 0.002;
+      this.compressor.release.value = 0.12;
+      this.masterGain.connect(this.compressor);
+      this.compressor.connect(this.ctx.destination);
+    } else {
+      this.masterGain.connect(this.ctx.destination);
+    }
 
     this.sfxGain = this.ctx.createGain();
     this.sfxGain.gain.value = this.sfxMuted ? 0 : 0.9;
@@ -236,8 +339,8 @@ export class QuakeAudio {
     this.ambientGain.gain.value = this.ambientMuted ? 0 : 0.22;
     this.ambientGain.connect(this.masterGain);
 
-    // Pre-build 2s white noise buffer for procedural explosions/shotguns/water
-    const sr = this.ctx.sampleRate;
+    // Pre-build 2s deterministic white noise buffer for procedural explosions/shotguns/water
+    const sr = this.ctx.sampleRate || 44100;
     const buf = this.ctx.createBuffer(1, sr * 2, sr);
     const ch = buf.getChannelData(0);
     let seed = 0x1337beef;
@@ -248,66 +351,172 @@ export class QuakeAudio {
     this.noiseBuffer = buf;
 
     this.ctx.addEventListener?.('statechange', () => {
-      if (this.ctx?.state === 'running') this._startAmbient();
+      if (this.ctx?.state === 'running') {
+        this._onContextRunning();
+      }
       this.onStateChange?.();
     });
     return this.ctx;
+  }
+
+  _kickHardware(ctx) {
+    if (this._kicked || !ctx || !this.masterGain) return;
+    this._kicked = true;
+    try {
+      const silent = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = silent;
+      src.connect(this.masterGain);
+      src.start(0);
+    } catch (_) {
+      this._kicked = false;
+    }
+  }
+
+  _prewarmPakBuffers() {
+    if (!this.ctx || this.rawWavs.size === 0) return;
+    for (const key of Object.keys(SFX_PATHS)) {
+      const id = Number(key);
+      if (!this.decodedBuffers.has(id)) {
+        this._getPakBuffer(id);
+      }
+    }
+  }
+
+  _flushPendingSfx() {
+    if (this._pendingSfx.length === 0) return;
+    if (!this.ctx || this.ctx.state !== 'running') return;
+    const queued = this._pendingSfx;
+    this._pendingSfx = [];
+    const tNow = nowMs();
+    for (let i = 0; i < queued.length; i++) {
+      const ev = queued[i];
+      if (tNow - ev.ts <= PENDING_SFX_TTL_MS) {
+        this._dispatchSfx(ev.id, ev.vol, ev.pan);
+      }
+    }
+  }
+
+  _onContextRunning() {
+    this._startAmbient();
+    this._prewarmPakBuffers();
+    this._flushPendingSfx();
   }
 
   isUnlocked() {
     return Boolean(this.ctx && this.ctx.state === 'running');
   }
 
+  /**
+   * Must be called synchronously inside a real user gesture (`pointerdown`, `mousedown`,
+   * `click`, `touchstart`, `keydown`) before any `await`.
+   */
   unlock() {
     const ctx = this._ensureContext();
     if (!ctx) return;
-    if (ctx.state === 'suspended') {
-      ctx.resume().then(() => {
-        this._startAmbient();
-        this.onStateChange?.();
-      }).catch(() => {});
-    } else if (ctx.state === 'running') {
-      this._startAmbient();
+
+    this._kickHardware(ctx);
+
+    if (ctx.state !== 'running') {
+      try {
+        const res = ctx.resume();
+        if (res && typeof res.then === 'function') {
+          res.then(() => {
+            if (this.ctx?.state === 'running') {
+              this._onContextRunning();
+            }
+            this.onStateChange?.();
+          }).catch(() => {});
+        }
+      } catch (_) {
+        // Will retry on next user gesture
+      }
+    } else {
+      this._onContextRunning();
     }
+
     this.onStateChange?.();
   }
 
+  /**
+   * Parses and stores raw PAK WAV slices independent of `AudioContext`.
+   * Works identically whether called BEFORE or AFTER `unlock()`.
+   */
   loadPak(pakBytes) {
     this.decodedBuffers.clear();
-    if (!pakBytes || pakBytes.length === 0) {
+    const bytes = toUint8Array(pakBytes);
+    if (!bytes || bytes.length === 0) {
       this.rawWavs = new Map();
       return { wavCount: 0 };
     }
-    const { wavs } = parsePakAudioLumps(pakBytes);
+    const { wavs } = parsePakAudioLumps(bytes);
     this.rawWavs = wavs;
+    if (this.ctx) {
+      this._prewarmPakBuffers();
+    }
     return { wavCount: wavs.size };
   }
 
   getStats() {
     return {
       wavLumps: this.rawWavs.size,
+      decodedCount: this.decodedBuffers.size,
+      masterVolume: this.masterVolume,
       sfxMuted: this.sfxMuted,
       ambientMuted: this.ambientMuted,
       unlocked: this.isUnlocked(),
+      state: this.ctx ? this.ctx.state : 'uninitialized',
     };
   }
 
-  toggleSfxMute() {
-    this.sfxMuted = !this.sfxMuted;
+  setMasterVolume(vol) {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(vol) ? vol : 0.85));
+    this.masterVolume = clamped;
+    if (this.masterGain && this.ctx) {
+      if (typeof this.masterGain.gain.setTargetAtTime === 'function') {
+        this.masterGain.gain.setTargetAtTime(clamped, this.ctx.currentTime, 0.015);
+      } else {
+        this.masterGain.gain.value = clamped;
+      }
+    }
+    this.onStateChange?.();
+    return this.masterVolume;
+  }
+
+  setSfxMuted(muted) {
+    this.sfxMuted = Boolean(muted);
     if (this.sfxGain && this.ctx) {
-      this.sfxGain.gain.setTargetAtTime(this.sfxMuted ? 0 : 0.9, this.ctx.currentTime, 0.015);
+      const target = this.sfxMuted ? 0 : 0.9;
+      if (typeof this.sfxGain.gain.setTargetAtTime === 'function') {
+        this.sfxGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.015);
+      } else {
+        this.sfxGain.gain.value = target;
+      }
     }
     this.onStateChange?.();
     return this.sfxMuted;
   }
 
-  toggleAmbientMute() {
-    this.ambientMuted = !this.ambientMuted;
+  toggleSfxMute() {
+    return this.setSfxMuted(!this.sfxMuted);
+  }
+
+  setAmbientMuted(muted) {
+    this.ambientMuted = Boolean(muted);
     if (this.ambientGain && this.ctx) {
-      this.ambientGain.gain.setTargetAtTime(this.ambientMuted ? 0 : 0.22, this.ctx.currentTime, 0.08);
+      const target = this.ambientMuted ? 0 : 0.22;
+      if (typeof this.ambientGain.gain.setTargetAtTime === 'function') {
+        this.ambientGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.08);
+      } else {
+        this.ambientGain.gain.value = target;
+      }
     }
     this.onStateChange?.();
     return this.ambientMuted;
+  }
+
+  toggleAmbientMute() {
+    return this.setAmbientMuted(!this.ambientMuted);
   }
 
   _getPakBuffer(id) {
@@ -321,10 +530,7 @@ export class QuakeAudio {
       if (!bytes) continue;
       const pcm = decodeWavPcm(bytes);
       if (!pcm) continue;
-      const ab = this.ctx.createBuffer(pcm.channels, pcm.frames, pcm.sampleRate);
-      for (let c = 0; c < pcm.channels; c++) {
-        ab.copyToChannel(pcm.data[c], c);
-      }
+      const ab = createResampledBuffer(this.ctx, pcm);
       this.decodedBuffers.set(id, ab);
       return ab;
     }
@@ -332,18 +538,22 @@ export class QuakeAudio {
     return null;
   }
 
-  /**
-   * Plays a Quake SFX event (`id`: 1..29, `vol`: 0..255, `pan`: -127..127).
-   */
-  playSfx(id, vol = 255, pan = 0) {
-    if (this.sfxMuted || !id) return;
-    const ctx = this._ensureContext();
-    if (!ctx || ctx.state !== 'running') return;
+  _enqueuePending(id, vol, pan) {
+    const tNow = nowMs();
+    this._pendingSfx.push({ id, vol, pan, ts: tNow });
+    if (this._pendingSfx.length > PENDING_SFX_MAX) {
+      this._pendingSfx.shift();
+    }
+  }
 
-    const nowMs = performance.now();
-    const prevMs = this.lastPlayedMs.get(id) || 0;
-    if (nowMs - prevMs < 28) return;
-    this.lastPlayedMs.set(id, nowMs);
+  _dispatchSfx(id, vol, pan) {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running' || this.sfxMuted || !id) return false;
+
+    const tNow = nowMs();
+    const prevMs = this.lastPlayedMs.get(id);
+    if (prevMs !== undefined && tNow - prevMs < 28) return false;
+    this.lastPlayedMs.set(id, tNow);
 
     const gainVal = Math.max(0.02, Math.min(1, (vol & 0xff) / 255));
     const panVal = Math.max(-1, Math.min(1, pan / 127));
@@ -365,10 +575,44 @@ export class QuakeAudio {
       src.connect(g);
       g.connect(dest);
       src.start();
-      return;
+      return true;
     }
 
     this._playSynthSfx(id, gainVal, dest);
+    return true;
+  }
+
+  /**
+   * Plays a Quake SFX event (`id`: 1..29+, `vol`: 0..255, `pan`: -127..127).
+   * Never creates an autoplay-blocked `AudioContext` outside a user gesture; if the
+   * context is currently resuming from the first gesture, queues the event briefly
+   * so it fires the instant `ctx.state` reaches `'running'`.
+   */
+  playSfx(id, vol = 255, pan = 0) {
+    if (this.sfxMuted || !id) return false;
+    if (!this.ctx) {
+      // Do not create AudioContext outside a gesture; keep a short-TTL pending event
+      // in case a gesture triggers unlock() within the next few milliseconds.
+      this._enqueuePending(id, vol, pan);
+      return false;
+    }
+    if (this.ctx.state !== 'running') {
+      this._enqueuePending(id, vol, pan);
+      try {
+        const res = this.ctx.resume();
+        if (res && typeof res.then === 'function') {
+          res.then(() => {
+            if (this.ctx?.state === 'running') {
+              this._onContextRunning();
+            }
+          }).catch(() => {});
+        }
+      } catch (_) {
+        // Ignore until next user gesture
+      }
+      return false;
+    }
+    return this._dispatchSfx(id, vol, pan);
   }
 
   playEvents(events) {
@@ -542,6 +786,22 @@ export class QuakeAudio {
       case SFX_ID.LAVA_BURN:
         this._noiseBurst(t, 0.22, 2200, 1.2, 'highpass', 0.42 * vol, dest);
         this._toneSweep(t, 0.18, 210, 95, 'sawtooth', 0.3 * vol, dest);
+        break;
+      case SFX_ID.SECRET:
+        this._toneSweep(t, 0.14, 330, 495, 'triangle', 0.36 * vol, dest);
+        this._toneSweep(t + 0.11, 0.22, 495, 660, 'sine', 0.42 * vol, dest);
+        break;
+      case SFX_ID.KEY_PICKUP:
+        this._toneSweep(t, 0.09, 587, 880, 'triangle', 0.38 * vol, dest);
+        this._toneSweep(t + 0.08, 0.16, 880, 1175, 'sine', 0.42 * vol, dest);
+        break;
+      case SFX_ID.DOOR_LOCKED:
+        this._toneSweep(t, 0.11, 165, 110, 'sawtooth', 0.34 * vol, dest);
+        this._toneSweep(t + 0.12, 0.14, 150, 95, 'square', 0.28 * vol, dest);
+        break;
+      case SFX_ID.POWERUP:
+        this._toneSweep(t, 0.18, 220, 660, 'sawtooth', 0.4 * vol, dest);
+        this._toneSweep(t + 0.12, 0.28, 440, 880, 'triangle', 0.44 * vol, dest);
         break;
       default:
         // Monster vocalizations (sight / attack / pain / death)

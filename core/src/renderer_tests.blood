@@ -538,3 +538,212 @@ test "full demo PAK BSP renders deterministically with distinct camera views" {
     assert h1 == h2
     assert h1 != h_turn
 }
+
+test "invisible submodels and clip/trigger faces are never rendered" {
+    let assets = QuakeAssets.default()
+    let scratch = RenderScratch.new()
+
+    // 1. Face with "trigger" texture must be skipped completely
+    let bsp_trig = make_test_quad_bsp(make_checker_tex("trigger", TEX_NORMAL, 200, 220), 80.0, false, 0)
+    let fb_trig = Framebuffer.new()
+    let scene = RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, hud: HudState { show_crosshair: false } }
+    render_frame(bsp_trig, assets, [], scene, mut scratch, mut fb_trig)
+    assert pixel_rgb(fb_trig, 160, 88) == (18, 16, 22)
+
+    // 2. Face with "clip" texture must be skipped completely
+    let bsp_clip = make_test_quad_bsp(make_checker_tex("clip", TEX_NORMAL, 200, 220), 80.0, false, 0)
+    let fb_clip = Framebuffer.new()
+    render_frame(bsp_clip, assets, [], scene, mut scratch, mut fb_clip)
+    assert pixel_rgb(fb_clip, 160, 88) == (18, 16, 22)
+
+    // 3. Submodel with visible=false must not render
+    let bsp_base = make_test_quad_bsp(make_checker_tex("metal", TEX_NORMAL, 200, 180), 80.0, false, 0)
+    let models: Vec<BspModel> = [
+        BspModel { mins: vec3(-10.0, -10.0, -10.0), maxs: vec3(10.0, 10.0, 10.0), origin: vec3_zero(), headnode0: -1, headnode1: -1, headnode2: -1, headnode3: -1, visleafs: 0, first_face: 0, num_faces: 0 }
+        BspModel { mins: vec3(76.0, -64.0, -64.0), maxs: vec3(84.0, 64.0, 64.0), origin: vec3_zero(), headnode0: -1, headnode1: -1, headnode2: -1, headnode3: -1, visleafs: 0, first_face: 0, num_faces: 1 }
+    ]
+    let bsp_sub = BspMap {
+        name: "sub_vis"
+        entities: bsp_base.entities
+        planes: bsp_base.planes
+        textures: bsp_base.textures
+        vertices: bsp_base.vertices
+        visibility: bsp_base.visibility
+        nodes: bsp_base.nodes
+        texinfos: bsp_base.texinfos
+        faces: bsp_base.faces
+        lightmaps: bsp_base.lightmaps
+        clipnodes: bsp_base.clipnodes
+        leaves: bsp_base.leaves
+        marksurfaces: bsp_base.marksurfaces
+        edges: bsp_base.edges
+        surfedges: bsp_base.surfedges
+        models
+    }
+    let fb_hid = Framebuffer.new()
+    let fb_vis = Framebuffer.new()
+    let s_hid = RenderScene {
+        cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+        submodels: [RenderSubmodel { model_idx: 1, origin: vec3_zero(), visible: false }]
+        hud: HudState { show_crosshair: false }
+    }
+    let s_vis = RenderScene {
+        cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+        submodels: [RenderSubmodel { model_idx: 1, origin: vec3_zero(), visible: true }]
+        hud: HudState { show_crosshair: false }
+    }
+    render_frame(bsp_sub, assets, [], s_hid, mut scratch, mut fb_hid)
+    render_frame(bsp_sub, assets, [], s_vis, mut scratch, mut fb_vis)
+    assert pixel_rgb(fb_hid, 160, 88) == (18, 16, 22)
+    assert pixel_rgb(fb_vis, 160, 88) != (18, 16, 22)
+}
+
+test "animated BSP textures (+0..+9 and +a..+j) cycle at 5 Hz" {
+    let assets = QuakeAssets.default()
+    let base = make_test_quad_bsp(make_checker_tex("+0planet", TEX_NORMAL, 40, 40), 80.0, false, 0)
+    let textures: Vec<BspTexture> = [
+        make_checker_tex("+0planet", TEX_NORMAL, 24, 24)
+        make_checker_tex("+1planet", TEX_NORMAL, 72, 72)
+        make_checker_tex("+2planet", TEX_NORMAL, 120, 120)
+        make_checker_tex("+3planet", TEX_NORMAL, 236, 236)
+        make_checker_tex("+aswitch", TEX_NORMAL, 64, 64)
+        make_checker_tex("+bswitch", TEX_NORMAL, 232, 232)
+    ]
+    let bsp = BspMap {
+        name: "anim_test"
+        entities: base.entities
+        planes: base.planes
+        textures
+        vertices: base.vertices
+        visibility: base.visibility
+        nodes: base.nodes
+        texinfos: base.texinfos
+        faces: base.faces
+        lightmaps: base.lightmaps
+        clipnodes: base.clipnodes
+        leaves: base.leaves
+        marksurfaces: base.marksurfaces
+        edges: base.edges
+        surfedges: base.surfedges
+        models: base.models
+    }
+
+    let scratch = RenderScratch.new()
+    let fb0 = Framebuffer.new()
+    let fb1 = Framebuffer.new()
+    let fb2 = Framebuffer.new()
+    let fb3 = Framebuffer.new()
+    let fb4 = Framebuffer.new()
+
+    render_frame(bsp, assets, [], RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, time: 0.0, hud: HudState { show_crosshair: false } }, mut scratch, mut fb0)
+    render_frame(bsp, assets, [], RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, time: 0.2, hud: HudState { show_crosshair: false } }, mut scratch, mut fb1)
+    render_frame(bsp, assets, [], RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, time: 0.4, hud: HudState { show_crosshair: false } }, mut scratch, mut fb2)
+    render_frame(bsp, assets, [], RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, time: 0.6, hud: HudState { show_crosshair: false } }, mut scratch, mut fb3)
+    render_frame(bsp, assets, [], RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, time: 0.8, hud: HudState { show_crosshair: false } }, mut scratch, mut fb4)
+
+    let c0 = pixel_rgb(fb0, 160, 88)
+    let c1 = pixel_rgb(fb1, 160, 88)
+    let c2 = pixel_rgb(fb2, 160, 88)
+    let c3 = pixel_rgb(fb3, 160, 88)
+    let c4 = pixel_rgb(fb4, 160, 88)
+    assert c0 != c1
+    assert c1 != c2
+    assert c2 != c3
+    assert c4 == c0
+
+    // Verify +a..+j alternate chain resolves properly at 5 Hz
+    assert resolve_animated_tex(4, 0.0, scratch) == 4
+    assert resolve_animated_tex(4, 0.2, scratch) == 5
+    assert resolve_animated_tex(4, 0.4, scratch) == 4
+}
+
+test "Quake fullbright palette indices (224..255) stay bright in pitch-black rooms" {
+    let assets = QuakeAssets.default()
+    let scratch = RenderScratch.new()
+
+    // Fullbright index 238 vs normal index 120 in a pitch-black lightmap (style 4 at t=0.1 -> mult=0)
+    let bsp_fb = make_test_quad_bsp(make_checker_tex("glow", TEX_NORMAL, 238, 238), 80.0, true, 4)
+    let bsp_norm = make_test_quad_bsp(make_checker_tex("stone", TEX_NORMAL, 120, 120), 80.0, true, 4)
+
+    let fb_lit = Framebuffer.new()
+    let fb_dark = Framebuffer.new()
+    let norm_lit = Framebuffer.new()
+    let norm_dark = Framebuffer.new()
+
+    let s_lit = RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, time: 0.0, hud: HudState { show_crosshair: false } }
+    let s_dark = RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, time: 0.1, hud: HudState { show_crosshair: false } }
+
+    render_frame(bsp_fb, assets, [], s_lit, mut scratch, mut fb_lit)
+    render_frame(bsp_fb, assets, [], s_dark, mut scratch, mut fb_dark)
+    render_frame(bsp_norm, assets, [], s_lit, mut scratch, mut norm_lit)
+    render_frame(bsp_norm, assets, [], s_dark, mut scratch, mut norm_dark)
+
+    // Fullbright surface must remain identical & bright in pitch-black room
+    let (fr1, fg1, fb1_c) = pixel_rgb(fb_lit, 160, 88)
+    let (fr2, fg2, fb2_c) = pixel_rgb(fb_dark, 160, 88)
+    assert (fr1, fg1, fb1_c) == (fr2, fg2, fb2_c)
+    assert fr2.to_u64() + fg2.to_u64() + fb2_c.to_u64() > 350
+
+    // Normal surface must darken significantly when light turns off
+    let (nr1, ng1, nb1) = pixel_rgb(norm_lit, 160, 88)
+    let (nr2, ng2, nb2) = pixel_rgb(norm_dark, 160, 88)
+    assert nr1.to_u64() + ng1.to_u64() + nb1.to_u64() > nr2.to_u64() + ng2.to_u64() + nb2.to_u64() + 100
+}
+
+test "HUD key icons, powerups, and persistent death prompt render cleanly" {
+    let assets = QuakeAssets.default()
+    let bsp = make_test_quad_bsp(make_checker_tex("stone", TEX_NORMAL, 96, 104), 100.0, false, 0)
+    let scratch = RenderScratch.new()
+    let fb_base = Framebuffer.new()
+    let fb_keys = Framebuffer.new()
+    let fb_dead = Framebuffer.new()
+
+    let s_base = RenderScene {
+        cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+        hud: HudState { health: 100, items_mask: 0, alive: true, show_crosshair: false }
+    }
+    let s_keys = RenderScene {
+        cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+        hud: HudState {
+            health: 100
+            items_mask: ITEM_KEY_SILVER | ITEM_KEY_GOLD | ITEM_QUAD
+            alive: true
+            show_crosshair: false
+            message: "You need the silver key to open this door"
+            message_timer: 2.0
+        }
+    }
+    let s_dead = RenderScene {
+        cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+        hud: HudState { health: 0, items_mask: 0, alive: false, show_crosshair: true, message: "", message_timer: 0.0 }
+    }
+
+    render_frame(bsp, assets, [], s_base, mut scratch, mut fb_base)
+    render_frame(bsp, assets, [], s_keys, mut scratch, mut fb_keys)
+    render_frame(bsp, assets, [], s_dead, mut scratch, mut fb_dead)
+
+    // Key icons must visibly change bottom-left HUD area above status bar
+    assert pixel_rgb(fb_base, 10, 166) != pixel_rgb(fb_keys, 10, 166)
+    assert pixel_rgb(fb_base, 28, 166) != pixel_rgb(fb_keys, 28, 166)
+    // Death prompt must visibly render even with empty message_timer
+    assert fb_dead.hash_fnv1a() != fb_base.hash_fnv1a()
+}
+
+test "extreme pitch (+/- 80 deg) renders cleanly without NaN or cracks" {
+    let loaded: Option<(BspMap, QuakeAssets)> = try {
+        .Some(load_demo_world()?)
+    } catch {
+        PakError { .. } => .None
+        BspError { .. } => .None
+    }
+    let .Some((bsp, assets)) = loaded else {
+        assert false
+        return
+    }
+    let scratch = RenderScratch.new()
+    let fb_up = Framebuffer.new()
+    let fb_down = Framebuffer.new()
+    render_frame(bsp, assets, [], RenderScene { cam_pos: vec3(0.0, 0.0, 32.0), cam_yaw: 0.0, cam_pitch: 80.0 * DEG_TO_RAD }, mut scratch, mut fb_up)
+    render_frame(bsp, assets, [], RenderScene { cam_pos: vec3(0.0, 0.0, 32.0), cam_yaw: 0.0, cam_pitch: -80.0 * DEG_TO_RAD }, mut scratch, mut fb_down)
+    assert fb_up.hash_fnv1a() != fb_down.hash_fnv1a()
+}

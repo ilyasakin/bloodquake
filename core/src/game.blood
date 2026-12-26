@@ -25,9 +25,27 @@ pub const WPN_SUPER_SHOTGUN: u8 = 3
 pub const WPN_NAILGUN: u8 = 4
 pub const WPN_ROCKET_LAUNCHER: u8 = 5
 
-// Items / keys bitmask
+// Items / keys / powerups bitmask (matches HudState.items_mask)
 pub const ITEM_KEY_SILVER: u32 = 1
 pub const ITEM_KEY_GOLD: u32 = 2
+pub const ITEM_QUAD: u32 = 4
+pub const ITEM_INVULN: u32 = 8
+pub const ITEM_INVIS: u32 = 16
+pub const ITEM_SUIT: u32 = 32
+
+// Door spawnflags (authentic Quake 1 doors.qc)
+pub const DOOR_START_OPEN: i32 = 1
+pub const DOOR_DONT_LINK: i32 = 4
+pub const DOOR_GOLD_KEY: i32 = 8
+pub const DOOR_SILVER_KEY: i32 = 16
+pub const DOOR_TOGGLE: i32 = 32
+
+// Secret door spawnflags (authentic Quake 1 doors.qc)
+pub const SECRET_OPEN_ONCE: i32 = 1
+pub const SECRET_1ST_LEFT: i32 = 2
+pub const SECRET_1ST_DOWN: i32 = 4
+pub const SECRET_NO_SHOOT: i32 = 8
+pub const SECRET_YES_SHOOT: i32 = 16
 
 // Stable model registry IDs (indices into Engine.models)
 pub const MDL_V_AXE: i32 = 0
@@ -52,9 +70,18 @@ pub const MDL_G_SHOT: i32 = 18
 pub const MDL_G_NAIL: i32 = 19
 pub const MDL_G_ROCK: i32 = 20
 pub const MDL_BACKPACK: i32 = 21
-pub const MDL_COUNT: u64 = 22
+pub const MDL_KEY_SILVER: i32 = 22
+pub const MDL_KEY_GOLD: i32 = 23
+pub const MDL_QUAD: i32 = 24
+pub const MDL_INVULN: i32 = 25
+pub const MDL_INVIS: i32 = 26
+pub const MDL_SUIT: i32 = 27
+pub const MDL_GRENADE: i32 = 28
+pub const MDL_SIGIL: i32 = 29
+pub const MDL_BOSS: i32 = 30
+pub const MDL_COUNT: u64 = 31
 
-// SFX event IDs (1..29, exact mapping to Shareware pak0.pak sound/*.wav)
+// SFX event IDs (1..33, exact mapping to Shareware pak0.pak sound/*.wav)
 pub const SFX_AXE_SWING: u16 = 1
 pub const SFX_SHOTGUN: u16 = 2
 pub const SFX_SUPER_SHOTGUN: u16 = 3
@@ -84,6 +111,10 @@ pub const SFX_ZOMBIE_IDLE: u16 = 26
 pub const SFX_DEMON_SIGHT: u16 = 27
 pub const SFX_WATER_IN: u16 = 28
 pub const SFX_LAVA_BURN: u16 = 29
+pub const SFX_SECRET: u16 = 30
+pub const SFX_KEY_PICKUP: u16 = 31
+pub const SFX_DOOR_LOCKED: u16 = 32
+pub const SFX_POWERUP: u16 = 33
 
 // Authentic Quake 1 movement & physics constants
 pub const SV_GRAVITY: f64 = 800.0
@@ -109,12 +140,20 @@ pub const BRUSH_BUTTON: u8 = 3
 pub const BRUSH_TELEPORT: u8 = 4
 pub const BRUSH_CHANGELEVEL: u8 = 5
 pub const BRUSH_TRIGGER: u8 = 6
+pub const BRUSH_DOOR_SECRET: u8 = 7
+pub const BRUSH_TRAIN: u8 = 8
+pub const BRUSH_HURT: u8 = 9
+pub const BRUSH_PUSH: u8 = 10
+pub const BRUSH_SETSKILL: u8 = 11
+pub const BRUSH_ONLYREGISTERED: u8 = 12
 
 // Brush mover states
 pub const STATE_BOTTOM: u8 = 0
 pub const STATE_TOP: u8 = 1
 pub const STATE_UP: u8 = 2
 pub const STATE_DOWN: u8 = 3
+pub const STATE_SECRET_S1: u8 = 4
+pub const STATE_SECRET_RET1: u8 = 5
 
 // Pickup item kinds
 pub const PICKUP_HEALTH: u8 = 1
@@ -131,6 +170,11 @@ pub const PICKUP_WPN_RL: u8 = 11
 pub const PICKUP_KEY1: u8 = 12
 pub const PICKUP_KEY2: u8 = 13
 pub const PICKUP_BACKPACK: u8 = 14
+pub const PICKUP_QUAD: u8 = 15
+pub const PICKUP_INVULN: u8 = 16
+pub const PICKUP_INVIS: u8 = 17
+pub const PICKUP_SUIT: u8 = 18
+pub const PICKUP_SIGIL: u8 = 19
 
 // Monster kinds
 pub const MON_ARMY: u8 = 1
@@ -141,6 +185,8 @@ pub const MON_ZOMBIE: u8 = 5
 pub const MON_DEMON: u8 = 6
 pub const MON_WIZARD: u8 = 7
 pub const MON_SHAMBLER: u8 = 8
+pub const MON_FISH: u8 = 9
+pub const MON_BOSS: u8 = 10
 
 // Monster AI states
 pub const AI_IDLE: u8 = 0
@@ -188,6 +234,10 @@ pub fn sfx_path(id: u16) -> str {
     else if id == SFX_DEMON_SIGHT { "demon/sight2.wav" }
     else if id == SFX_WATER_IN { "player/inh2o.wav" }
     else if id == SFX_LAVA_BURN { "player/lburn1.wav" }
+    else if id == SFX_SECRET { "misc/secret.wav" }
+    else if id == SFX_KEY_PICKUP { "misc/medkey.wav" }
+    else if id == SFX_DOOR_LOCKED { "doors/medtry.wav" }
+    else if id == SFX_POWERUP { "items/damage.wav" }
     else { "" }
 }
 
@@ -388,6 +438,10 @@ pub struct Player {
     pub use_cooldown: f64
     pub alive: bool
     pub death_timer: f64
+    pub quad_timer: f64
+    pub invuln_timer: f64
+    pub invis_timer: f64
+    pub suit_timer: f64
     pub weapon: WeaponState
 }
 
@@ -397,6 +451,7 @@ pub struct BrushEntity {
     pub origin: Vec3
     pub pos1: Vec3
     pub pos2: Vec3
+    pub pos_mid: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     pub mins: Vec3
     pub maxs: Vec3
     pub state: u8
@@ -404,13 +459,24 @@ pub struct BrushEntity {
     pub wait: f64
     pub timer: f64
     pub dmg: f64
+    pub health: f64 = 0.0
+    pub max_health: f64 = 0.0
+    pub delay: f64 = 0.0
     pub spawnflags: i32
     pub solid: bool
     pub visible: bool
+    pub active: bool = true
+    pub is_secret: bool = false
+    pub link_group: i32 = -1
+    pub msg_cooldown: f64 = 0.0
+    pub last_trigger_tick: u64 = 0
     pub target: str
     pub targetname: str
+    pub killtarget: str = ""
     pub map_name: str
     pub message: str
+    pub push_dir: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub train_target: str = ""
     pub triggered_once: bool
 }
 
@@ -420,7 +486,47 @@ pub struct TeleportDest {
     pub yaw: f64
 }
 
+pub struct TriggerRelay {
+    pub targetname: str
+    pub target: str
+    pub killtarget: str
+    pub message: str
+    pub delay: f64
+    pub active: bool
+}
+
+pub struct TriggerCounter {
+    pub targetname: str
+    pub target: str
+    pub killtarget: str
+    pub message: str
+    pub delay: f64
+    pub count: i32
+    pub spawnflags: i32
+    pub active: bool
+}
+
+pub struct PathCorner {
+    pub targetname: str
+    pub target: str
+    pub origin: Vec3
+    pub wait: f64
+}
+
+pub struct DelayedTrigger {
+    pub timer: f64
+    pub target: str
+    pub killtarget: str
+    pub message: str
+}
+
 @derive(Copy)
+pub struct ExploBox {
+    pub origin: Vec3
+    pub hp: i32
+    pub active: bool
+}
+
 pub struct WorldItem {
     pub kind: u8
     pub origin: Vec3
@@ -431,6 +537,10 @@ pub struct WorldItem {
     pub model_id: i32
     pub skin: u64
     pub fallback_kind: u8
+    pub target: str = ""
+    pub killtarget: str = ""
+    pub message: str = ""
+    pub delay: f64 = 0.0
 }
 
 pub struct Monster {
@@ -474,6 +584,11 @@ pub struct GameState {
     pub player: Player
     pub brushes: Vec<BrushEntity>
     pub tele_dests: Vec<TeleportDest>
+    pub relays: Vec<TriggerRelay>
+    pub counters: Vec<TriggerCounter>
+    pub path_corners: Vec<PathCorner>
+    pub delayed: Vec<DelayedTrigger>
+    pub barrels: Vec<ExploBox>
     pub items: Vec<WorldItem>
     pub monsters: Vec<Monster>
     pub projectiles: Vec<Projectile>
@@ -483,6 +598,11 @@ pub struct GameState {
     pub ticks: u64
     pub kills: u32
     pub total_monsters: u32
+    pub secrets_found: u32
+    pub total_secrets: u32
+    pub skill: u8
+    pub is_registered: bool
+    pub completed_episodes: u32
     pub message: str
     pub message_timer: f64
     pub next_map: str
@@ -563,6 +683,10 @@ priv fn default_player(origin: Vec3, yaw: f64) -> Player {
         use_cooldown: 0.0
         alive: true
         death_timer: 0.0
+        quad_timer: 0.0
+        invuln_timer: 0.0
+        invis_timer: 0.0
+        suit_timer: 0.0
         weapon: WeaponState.new()
     }
 }
@@ -617,6 +741,20 @@ priv fn make_monster(kind: u8, origin: Vec3, yaw: f64) -> Monster {
             anim_time: 0.0, frame: 0, speed: 140.0, solid: true, shootable: true,
             active: true, model_id: MDL_WIZARD, strafe_dir: 1.0
         }
+    } else if kind == MON_FISH {
+        Monster {
+            kind: MON_FISH, origin, vel: vec3_zero(), yaw, radius: 16.0, height: 32.0,
+            hp: 25, max_hp: 25, state: AI_IDLE, state_timer: 0.0, attack_cd: 0.7,
+            anim_time: 0.0, frame: 0, speed: 120.0, solid: true, shootable: true,
+            active: true, model_id: MDL_DOG, strafe_dir: 1.0
+        }
+    } else if kind == MON_BOSS {
+        Monster {
+            kind: MON_BOSS, origin, vel: vec3_zero(), yaw, radius: 64.0, height: 128.0,
+            hp: 1000, max_hp: 1000, state: AI_IDLE, state_timer: 0.0, attack_cd: 1.5,
+            anim_time: 0.0, frame: 0, speed: 0.0, solid: true, shootable: true,
+            active: true, model_id: MDL_BOSS, strafe_dir: 1.0
+        }
     } else {
         Monster {
             kind: MON_SHAMBLER, origin, vel: vec3_zero(), yaw, radius: 32.0, height: 80.0,
@@ -638,22 +776,159 @@ priv fn drop_to_floor(bsp: BspMap, pos: Vec3, hull_idx: u64) -> Vec3 {
     }
 }
 
-/// Initializes a complete deterministic GameState from a parsed BSP29 map.
+priv fn aabb_touch_pad(a_min: Vec3, a_max: Vec3, b_min: Vec3, b_max: Vec3, pad: f64) -> bool {
+    a_min.x - pad <= b_max.x && a_max.x + pad >= b_min.x &&
+    a_min.y - pad <= b_max.y && a_max.y + pad >= b_min.y &&
+    a_min.z - pad <= b_max.z && a_max.z + pad >= b_min.z
+}
+
+/// Authentic Quake 1 `LinkDoors`: links touching `func_door` brushes (without `DOOR_DONT_LINK`)
+/// into shared door groups so double doors open together and share `targetname`/`health`/keys/`message`.
+priv fn link_doors(mut brushes: Vec<BrushEntity>) -> () {
+    let n = brushes.len()
+    for i in 0..n {
+        if brushes[i].kind != BRUSH_DOOR || !brushes[i].active {
+            continue
+        }
+        if (brushes[i].spawnflags & DOOR_DONT_LINK) != 0 {
+            continue
+        }
+        if brushes[i].link_group >= 0 {
+            continue
+        }
+
+        // BFS connected component of touching doors (using un-displaced map geometry mins..maxs)
+        let group_id = i.to_i32()
+        let members: Vec<u64> = []
+        members.push(i)
+        brushes[i].link_group = group_id
+        let head: u64 = 0
+        while head < members.len() {
+            let cur = members[head]
+            head += 1
+            let c_min = brushes[cur].mins
+            let c_max = brushes[cur].maxs
+            for j in 0..n {
+                if brushes[j].kind != BRUSH_DOOR || !brushes[j].active {
+                    continue
+                }
+                if (brushes[j].spawnflags & DOOR_DONT_LINK) != 0 || brushes[j].link_group >= 0 {
+                    continue
+                }
+                if aabb_touch_pad(c_min, c_max, brushes[j].mins, brushes[j].maxs, 2.0) {
+                    brushes[j].link_group = group_id
+                    members.push(j)
+                }
+            }
+        }
+
+        if members.len() <= 1 {
+            brushes[i].link_group = -1
+            continue
+        }
+
+        // Propagate targetname, health, key bits, and message across the linked group
+        let shared_tn = ""
+        let shared_msg = ""
+        let shared_health = 0.0
+        let shared_keys: i32 = 0
+        for m in 0..members.len() {
+            let idx = members[m]
+            if shared_tn.is_empty() && !brushes[idx].targetname.is_empty() {
+                shared_tn = brushes[idx].targetname.clone()
+            }
+            if shared_msg.is_empty() && !brushes[idx].message.is_empty() {
+                shared_msg = brushes[idx].message.clone()
+            }
+            if brushes[idx].health > shared_health {
+                shared_health = brushes[idx].health
+            }
+            shared_keys = shared_keys | (brushes[idx].spawnflags & (DOOR_GOLD_KEY | DOOR_SILVER_KEY))
+        }
+        for m in 0..members.len() {
+            let idx = members[m]
+            if !shared_tn.is_empty() && brushes[idx].targetname.is_empty() {
+                brushes[idx].targetname = shared_tn.clone()
+            }
+            if !shared_msg.is_empty() && brushes[idx].message.is_empty() {
+                brushes[idx].message = shared_msg.clone()
+            }
+            if shared_health > 0.0 && brushes[idx].health <= 0.0 {
+                brushes[idx].health = shared_health
+                brushes[idx].max_health = shared_health
+            }
+            if shared_keys != 0 {
+                brushes[idx].spawnflags = brushes[idx].spawnflags | shared_keys
+            }
+        }
+    }
+}
+
+priv fn find_path_corner(corners: Vec<PathCorner>, name: str) -> i64 {
+    if name.is_empty() {
+        return -1
+    }
+    for i in 0..corners.len() {
+        if corners[i].targetname == name {
+            return i.to_i64()
+        }
+    }
+    -1
+}
+
+/// Initializes `func_train` brushes onto their first `path_corner`.
+priv fn init_trains(mut brushes: Vec<BrushEntity>, corners: Vec<PathCorner>) -> () {
+    for i in 0..brushes.len() {
+        if brushes[i].kind != BRUSH_TRAIN {
+            continue
+        }
+        let pc_idx = find_path_corner(corners, brushes[i].target)
+        if pc_idx >= 0 {
+            let pc = pc_idx.to_u64()
+            brushes[i].origin = corners[pc].origin.sub(brushes[i].mins)
+            brushes[i].pos1 = brushes[i].origin
+            brushes[i].train_target = corners[pc].target.clone()
+            if brushes[i].targetname.is_empty() {
+                brushes[i].state = STATE_UP
+            }
+        }
+    }
+}
+
+/// Initializes a complete deterministic GameState from a parsed BSP29 map (Normal skill, Shareware defaults).
 pub fn GameState.from_bsp(bsp: BspMap) -> GameState {
+    GameState.from_bsp_opts(bsp, 1, false, 0)
+}
+
+/// Initializes a complete deterministic GameState with explicit skill, registered flag, and completed episodes bitmask.
+pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, completed_episodes: u32) -> GameState {
     let spawn_pos = vec3(0.0, 0.0, 32.0)
     let spawn_yaw = 0.0
     let found_spawn = false
 
     let brushes: Vec<BrushEntity> = []
     let tele_dests: Vec<TeleportDest> = []
+    let relays: Vec<TriggerRelay> = []
+    let counters: Vec<TriggerCounter> = []
+    let path_corners: Vec<PathCorner> = []
+    let barrels: Vec<ExploBox> = []
     let items: Vec<WorldItem> = []
     let monsters: Vec<Monster> = []
     let total_monsters: u32 = 0
+    let total_secrets: u32 = 0
+
+    let skill_filter_bit: i32 = if skill == 0 {
+        256
+    } else if skill == 1 {
+        512
+    } else {
+        1024
+    }
 
     for ent in bsp.entities {
         let cls = to_lower_ascii(ent.classname)
-        // Skip deathmatch-only or hard-only (Normal skill = 1; bit 256 = not easy, 512 = not normal, 2048 = not DM)
-        if (ent.spawnflags & 512) != 0 {
+        // Quake 1 skill & deathmatch filtering: 256=not easy, 512=not normal, 1024=not hard
+        if (ent.spawnflags & skill_filter_bit) != 0 {
             continue
         }
 
@@ -673,40 +948,229 @@ pub fn GameState.from_bsp(bsp: BspMap) -> GameState {
             continue
         }
 
+        if cls == "path_corner" {
+            path_corners.push(PathCorner {
+                targetname: ent.targetname.clone()
+                target: ent.target.clone()
+                origin: ent.origin
+                wait: ent.wait
+            })
+            continue
+        }
+
+        if cls == "trigger_relay" {
+            relays.push(TriggerRelay {
+                targetname: ent.targetname.clone()
+                target: ent.target.clone()
+                killtarget: ent.killtarget.clone()
+                message: ent.message.clone()
+                delay: ent.delay
+                active: true
+            })
+            continue
+        }
+
+        if cls == "trigger_counter" {
+            let cnt = if ent.count > 0 { ent.count } else { 2 }
+            counters.push(TriggerCounter {
+                targetname: ent.targetname.clone()
+                target: ent.target.clone()
+                killtarget: ent.killtarget.clone()
+                message: ent.message.clone()
+                delay: ent.delay
+                count: cnt
+                spawnflags: ent.spawnflags
+                active: true
+            })
+            continue
+        }
+
+        if cls == "misc_explobox" || cls == "misc_explobox2" {
+            barrels.push(ExploBox {
+                origin: ent.origin
+                hp: 20
+                active: true
+            })
+            continue
+        }
+
+        // Point-origin fallback for procedural/demo func_button & trigger_teleport without a brush submodel
+        if ent.model_idx <= 0 {
+            if cls == "func_button" {
+                let half = vec3(20.0, 20.0, 24.0)
+                let wt = if ent.wait != 0.0 { ent.wait } else { 1.0 }
+                brushes.push(BrushEntity {
+                    kind: BRUSH_BUTTON
+                    model_idx: 0
+                    origin: vec3_zero()
+                    pos1: vec3_zero()
+                    pos2: vec3_zero()
+                    mins: ent.origin.sub(half)
+                    maxs: ent.origin.add(half)
+                    state: STATE_BOTTOM
+                    speed: 40.0
+                    wait: wt
+                    timer: 0.0
+                    dmg: 0.0
+                    health: ent.health
+                    max_health: ent.health
+                    delay: ent.delay
+                    spawnflags: ent.spawnflags
+                    solid: false
+                    visible: false
+                    target: ent.target.clone()
+                    targetname: ent.targetname.clone()
+                    killtarget: ent.killtarget.clone()
+                    map_name: ent.map_name.clone()
+                    message: ent.message.clone()
+                    triggered_once: false
+                })
+                continue
+            }
+            if cls == "trigger_teleport" {
+                let half = vec3(24.0, 24.0, 32.0)
+                let starts_active = ent.targetname.is_empty()
+                brushes.push(BrushEntity {
+                    kind: BRUSH_TELEPORT
+                    model_idx: 0
+                    origin: vec3_zero()
+                    pos1: vec3_zero()
+                    pos2: vec3_zero()
+                    mins: ent.origin.sub(half)
+                    maxs: ent.origin.add(half)
+                    state: STATE_BOTTOM
+                    speed: 0.0
+                    wait: 0.0
+                    timer: 0.0
+                    dmg: 0.0
+                    spawnflags: ent.spawnflags
+                    solid: false
+                    visible: false
+                    active: starts_active
+                    target: ent.target.clone()
+                    targetname: ent.targetname.clone()
+                    killtarget: ent.killtarget.clone()
+                    map_name: ent.map_name.clone()
+                    message: ent.message.clone()
+                    triggered_once: false
+                })
+                continue
+            }
+        }
+
         // Brush entities (require valid submodel index > 0)
         if ent.model_idx > 0 && ent.model_idx.to_u64() < bsp.models.len() {
             let midx = ent.model_idx.to_u64()
             let bm = bsp.models[midx]
             let size = bm.maxs.sub(bm.mins)
 
-            if cls == "func_door" || cls == "func_door_secret" {
+            if cls == "func_door" {
                 let dir = quake_movedir(ent.angle)
                 let lip = if ent.lip != 0.0 { ent.lip } else { 8.0 }
                 let dist_raw = abs_f64(dir.x * size.x) + abs_f64(dir.y * size.y) + abs_f64(dir.z * size.z) - lip
                 let travel = max_f64(dist_raw, 16.0)
-                let pos1 = vec3_zero()
-                let pos2 = dir.scale(travel)
+                let raw_pos1 = vec3_zero()
+                let raw_pos2 = dir.scale(travel)
                 let spd = if ent.speed > 0.0 { ent.speed } else { 100.0 }
                 let wt = if ent.wait != 0.0 { ent.wait } else { 3.0 }
-                let start_open = (ent.spawnflags & 1) != 0
+                let start_open = (ent.spawnflags & DOOR_START_OPEN) != 0
+                // Authentic Quake 1 DOOR_START_OPEN: spawn at pos2, swap pos1 & pos2, stay STATE_BOTTOM!
+                let init_org = if start_open { raw_pos2 } else { raw_pos1 }
+                let p1 = if start_open { raw_pos2 } else { raw_pos1 }
+                let p2 = if start_open { raw_pos1 } else { raw_pos2 }
                 brushes.push(BrushEntity {
                     kind: BRUSH_DOOR
                     model_idx: midx
-                    origin: if start_open { pos2 } else { pos1 }
-                    pos1
-                    pos2
+                    origin: init_org
+                    pos1: p1
+                    pos2: p2
                     mins: bm.mins
                     maxs: bm.maxs
-                    state: if start_open { STATE_TOP } else { STATE_BOTTOM }
+                    state: STATE_BOTTOM
                     speed: spd
                     wait: wt
                     timer: 0.0
                     dmg: if ent.dmg > 0.0 { ent.dmg } else { 2.0 }
+                    health: ent.health
+                    max_health: ent.health
+                    delay: ent.delay
                     spawnflags: ent.spawnflags
                     solid: true
                     visible: true
                     target: ent.target.clone()
                     targetname: ent.targetname.clone()
+                    killtarget: ent.killtarget.clone()
+                    map_name: ent.map_name.clone()
+                    message: ent.message.clone()
+                    triggered_once: false
+                })
+                continue
+            }
+
+            if cls == "func_door_secret" {
+                // Authentic Quake 1 doors.qc func_door_secret:
+                // Stage 1: recede sideways/down (pos_mid); Stage 2: slide along angle (pos2).
+                // SECRET_OPEN_ONCE(1) -> wait = -1, NOT start_open!
+                let rad = ent.angle * DEG_TO_RAD
+                let fwd = vec3(det_cos(rad), det_sin(rad), 0.0)
+                let right = vec3(det_sin(rad), -det_cos(rad), 0.0)
+                let side = if (ent.spawnflags & SECRET_1ST_LEFT) != 0 { -1.0 } else { 1.0 }
+                let first_down = (ent.spawnflags & SECRET_1ST_DOWN) != 0
+                let tw = if ent.t_width > 0.0 {
+                    ent.t_width
+                } else if first_down {
+                    size.z
+                } else {
+                    abs_f64(right.x * size.x) + abs_f64(right.y * size.y)
+                }
+                let tl = if ent.t_length > 0.0 {
+                    ent.t_length
+                } else {
+                    abs_f64(fwd.x * size.x) + abs_f64(fwd.y * size.y)
+                }
+                let pos_mid = if first_down {
+                    vec3(0.0, 0.0, -max_f64(tw, 8.0))
+                } else {
+                    right.scale(max_f64(tw, 8.0) * side)
+                }
+                let pos2 = pos_mid.add_scaled(fwd, max_f64(tl, 16.0))
+                let spd = if ent.speed > 0.0 { ent.speed } else { 50.0 }
+                let wt = if (ent.spawnflags & SECRET_OPEN_ONCE) != 0 {
+                    -1.0
+                } else if ent.wait != 0.0 {
+                    ent.wait
+                } else {
+                    5.0
+                }
+                let can_shoot = (ent.targetname.is_empty() && (ent.spawnflags & SECRET_NO_SHOOT) == 0) || (ent.spawnflags & SECRET_YES_SHOOT) != 0
+                let hp = if can_shoot {
+                    if ent.health > 0.0 { ent.health } else { 1.0 }
+                } else {
+                    0.0
+                }
+                brushes.push(BrushEntity {
+                    kind: BRUSH_DOOR_SECRET
+                    model_idx: midx
+                    origin: vec3_zero()
+                    pos1: vec3_zero()
+                    pos2
+                    pos_mid
+                    mins: bm.mins
+                    maxs: bm.maxs
+                    state: STATE_BOTTOM
+                    speed: spd
+                    wait: wt
+                    timer: 0.0
+                    dmg: if ent.dmg > 0.0 { ent.dmg } else { 2.0 }
+                    health: hp
+                    max_health: hp
+                    delay: ent.delay
+                    spawnflags: ent.spawnflags
+                    solid: true
+                    visible: true
+                    target: ent.target.clone()
+                    targetname: ent.targetname.clone()
+                    killtarget: ent.killtarget.clone()
                     map_name: ent.map_name.clone()
                     message: ent.message.clone()
                     triggered_once: false
@@ -724,24 +1188,27 @@ pub fn GameState.from_bsp(bsp: BspMap) -> GameState {
                 let pos_bot = vec3(0.0, 0.0, -h)
                 let spd = if ent.speed > 0.0 { ent.speed } else { 150.0 }
                 let wt = if ent.wait > 0.0 { ent.wait } else { 3.0 }
+                let has_tn = !ent.targetname.is_empty()
                 brushes.push(BrushEntity {
                     kind: BRUSH_PLAT
                     model_idx: midx
-                    origin: pos_bot
+                    origin: if has_tn { pos_top } else { pos_bot }
                     pos1: pos_bot
                     pos2: pos_top
                     mins: bm.mins
                     maxs: bm.maxs
-                    state: STATE_BOTTOM
+                    state: if has_tn { STATE_TOP } else { STATE_BOTTOM }
                     speed: spd
                     wait: wt
-                    timer: 0.0
+                    timer: if has_tn { -1.0 } else { 0.0 }
                     dmg: 0.0
+                    delay: ent.delay
                     spawnflags: ent.spawnflags
                     solid: true
                     visible: true
                     target: ent.target.clone()
                     targetname: ent.targetname.clone()
+                    killtarget: ent.killtarget.clone()
                     map_name: ent.map_name.clone()
                     message: ent.message.clone()
                     triggered_once: false
@@ -768,11 +1235,44 @@ pub fn GameState.from_bsp(bsp: BspMap) -> GameState {
                     wait: wt
                     timer: 0.0
                     dmg: 0.0
+                    health: ent.health
+                    max_health: ent.health
+                    delay: ent.delay
                     spawnflags: ent.spawnflags
                     solid: true
                     visible: true
                     target: ent.target.clone()
                     targetname: ent.targetname.clone()
+                    killtarget: ent.killtarget.clone()
+                    map_name: ent.map_name.clone()
+                    message: ent.message.clone()
+                    triggered_once: false
+                })
+                continue
+            }
+
+            if cls == "func_train" {
+                let spd = if ent.speed > 0.0 { ent.speed } else { 100.0 }
+                brushes.push(BrushEntity {
+                    kind: BRUSH_TRAIN
+                    model_idx: midx
+                    origin: vec3_zero()
+                    pos1: vec3_zero()
+                    pos2: vec3_zero()
+                    mins: bm.mins
+                    maxs: bm.maxs
+                    state: STATE_BOTTOM
+                    speed: spd
+                    wait: 0.0
+                    timer: 0.0
+                    dmg: if ent.dmg > 0.0 { ent.dmg } else { 2.0 }
+                    delay: ent.delay
+                    spawnflags: ent.spawnflags
+                    solid: true
+                    visible: true
+                    target: ent.target.clone()
+                    targetname: ent.targetname.clone()
+                    killtarget: ent.killtarget.clone()
                     map_name: ent.map_name.clone()
                     message: ent.message.clone()
                     triggered_once: false
@@ -781,6 +1281,8 @@ pub fn GameState.from_bsp(bsp: BspMap) -> GameState {
             }
 
             if cls == "trigger_teleport" {
+                // Targeted teleporters (monster ambush / delayed) start disabled until triggered
+                let starts_active = ent.targetname.is_empty()
                 brushes.push(BrushEntity {
                     kind: BRUSH_TELEPORT
                     model_idx: midx
@@ -797,8 +1299,10 @@ pub fn GameState.from_bsp(bsp: BspMap) -> GameState {
                     spawnflags: ent.spawnflags
                     solid: false
                     visible: false
+                    active: starts_active
                     target: ent.target.clone()
                     targetname: ent.targetname.clone()
+                    killtarget: ent.killtarget.clone()
                     map_name: ent.map_name.clone()
                     message: ent.message.clone()
                     triggered_once: false
@@ -825,6 +1329,7 @@ pub fn GameState.from_bsp(bsp: BspMap) -> GameState {
                     visible: false
                     target: ent.target.clone()
                     targetname: ent.targetname.clone()
+                    killtarget: ent.killtarget.clone()
                     map_name: to_lower_ascii(ent.map_name)
                     message: ent.message.clone()
                     triggered_once: false
@@ -833,7 +1338,17 @@ pub fn GameState.from_bsp(bsp: BspMap) -> GameState {
             }
 
             if cls == "trigger_multiple" || cls == "trigger_once" || cls == "trigger_secret" {
-                let wt = if cls == "trigger_once" || cls == "trigger_secret" { -1.0 } else if ent.wait > 0.0 { ent.wait } else { 0.5 }
+                let is_sec = cls == "trigger_secret"
+                if is_sec {
+                    total_secrets += 1
+                }
+                let wt = if cls == "trigger_once" || is_sec {
+                    -1.0
+                } else if ent.wait != 0.0 {
+                    ent.wait
+                } else {
+                    0.2
+                }
                 brushes.push(BrushEntity {
                     kind: BRUSH_TRIGGER
                     model_idx: midx
@@ -847,11 +1362,16 @@ pub fn GameState.from_bsp(bsp: BspMap) -> GameState {
                     wait: wt
                     timer: 0.0
                     dmg: 0.0
+                    health: ent.health
+                    max_health: ent.health
+                    delay: ent.delay
                     spawnflags: ent.spawnflags
                     solid: false
                     visible: false
+                    is_secret: is_sec
                     target: ent.target.clone()
                     targetname: ent.targetname.clone()
+                    killtarget: ent.killtarget.clone()
                     map_name: ent.map_name.clone()
                     message: ent.message.clone()
                     triggered_once: false
@@ -859,7 +1379,181 @@ pub fn GameState.from_bsp(bsp: BspMap) -> GameState {
                 continue
             }
 
-            if cls == "func_wall" || cls == "func_episodegate" || cls == "func_bossgate" || cls == "func_illusionary" {
+            if cls == "trigger_onlyregistered" {
+                brushes.push(BrushEntity {
+                    kind: BRUSH_ONLYREGISTERED
+                    model_idx: midx
+                    origin: vec3_zero()
+                    pos1: vec3_zero()
+                    pos2: vec3_zero()
+                    mins: bm.mins
+                    maxs: bm.maxs
+                    state: STATE_BOTTOM
+                    speed: 0.0
+                    wait: if ent.wait > 0.0 { ent.wait } else { 4.0 }
+                    timer: 0.0
+                    dmg: 0.0
+                    delay: ent.delay
+                    spawnflags: ent.spawnflags
+                    solid: false
+                    visible: false
+                    target: ent.target.clone()
+                    targetname: ent.targetname.clone()
+                    killtarget: ent.killtarget.clone()
+                    map_name: ent.map_name.clone()
+                    message: ent.message.clone()
+                    triggered_once: false
+                })
+                continue
+            }
+
+            if cls == "trigger_setskill" {
+                brushes.push(BrushEntity {
+                    kind: BRUSH_SETSKILL
+                    model_idx: midx
+                    origin: vec3_zero()
+                    pos1: vec3_zero()
+                    pos2: vec3_zero()
+                    mins: bm.mins
+                    maxs: bm.maxs
+                    state: STATE_BOTTOM
+                    speed: 0.0
+                    wait: 0.0
+                    timer: 0.0
+                    dmg: 0.0
+                    spawnflags: ent.spawnflags
+                    solid: false
+                    visible: false
+                    target: ent.target.clone()
+                    targetname: ent.targetname.clone()
+                    killtarget: ent.killtarget.clone()
+                    map_name: ent.map_name.clone()
+                    message: ent.message.clone()
+                    triggered_once: false
+                })
+                continue
+            }
+
+            if cls == "trigger_hurt" {
+                brushes.push(BrushEntity {
+                    kind: BRUSH_HURT
+                    model_idx: midx
+                    origin: vec3_zero()
+                    pos1: vec3_zero()
+                    pos2: vec3_zero()
+                    mins: bm.mins
+                    maxs: bm.maxs
+                    state: STATE_BOTTOM
+                    speed: 0.0
+                    wait: 0.5
+                    timer: 0.0
+                    dmg: if ent.dmg > 0.0 { ent.dmg } else { 5.0 }
+                    spawnflags: ent.spawnflags
+                    solid: false
+                    visible: false
+                    target: ent.target.clone()
+                    targetname: ent.targetname.clone()
+                    killtarget: ent.killtarget.clone()
+                    map_name: ent.map_name.clone()
+                    message: ent.message.clone()
+                    triggered_once: false
+                })
+                continue
+            }
+
+            if cls == "trigger_push" {
+                let pspd = if ent.speed > 0.0 { ent.speed } else { 1000.0 }
+                brushes.push(BrushEntity {
+                    kind: BRUSH_PUSH
+                    model_idx: midx
+                    origin: vec3_zero()
+                    pos1: vec3_zero()
+                    pos2: vec3_zero()
+                    mins: bm.mins
+                    maxs: bm.maxs
+                    state: STATE_BOTTOM
+                    speed: pspd
+                    wait: 0.0
+                    timer: 0.0
+                    dmg: 0.0
+                    spawnflags: ent.spawnflags
+                    solid: false
+                    visible: false
+                    target: ent.target.clone()
+                    targetname: ent.targetname.clone()
+                    killtarget: ent.killtarget.clone()
+                    map_name: ent.map_name.clone()
+                    message: ent.message.clone()
+                    push_dir: quake_movedir(ent.angle)
+                    triggered_once: false
+                })
+                continue
+            }
+
+            if cls == "func_episodegate" {
+                // Authentic Quake 1 misc.qc: func_episodegate ONLY appears if that episode was completed!
+                let ep_bits = (ent.spawnflags & 15).to_u32()
+                if (completed_episodes & ep_bits) == 0 {
+                    continue
+                }
+                brushes.push(BrushEntity {
+                    kind: BRUSH_WALL
+                    model_idx: midx
+                    origin: vec3_zero()
+                    pos1: vec3_zero()
+                    pos2: vec3_zero()
+                    mins: bm.mins
+                    maxs: bm.maxs
+                    state: STATE_BOTTOM
+                    speed: 0.0
+                    wait: 0.0
+                    timer: 0.0
+                    dmg: 0.0
+                    spawnflags: ent.spawnflags
+                    solid: true
+                    visible: true
+                    target: ent.target.clone()
+                    targetname: ent.targetname.clone()
+                    killtarget: ent.killtarget.clone()
+                    map_name: ent.map_name.clone()
+                    message: ent.message.clone()
+                    triggered_once: false
+                })
+                continue
+            }
+
+            if cls == "func_bossgate" {
+                // Authentic Quake 1 misc.qc: func_bossgate blocks pit until all 4 episodes (15) are completed
+                if (completed_episodes & 15) == 15 {
+                    continue
+                }
+                brushes.push(BrushEntity {
+                    kind: BRUSH_WALL
+                    model_idx: midx
+                    origin: vec3_zero()
+                    pos1: vec3_zero()
+                    pos2: vec3_zero()
+                    mins: bm.mins
+                    maxs: bm.maxs
+                    state: STATE_BOTTOM
+                    speed: 0.0
+                    wait: 0.0
+                    timer: 0.0
+                    dmg: 0.0
+                    spawnflags: ent.spawnflags
+                    solid: true
+                    visible: true
+                    target: ent.target.clone()
+                    targetname: ent.targetname.clone()
+                    killtarget: ent.killtarget.clone()
+                    map_name: ent.map_name.clone()
+                    message: ent.message.clone()
+                    triggered_once: false
+                })
+                continue
+            }
+
+            if cls == "func_wall" || cls == "func_illusionary" {
                 let is_solid = cls != "func_illusionary"
                 brushes.push(BrushEntity {
                     kind: BRUSH_WALL
@@ -879,6 +1573,7 @@ pub fn GameState.from_bsp(bsp: BspMap) -> GameState {
                     visible: true
                     target: ent.target.clone()
                     targetname: ent.targetname.clone()
+                    killtarget: ent.killtarget.clone()
                     map_name: ent.map_name.clone()
                     message: ent.message.clone()
                     triggered_once: false
@@ -887,64 +1582,84 @@ pub fn GameState.from_bsp(bsp: BspMap) -> GameState {
             }
         }
 
-        // Pickups
+        // Pickups (preserving target/killtarget/message/delay for SUB_UseTargets on pickup!)
         let item_pos = vec3(ent.origin.x, ent.origin.y, ent.origin.z + 12.0)
         let item_yaw = wrap_angle(ent.angle * DEG_TO_RAD)
         if cls == "item_health" {
             let amt = if (ent.spawnflags & 2) != 0 { 100 } else if (ent.spawnflags & 1) != 0 { 15 } else { 25 }
-            items.push(WorldItem { kind: PICKUP_HEALTH, origin: item_pos, yaw: item_yaw, active: true, amount: amt, spawnflags: ent.spawnflags, model_id: MDL_HEALTH, skin: 0, fallback_kind: 1 })
+            items.push(WorldItem { kind: PICKUP_HEALTH, origin: item_pos, yaw: item_yaw, active: true, amount: amt, spawnflags: ent.spawnflags, model_id: MDL_HEALTH, skin: 0, fallback_kind: 1, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_armor1" {
-            items.push(WorldItem { kind: PICKUP_ARMOR1, origin: item_pos, yaw: item_yaw, active: true, amount: 100, spawnflags: ent.spawnflags, model_id: MDL_ARMOR, skin: 0, fallback_kind: 2 })
+            items.push(WorldItem { kind: PICKUP_ARMOR1, origin: item_pos, yaw: item_yaw, active: true, amount: 100, spawnflags: ent.spawnflags, model_id: MDL_ARMOR, skin: 0, fallback_kind: 2, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_armor2" {
-            items.push(WorldItem { kind: PICKUP_ARMOR2, origin: item_pos, yaw: item_yaw, active: true, amount: 150, spawnflags: ent.spawnflags, model_id: MDL_ARMOR, skin: 1, fallback_kind: 2 })
+            items.push(WorldItem { kind: PICKUP_ARMOR2, origin: item_pos, yaw: item_yaw, active: true, amount: 150, spawnflags: ent.spawnflags, model_id: MDL_ARMOR, skin: 1, fallback_kind: 2, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_armorinv" {
-            items.push(WorldItem { kind: PICKUP_ARMOR_INV, origin: item_pos, yaw: item_yaw, active: true, amount: 200, spawnflags: ent.spawnflags, model_id: MDL_ARMOR, skin: 2, fallback_kind: 2 })
+            items.push(WorldItem { kind: PICKUP_ARMOR_INV, origin: item_pos, yaw: item_yaw, active: true, amount: 200, spawnflags: ent.spawnflags, model_id: MDL_ARMOR, skin: 2, fallback_kind: 2, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_shells" {
             let amt = if (ent.spawnflags & 1) != 0 { 40 } else { 20 }
-            items.push(WorldItem { kind: PICKUP_SHELLS, origin: item_pos, yaw: item_yaw, active: true, amount: amt, spawnflags: ent.spawnflags, model_id: MDL_AMMO, skin: 0, fallback_kind: 3 })
+            items.push(WorldItem { kind: PICKUP_SHELLS, origin: item_pos, yaw: item_yaw, active: true, amount: amt, spawnflags: ent.spawnflags, model_id: MDL_AMMO, skin: 0, fallback_kind: 3, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_spikes" {
             let amt = if (ent.spawnflags & 1) != 0 { 50 } else { 25 }
-            items.push(WorldItem { kind: PICKUP_SPIKES, origin: item_pos, yaw: item_yaw, active: true, amount: amt, spawnflags: ent.spawnflags, model_id: MDL_AMMO, skin: 0, fallback_kind: 3 })
+            items.push(WorldItem { kind: PICKUP_SPIKES, origin: item_pos, yaw: item_yaw, active: true, amount: amt, spawnflags: ent.spawnflags, model_id: MDL_AMMO, skin: 0, fallback_kind: 3, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_rockets" {
             let amt = if (ent.spawnflags & 1) != 0 { 10 } else { 5 }
-            items.push(WorldItem { kind: PICKUP_ROCKETS, origin: item_pos, yaw: item_yaw, active: true, amount: amt, spawnflags: ent.spawnflags, model_id: MDL_AMMO, skin: 0, fallback_kind: 3 })
+            items.push(WorldItem { kind: PICKUP_ROCKETS, origin: item_pos, yaw: item_yaw, active: true, amount: amt, spawnflags: ent.spawnflags, model_id: MDL_AMMO, skin: 0, fallback_kind: 3, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_cells" {
             let amt = if (ent.spawnflags & 1) != 0 { 12 } else { 6 }
-            items.push(WorldItem { kind: PICKUP_CELLS, origin: item_pos, yaw: item_yaw, active: true, amount: amt, spawnflags: ent.spawnflags, model_id: MDL_AMMO, skin: 0, fallback_kind: 3 })
+            items.push(WorldItem { kind: PICKUP_CELLS, origin: item_pos, yaw: item_yaw, active: true, amount: amt, spawnflags: ent.spawnflags, model_id: MDL_AMMO, skin: 0, fallback_kind: 3, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "weapon_supershotgun" {
-            items.push(WorldItem { kind: PICKUP_WPN_SSG, origin: item_pos, yaw: item_yaw, active: true, amount: 5, spawnflags: ent.spawnflags, model_id: MDL_G_SHOT, skin: 0, fallback_kind: 4 })
+            items.push(WorldItem { kind: PICKUP_WPN_SSG, origin: item_pos, yaw: item_yaw, active: true, amount: 5, spawnflags: ent.spawnflags, model_id: MDL_G_SHOT, skin: 0, fallback_kind: 4, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "weapon_nailgun" || cls == "weapon_supernailgun" {
-            items.push(WorldItem { kind: PICKUP_WPN_NG, origin: item_pos, yaw: item_yaw, active: true, amount: 30, spawnflags: ent.spawnflags, model_id: MDL_G_NAIL, skin: 0, fallback_kind: 4 })
+            items.push(WorldItem { kind: PICKUP_WPN_NG, origin: item_pos, yaw: item_yaw, active: true, amount: 30, spawnflags: ent.spawnflags, model_id: MDL_G_NAIL, skin: 0, fallback_kind: 4, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "weapon_rocketlauncher" || cls == "weapon_grenadelauncher" {
-            items.push(WorldItem { kind: PICKUP_WPN_RL, origin: item_pos, yaw: item_yaw, active: true, amount: 5, spawnflags: ent.spawnflags, model_id: MDL_G_ROCK, skin: 0, fallback_kind: 4 })
+            items.push(WorldItem { kind: PICKUP_WPN_RL, origin: item_pos, yaw: item_yaw, active: true, amount: 5, spawnflags: ent.spawnflags, model_id: MDL_G_ROCK, skin: 0, fallback_kind: 4, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_key1" {
-            items.push(WorldItem { kind: PICKUP_KEY1, origin: item_pos, yaw: item_yaw, active: true, amount: 1, spawnflags: ent.spawnflags, model_id: MDL_ARMOR, skin: 0, fallback_kind: 5 })
+            items.push(WorldItem { kind: PICKUP_KEY1, origin: item_pos, yaw: item_yaw, active: true, amount: 1, spawnflags: ent.spawnflags, model_id: MDL_KEY_SILVER, skin: 0, fallback_kind: 5, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_key2" {
-            items.push(WorldItem { kind: PICKUP_KEY2, origin: item_pos, yaw: item_yaw, active: true, amount: 1, spawnflags: ent.spawnflags, model_id: MDL_ARMOR, skin: 1, fallback_kind: 5 })
+            items.push(WorldItem { kind: PICKUP_KEY2, origin: item_pos, yaw: item_yaw, active: true, amount: 1, spawnflags: ent.spawnflags, model_id: MDL_KEY_GOLD, skin: 0, fallback_kind: 5, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            continue
+        }
+        if cls == "item_artifact_super_damage" {
+            items.push(WorldItem { kind: PICKUP_QUAD, origin: item_pos, yaw: item_yaw, active: true, amount: 30, spawnflags: ent.spawnflags, model_id: MDL_QUAD, skin: 0, fallback_kind: 5, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            continue
+        }
+        if cls == "item_artifact_invulnerability" {
+            items.push(WorldItem { kind: PICKUP_INVULN, origin: item_pos, yaw: item_yaw, active: true, amount: 30, spawnflags: ent.spawnflags, model_id: MDL_INVULN, skin: 0, fallback_kind: 5, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            continue
+        }
+        if cls == "item_artifact_invisibility" {
+            items.push(WorldItem { kind: PICKUP_INVIS, origin: item_pos, yaw: item_yaw, active: true, amount: 30, spawnflags: ent.spawnflags, model_id: MDL_INVIS, skin: 0, fallback_kind: 5, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            continue
+        }
+        if cls == "item_artifact_envirosuit" {
+            items.push(WorldItem { kind: PICKUP_SUIT, origin: item_pos, yaw: item_yaw, active: true, amount: 30, spawnflags: ent.spawnflags, model_id: MDL_SUIT, skin: 0, fallback_kind: 5, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            continue
+        }
+        if cls == "item_sigil" {
+            items.push(WorldItem { kind: PICKUP_SIGIL, origin: item_pos, yaw: item_yaw, active: true, amount: 1, spawnflags: ent.spawnflags, model_id: MDL_SIGIL, skin: 0, fallback_kind: 5, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
 
@@ -965,11 +1680,15 @@ pub fn GameState.from_bsp(bsp: BspMap) -> GameState {
             MON_WIZARD
         } else if cls == "monster_shambler" {
             MON_SHAMBLER
+        } else if cls == "monster_fish" {
+            MON_FISH
+        } else if cls == "monster_boss" {
+            MON_BOSS
         } else {
             0
         }
         if mon_kind != 0 {
-            let mpos = if mon_kind == MON_WIZARD {
+            let mpos = if mon_kind == MON_WIZARD || mon_kind == MON_FISH || mon_kind == MON_BOSS {
                 ent.origin
             } else {
                 drop_to_floor(bsp, ent.origin, 1)
@@ -979,6 +1698,9 @@ pub fn GameState.from_bsp(bsp: BspMap) -> GameState {
         }
     }
 
+    link_doors(mut brushes)
+    init_trains(mut brushes, path_corners)
+
     let settled_spawn = drop_to_floor(bsp, spawn_pos, 1)
     let player = default_player(settled_spawn, spawn_yaw)
     player.on_ground = true
@@ -987,6 +1709,11 @@ pub fn GameState.from_bsp(bsp: BspMap) -> GameState {
         player
         brushes
         tele_dests
+        relays
+        counters
+        path_corners
+        delayed: []
+        barrels
         items
         monsters
         projectiles: []
@@ -996,6 +1723,11 @@ pub fn GameState.from_bsp(bsp: BspMap) -> GameState {
         ticks: 0
         kills: 0
         total_monsters
+        secrets_found: 0
+        total_secrets
+        skill
+        is_registered
+        completed_episodes
         message: ""
         message_timer: 0.0
         next_map: ""
@@ -1004,7 +1736,7 @@ pub fn GameState.from_bsp(bsp: BspMap) -> GameState {
     }
 }
 
-/// Traces `hull_idx` against world model 0 AND all solid moving brush submodels (`func_door`/`func_plat`/`func_button`).
+/// Traces `hull_idx` against world model 0 AND all active solid moving brush submodels (`func_door`/`func_plat`/`func_button`/`func_train`).
 /// Returns `(earliest_trace, hit_brush_idx)` where `hit_brush_idx == -1` means world or no hit.
 pub fn trace_world_and_brushes(
     bsp: BspMap,
@@ -1017,7 +1749,7 @@ pub fn trace_world_and_brushes(
     let hit_brush: i32 = -1
 
     for i in 0..brushes.len() {
-        if !brushes[i].solid {
+        if !brushes[i].active || !brushes[i].solid {
             continue
         }
         let tr = bsp.trace_hull_model(brushes[i].model_idx, hull_idx, brushes[i].origin, start, end)
@@ -1241,9 +1973,13 @@ priv fn check_ground(bsp: BspMap, brushes: Vec<BrushEntity>, mut player: Player,
     }
 }
 
-/// Applies damage to the player with authentic Quake armor absorption (30% / 60% / 80%).
+/// Applies damage to the player with authentic Quake armor absorption (30% / 60% / 80%) and Pentagram invulnerability.
 pub fn damage_player(mut game: GameState, dmg: i32) -> () {
     if !game.player.alive || dmg <= 0 {
+        return
+    }
+    if game.player.invuln_timer > 0.0 {
+        game.player.pain_flash = min_f64(game.player.pain_flash + 0.15, 0.5)
         return
     }
     let save_ratio = if game.player.armor_type == 3 {
@@ -1268,19 +2004,79 @@ pub fn damage_player(mut game: GameState, dmg: i32) -> () {
     if game.player.health <= 0 {
         game.player.health = 0
         game.player.alive = false
-        game.player.death_timer = 1.0
+        game.player.death_timer = 0.4
         game.sfx.push(SFX_PLAYER_DEATH, 240, 0)
-        set_message(mut game, "YOU DIED - PRESS FIRE OR USE TO RESPAWN")
+        set_message(mut game, "YOU DIED - PRESS SPACE OR FIRE TO RESPAWN")
     } else {
         game.sfx.push(SFX_PLAYER_PAIN, 220, 0)
     }
 }
 
+priv fn sanitize_message(raw: str) -> str {
+    let n = raw.len()
+    let buf = std.bytes.Bytes.new()
+    let i: u64 = 0
+    let last_space = true
+    while i < n {
+        let ch = raw.byte(i)
+        if ch == '\\' && i + 1 < n && raw.byte(i + 1) == 'n' {
+            if !last_space {
+                buf.push_byte(' ')
+                last_space = true
+            }
+            i += 2
+            continue
+        }
+        if ch == '\n' || ch == '\r' || ch == '\t' {
+            if !last_space {
+                buf.push_byte(' ')
+                last_space = true
+            }
+            i += 1
+            continue
+        }
+        if ch == ' ' {
+            if !last_space {
+                buf.push_byte(' ')
+                last_space = true
+            }
+        } else {
+            buf.push_byte(ch)
+            last_space = false
+        }
+        i += 1
+    }
+    (buf.to_str() ?? "").trim().clone()
+}
+
 priv fn set_message(mut game: GameState, msg: str) -> () {
-    if !msg.is_empty() {
-        game.message = msg.clone()
+    let clean = sanitize_message(msg)
+    if !clean.is_empty() {
+        game.message = clean
         game.message_timer = 3.0
     }
+}
+
+priv fn sync_powerup_timers(mut p: Player, dt: f64) -> () {
+    if p.quad_timer > 0.0 {
+        p.quad_timer = max_f64(p.quad_timer - dt, 0.0)
+    }
+    if p.invuln_timer > 0.0 {
+        p.invuln_timer = max_f64(p.invuln_timer - dt, 0.0)
+    }
+    if p.invis_timer > 0.0 {
+        p.invis_timer = max_f64(p.invis_timer - dt, 0.0)
+    }
+    if p.suit_timer > 0.0 {
+        p.suit_timer = max_f64(p.suit_timer - dt, 0.0)
+    }
+    let key_bits = p.items_mask & (ITEM_KEY_SILVER | ITEM_KEY_GOLD)
+    let pwr_bits: u32 =
+        (if p.quad_timer > 0.0 { ITEM_QUAD } else { 0 }) |
+        (if p.invuln_timer > 0.0 { ITEM_INVULN } else { 0 }) |
+        (if p.invis_timer > 0.0 { ITEM_INVIS } else { 0 }) |
+        (if p.suit_timer > 0.0 { ITEM_SUIT } else { 0 })
+    p.items_mask = key_bits | pwr_bits
 }
 
 priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, dt: f64) -> () {
@@ -1297,6 +2093,7 @@ priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, 
     if game.player.step_smooth > 0.0 {
         game.player.step_smooth = max_f64(game.player.step_smooth - dt * 120.0, 0.0)
     }
+    sync_powerup_timers(mut game.player, dt)
 
     if !game.player.alive {
         // Drop camera and coast to stop
@@ -1446,15 +2243,16 @@ priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, 
         }
     }
 
-    // 4. Liquid hazard damage (lava / slime)
+    // 4. Liquid hazard damage (lava / slime; Biosuit protects against slime and reduces lava)
     if game.player.watertype == CONTENTS_LAVA {
         game.player.hazard_timer += dt
         if game.player.hazard_timer >= 0.5 {
             game.player.hazard_timer = 0.0
             game.sfx.push(SFX_LAVA_BURN, 230, 0)
-            damage_player(mut game, 15)
+            let lava_dmg = if game.player.suit_timer > 0.0 { 5 } else { 15 }
+            damage_player(mut game, lava_dmg)
         }
-    } else if game.player.watertype == CONTENTS_SLIME {
+    } else if game.player.watertype == CONTENTS_SLIME && game.player.suit_timer <= 0.0 {
         game.player.hazard_timer += dt
         if game.player.hazard_timer >= 1.0 {
             game.player.hazard_timer = 0.0
@@ -1488,36 +2286,214 @@ priv fn brush_world_aabb(b: BrushEntity, pad: f64) -> Aabb {
     )
 }
 
-priv fn fire_targets(mut game: GameState, target_name: str) -> () {
-    if target_name.is_empty() {
+priv fn brush_pos_aabb_xy_z(b: BrushEntity, pos: Vec3, pad_xy: f64, pad_z_lo: f64, pad_z_hi: f64) -> Aabb {
+    aabb(
+        vec3(b.mins.x + pos.x - pad_xy, b.mins.y + pos.y - pad_xy, b.mins.z + pos.z - pad_z_lo),
+        vec3(b.maxs.x + pos.x + pad_xy, b.maxs.y + pos.y + pad_xy, b.maxs.z + pos.z + pad_z_hi)
+    )
+}
+
+priv fn ray_aabb_hit(origin: Vec3, dir: Vec3, max_dist: f64, box_a: Aabb) -> f64 {
+    let tmin = 0.0
+    let tmax = max_dist
+
+    if abs_f64(dir.x) < 0.000001 {
+        if origin.x < box_a.mins.x || origin.x > box_a.maxs.x { return -1.0 }
+    } else {
+        let inv = 1.0 / dir.x
+        let t1 = (box_a.mins.x - origin.x) * inv
+        let t2 = (box_a.maxs.x - origin.x) * inv
+        let lo = min_f64(t1, t2)
+        let hi = max_f64(t1, t2)
+        if lo > tmin { tmin = lo }
+        if hi < tmax { tmax = hi }
+        if tmin > tmax { return -1.0 }
+    }
+
+    if abs_f64(dir.y) < 0.000001 {
+        if origin.y < box_a.mins.y || origin.y > box_a.maxs.y { return -1.0 }
+    } else {
+        let inv = 1.0 / dir.y
+        let t1 = (box_a.mins.y - origin.y) * inv
+        let t2 = (box_a.maxs.y - origin.y) * inv
+        let lo = min_f64(t1, t2)
+        let hi = max_f64(t1, t2)
+        if lo > tmin { tmin = lo }
+        if hi < tmax { tmax = hi }
+        if tmin > tmax { return -1.0 }
+    }
+
+    if abs_f64(dir.z) < 0.000001 {
+        if origin.z < box_a.mins.z || origin.z > box_a.maxs.z { return -1.0 }
+    } else {
+        let inv = 1.0 / dir.z
+        let t1 = (box_a.mins.z - origin.z) * inv
+        let t2 = (box_a.maxs.z - origin.z) * inv
+        let lo = min_f64(t1, t2)
+        let hi = max_f64(t1, t2)
+        if lo > tmin { tmin = lo }
+        if hi < tmax { tmax = hi }
+        if tmin > tmax { return -1.0 }
+    }
+
+    if tmin >= 0.0 && tmin <= max_dist { tmin } else { -1.0 }
+}
+
+priv fn schedule_or_fire_targets(
+    mut game: GameState,
+    target_name: str,
+    kill_name: str,
+    msg: str,
+    delay: f64,
+    depth: u32
+) -> () {
+    if target_name.is_empty() && kill_name.is_empty() && msg.is_empty() {
         return
     }
+    if delay > 0.001 {
+        game.delayed.push(DelayedTrigger {
+            timer: delay
+            target: target_name.clone()
+            killtarget: kill_name.clone()
+            message: msg.clone()
+        })
+        return
+    }
+    if !msg.is_empty() {
+        set_message(mut game, msg)
+    }
+    fire_targets_depth(mut game, target_name, kill_name, depth)
+}
+
+priv fn open_door_single(mut game: GameState, idx: u64, play_sfx: bool, depth: u32) -> () {
+    if idx >= game.brushes.len() || !game.brushes[idx].active {
+        return
+    }
+    let is_toggle = (game.brushes[idx].spawnflags & DOOR_TOGGLE) != 0
+    if is_toggle && game.brushes[idx].last_trigger_tick == game.ticks {
+        return
+    }
+    game.brushes[idx].last_trigger_tick = game.ticks
     let basis = angles_to_basis(game.player.yaw, 0.0, 0.0)
-    for i in 0..game.brushes.len() {
-        if game.brushes[i].targetname != target_name {
-            continue
+    let st = game.brushes[idx].state
+
+    if is_toggle && (st == STATE_TOP || st == STATE_UP) {
+        game.brushes[idx].state = STATE_DOWN
+        if play_sfx {
+            let center = brush_world_aabb(game.brushes[idx], 0.0).center()
+            game.sfx.push_3d(SFX_DOOR_CLOSE, center, game.player.origin, basis.right, 215)
         }
-        let k = game.brushes[i].kind
-        if k == BRUSH_DOOR {
-            if game.brushes[i].state == STATE_BOTTOM || game.brushes[i].state == STATE_DOWN {
-                game.brushes[i].state = STATE_UP
-                let center = brush_world_aabb(game.brushes[i], 0.0).center()
-                game.sfx.push_3d(SFX_DOOR_MOVE, center, game.player.origin, basis.right, 220)
-            } else if game.brushes[i].state == STATE_TOP && game.brushes[i].wait > 0.0 {
-                game.brushes[i].timer = game.brushes[i].wait
-            }
-        } else if k == BRUSH_PLAT {
-            if game.brushes[i].state == STATE_BOTTOM || game.brushes[i].state == STATE_DOWN {
-                game.brushes[i].state = STATE_UP
-                let center = brush_world_aabb(game.brushes[i], 0.0).center()
-                game.sfx.push_3d(SFX_PLAT, center, game.player.origin, basis.right, 220)
-            }
+        return
+    }
+
+    if st == STATE_BOTTOM || st == STATE_DOWN {
+        game.brushes[idx].state = STATE_UP
+        if play_sfx {
+            let center = brush_world_aabb(game.brushes[idx], 0.0).center()
+            game.sfx.push_3d(SFX_DOOR_MOVE, center, game.player.origin, basis.right, 220)
+        }
+        let tgt = game.brushes[idx].target.clone()
+        let kt = game.brushes[idx].killtarget.clone()
+        let dly = game.brushes[idx].delay
+        if !tgt.is_empty() || !kt.is_empty() {
+            schedule_or_fire_targets(mut game, tgt, kt, "", dly, depth + 1)
+        }
+    } else if st == STATE_TOP && game.brushes[idx].wait > 0.0 && !is_toggle {
+        game.brushes[idx].timer = game.brushes[idx].wait
+    }
+}
+
+/// Opens a `func_door` and ALL touching linked partner doors in its `link_group`.
+priv fn open_door_group(mut game: GameState, idx: u64, depth: u32) -> () {
+    if idx >= game.brushes.len() || !game.brushes[idx].active {
+        return
+    }
+    let grp = game.brushes[idx].link_group
+    if grp < 0 {
+        open_door_single(mut game, idx, true, depth)
+        return
+    }
+    let played = false
+    for j in 0..game.brushes.len() {
+        if game.brushes[j].kind == BRUSH_DOOR && game.brushes[j].active && game.brushes[j].link_group == grp {
+            open_door_single(mut game, j, !played, depth)
+            played = true
         }
     }
 }
 
-priv fn activate_button(mut game: GameState, idx: u64) -> () {
+priv fn unlock_door_group(mut game: GameState, idx: u64, key_bit: i32) -> () {
     if idx >= game.brushes.len() {
+        return
+    }
+    let grp = game.brushes[idx].link_group
+    if grp < 0 {
+        game.brushes[idx].spawnflags = game.brushes[idx].spawnflags & (~key_bit)
+        return
+    }
+    for j in 0..game.brushes.len() {
+        if game.brushes[j].kind == BRUSH_DOOR && game.brushes[j].link_group == grp {
+            game.brushes[j].spawnflags = game.brushes[j].spawnflags & (~key_bit)
+        }
+    }
+}
+
+priv fn open_secret_door(mut game: GameState, idx: u64, depth: u32) -> () {
+    if idx >= game.brushes.len() || !game.brushes[idx].active {
+        return
+    }
+    let st = game.brushes[idx].state
+    let basis = angles_to_basis(game.player.yaw, 0.0, 0.0)
+    if st == STATE_BOTTOM || st == STATE_DOWN || st == STATE_SECRET_RET1 {
+        game.brushes[idx].state = if st == STATE_SECRET_RET1 { STATE_UP } else { STATE_SECRET_S1 }
+        let center = brush_world_aabb(game.brushes[idx], 0.0).center()
+        game.sfx.push_3d(SFX_DOOR_MOVE, center, game.player.origin, basis.right, 220)
+        let tgt = game.brushes[idx].target.clone()
+        let kt = game.brushes[idx].killtarget.clone()
+        let dly = game.brushes[idx].delay
+        if !tgt.is_empty() || !kt.is_empty() {
+            schedule_or_fire_targets(mut game, tgt, kt, "", dly, depth + 1)
+        }
+    } else if st == STATE_TOP && game.brushes[idx].wait > 0.0 {
+        game.brushes[idx].timer = game.brushes[idx].wait
+    }
+}
+
+priv fn trigger_brush_fire(mut game: GameState, idx: u64, depth: u32) -> () {
+    if idx >= game.brushes.len() || !game.brushes[idx].active {
+        return
+    }
+    if game.brushes[idx].triggered_once || game.brushes[idx].timer > 0.0 {
+        return
+    }
+    if game.brushes[idx].wait < 0.0 || game.brushes[idx].is_secret {
+        game.brushes[idx].triggered_once = true
+    } else {
+        game.brushes[idx].timer = max_f64(game.brushes[idx].wait, 0.2)
+    }
+    if game.brushes[idx].is_secret {
+        game.secrets_found += 1
+        game.sfx.push(SFX_SECRET, 235, 0)
+        let msg = if !game.brushes[idx].message.is_empty() {
+            game.brushes[idx].message.clone()
+        } else {
+            "You found a secret area!"
+        }
+        set_message(mut game, msg)
+    } else {
+        let msg = game.brushes[idx].message.clone()
+        if !msg.is_empty() {
+            set_message(mut game, msg)
+        }
+    }
+    let tgt = game.brushes[idx].target.clone()
+    let kt = game.brushes[idx].killtarget.clone()
+    let dly = game.brushes[idx].delay
+    schedule_or_fire_targets(mut game, tgt, kt, "", dly, depth + 1)
+}
+
+priv fn activate_button_depth(mut game: GameState, idx: u64, depth: u32) -> () {
+    if idx >= game.brushes.len() || !game.brushes[idx].active {
         return
     }
     if game.brushes[idx].state != STATE_BOTTOM {
@@ -1532,7 +2508,226 @@ priv fn activate_button(mut game: GameState, idx: u64) -> () {
         set_message(mut game, msg)
     }
     let tgt = game.brushes[idx].target.clone()
-    fire_targets(mut game, tgt)
+    let kt = game.brushes[idx].killtarget.clone()
+    let dly = game.brushes[idx].delay
+    schedule_or_fire_targets(mut game, tgt, kt, "", dly, depth + 1)
+}
+
+priv fn activate_button(mut game: GameState, idx: u64) -> () {
+    activate_button_depth(mut game, idx, 0)
+}
+
+priv fn fire_targets_depth(mut game: GameState, target_name: str, kill_name: str, depth: u32) -> () {
+    if depth > 8 {
+        return
+    }
+    // 1. Apply killtarget (disable & hide matching entities)
+    if !kill_name.is_empty() {
+        for i in 0..game.brushes.len() {
+            if game.brushes[i].targetname == kill_name {
+                game.brushes[i].active = false
+                game.brushes[i].solid = false
+                game.brushes[i].visible = false
+            }
+        }
+        for i in 0..game.relays.len() {
+            if game.relays[i].targetname == kill_name {
+                game.relays[i].active = false
+            }
+        }
+        for i in 0..game.counters.len() {
+            if game.counters[i].targetname == kill_name {
+                game.counters[i].active = false
+            }
+        }
+    }
+
+    if target_name.is_empty() {
+        return
+    }
+
+    let basis = angles_to_basis(game.player.yaw, 0.0, 0.0)
+
+    // 2. Fire matching brushes
+    for i in 0..game.brushes.len() {
+        if game.brushes[i].targetname != target_name {
+            continue
+        }
+        let k = game.brushes[i].kind
+        // Targeted trigger_teleport starts inactive and becomes active when triggered!
+        if k == BRUSH_TELEPORT {
+            game.brushes[i].active = true
+            continue
+        }
+        if !game.brushes[i].active {
+            continue
+        }
+        if k == BRUSH_DOOR {
+            open_door_group(mut game, i, depth + 1)
+        } else if k == BRUSH_DOOR_SECRET {
+            open_secret_door(mut game, i, depth + 1)
+        } else if k == BRUSH_PLAT {
+            if game.brushes[i].state == STATE_TOP && game.brushes[i].timer < 0.0 {
+                game.brushes[i].state = STATE_DOWN
+                game.brushes[i].timer = 0.0
+                game.brushes[i].targetname = ""
+                let center = brush_world_aabb(game.brushes[i], 0.0).center()
+                game.sfx.push_3d(SFX_PLAT, center, game.player.origin, basis.right, 220)
+            } else if game.brushes[i].state == STATE_BOTTOM || game.brushes[i].state == STATE_DOWN {
+                game.brushes[i].state = STATE_UP
+                let center = brush_world_aabb(game.brushes[i], 0.0).center()
+                game.sfx.push_3d(SFX_PLAT, center, game.player.origin, basis.right, 220)
+            }
+        } else if k == BRUSH_BUTTON {
+            activate_button_depth(mut game, i, depth + 1)
+        } else if k == BRUSH_TRAIN {
+            if game.brushes[i].state == STATE_BOTTOM {
+                game.brushes[i].state = STATE_UP
+            }
+        } else if k == BRUSH_TRIGGER {
+            trigger_brush_fire(mut game, i, depth + 1)
+        }
+    }
+
+    // 3. Fire matching trigger_relay point entities
+    for i in 0..game.relays.len() {
+        if !game.relays[i].active || game.relays[i].targetname != target_name {
+            continue
+        }
+        let msg = game.relays[i].message.clone()
+        let tgt = game.relays[i].target.clone()
+        let kt = game.relays[i].killtarget.clone()
+        let dly = game.relays[i].delay
+        if !msg.is_empty() {
+            set_message(mut game, msg)
+        }
+        schedule_or_fire_targets(mut game, tgt, kt, "", dly, depth + 1)
+    }
+
+    // 4. Fire matching trigger_counter entities
+    for i in 0..game.counters.len() {
+        if !game.counters[i].active || game.counters[i].targetname != target_name {
+            continue
+        }
+        game.counters[i].count -= 1
+        let rem = game.counters[i].count
+        let no_msg = (game.counters[i].spawnflags & 1) != 0
+        if rem > 0 {
+            if !no_msg {
+                if rem == 1 {
+                    set_message(mut game, "Only 1 more to go...")
+                } else {
+                    set_message(mut game, "$rem more to go...")
+                }
+            }
+        } else if rem == 0 {
+            game.counters[i].active = false
+            if !no_msg {
+                let cmsg = if !game.counters[i].message.is_empty() {
+                    game.counters[i].message.clone()
+                } else {
+                    "Sequence completed!"
+                }
+                set_message(mut game, cmsg)
+            }
+            let tgt = game.counters[i].target.clone()
+            let kt = game.counters[i].killtarget.clone()
+            let dly = game.counters[i].delay
+            schedule_or_fire_targets(mut game, tgt, kt, "", dly, depth + 1)
+        }
+    }
+}
+
+priv fn step_delayed_triggers(mut game: GameState, dt: f64) -> () {
+    if game.delayed.is_empty() {
+        return
+    }
+    let fired_any = false
+    let n = game.delayed.len()
+    for i in 0..n {
+        if game.delayed[i].timer <= -900.0 {
+            continue
+        }
+        game.delayed[i].timer -= dt
+        if game.delayed[i].timer <= 0.0 {
+            game.delayed[i].timer = -1000.0
+            let tgt = game.delayed[i].target.clone()
+            let kt = game.delayed[i].killtarget.clone()
+            let msg = game.delayed[i].message.clone()
+            if !msg.is_empty() {
+                set_message(mut game, msg)
+            }
+            fire_targets_depth(mut game, tgt, kt, 0)
+            fired_any = true
+        }
+    }
+    if fired_any {
+        let kept: Vec<DelayedTrigger> = []
+        for i in 0..game.delayed.len() {
+            if game.delayed[i].timer > -900.0 {
+                kept.push(DelayedTrigger {
+                    timer: game.delayed[i].timer
+                    target: game.delayed[i].target.clone()
+                    killtarget: game.delayed[i].killtarget.clone()
+                    message: game.delayed[i].message.clone()
+                })
+            }
+        }
+        game.delayed = kept
+    }
+}
+
+priv fn damage_brush(mut game: GameState, idx: u64, dmg: i32) -> bool {
+    if idx >= game.brushes.len() || !game.brushes[idx].active {
+        return false
+    }
+    let k = game.brushes[idx].kind
+    if k == BRUSH_BUTTON {
+        if game.brushes[idx].health > 0.0 {
+            game.brushes[idx].health -= dmg.to_f64()
+            if game.brushes[idx].health <= 0.0 {
+                game.brushes[idx].health = game.brushes[idx].max_health
+                activate_button(mut game, idx)
+            }
+        } else {
+            activate_button(mut game, idx)
+        }
+        return true
+    }
+    if k == BRUSH_DOOR {
+        if game.brushes[idx].health > 0.0 {
+            game.brushes[idx].health -= dmg.to_f64()
+            if game.brushes[idx].health <= 0.0 {
+                game.brushes[idx].health = game.brushes[idx].max_health
+                open_door_group(mut game, idx, 0)
+            }
+            return true
+        }
+        return false
+    }
+    if k == BRUSH_DOOR_SECRET {
+        if game.brushes[idx].health > 0.0 {
+            game.brushes[idx].health -= dmg.to_f64()
+            if game.brushes[idx].health <= 0.0 {
+                game.brushes[idx].health = game.brushes[idx].max_health
+                open_secret_door(mut game, idx, 0)
+            }
+            return true
+        }
+        return false
+    }
+    if k == BRUSH_TRIGGER {
+        if game.brushes[idx].health > 0.0 && !game.brushes[idx].triggered_once && game.brushes[idx].timer <= 0.0 {
+            game.brushes[idx].health -= dmg.to_f64()
+            if game.brushes[idx].health <= 0.0 {
+                game.brushes[idx].health = game.brushes[idx].max_health
+                trigger_brush_fire(mut game, idx, 0)
+            }
+            return true
+        }
+        return false
+    }
+    false
 }
 
 priv fn move_vec_toward(cur: Vec3, dst: Vec3, max_step: f64) -> (Vec3, bool) {
@@ -1545,24 +2740,77 @@ priv fn move_vec_toward(cur: Vec3, dst: Vec3, max_step: f64) -> (Vec3, bool) {
 }
 
 priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64) -> () {
+    step_delayed_triggers(mut game, dt)
+
     let pbox = player_aabb(game.player)
     let basis = angles_to_basis(game.player.yaw, 0.0, 0.0)
     let use_pressed = (inp.buttons & BTN_USE) != 0 && (game.prev_buttons & BTN_USE) == 0 && game.player.use_cooldown <= 0.0
 
     for i in 0..game.brushes.len() {
+        if game.brushes[i].msg_cooldown > 0.0 {
+            game.brushes[i].msg_cooldown = max_f64(game.brushes[i].msg_cooldown - dt, 0.0)
+        }
+        if !game.brushes[i].active {
+            continue
+        }
         let k = game.brushes[i].kind
 
         if k == BRUSH_DOOR {
-            // Touch/proximity open for untargeted doors (or USE on nearby door)
-            let pad = if use_pressed { 32.0 } else { 18.0 }
-            let near = pbox.intersects(brush_world_aabb(game.brushes[i], pad))
-            if near && (game.brushes[i].targetname.is_empty() || use_pressed) {
-                if game.brushes[i].state == STATE_BOTTOM || game.brushes[i].state == STATE_DOWN {
-                    game.brushes[i].state = STATE_UP
-                    let c = brush_world_aabb(game.brushes[i], 0.0).center()
-                    game.sfx.push_3d(SFX_DOOR_MOVE, c, game.player.origin, basis.right, 220)
-                } else if game.brushes[i].state == STATE_TOP && game.brushes[i].wait > 0.0 {
-                    game.brushes[i].timer = game.brushes[i].wait
+            // Quake 1 spawn_field: closed doorway expanded by 60 XY, 8 Z (plus 48 pad on BTN_USE)
+            let field_box = brush_pos_aabb_xy_z(game.brushes[i], game.brushes[i].pos1, 60.0, 8.0, 8.0)
+            let close_box = brush_world_aabb(game.brushes[i], if use_pressed { 48.0 } else { 20.0 })
+            let in_field = game.player.alive && pbox.intersects(field_box)
+            let is_close = game.player.alive && pbox.intersects(close_box)
+
+            if in_field || is_close {
+                let sf = game.brushes[i].spawnflags
+                let need_silver = (sf & DOOR_SILVER_KEY) != 0
+                let need_gold = (sf & DOOR_GOLD_KEY) != 0
+                let has_tn = !game.brushes[i].targetname.is_empty()
+                let is_shoot = game.brushes[i].health > 0.0
+
+                if need_silver {
+                    if (game.player.items_mask & ITEM_KEY_SILVER) != 0 {
+                        unlock_door_group(mut game, i, DOOR_SILVER_KEY)
+                        game.sfx.push(SFX_KEY_PICKUP, 225, 0)
+                        set_message(mut game, "You unlocked the Silver Key door")
+                        open_door_group(mut game, i, 0)
+                    } else if is_close && game.brushes[i].msg_cooldown <= 0.0 {
+                        game.brushes[i].msg_cooldown = 2.0
+                        game.sfx.push(SFX_DOOR_LOCKED, 210, 0)
+                        set_message(mut game, "You need the silver key")
+                    }
+                } else if need_gold {
+                    if (game.player.items_mask & ITEM_KEY_GOLD) != 0 {
+                        unlock_door_group(mut game, i, DOOR_GOLD_KEY)
+                        game.sfx.push(SFX_KEY_PICKUP, 225, 0)
+                        set_message(mut game, "You unlocked the Gold Key door")
+                        open_door_group(mut game, i, 0)
+                    } else if is_close && game.brushes[i].msg_cooldown <= 0.0 {
+                        game.brushes[i].msg_cooldown = 2.0
+                        game.sfx.push(SFX_DOOR_LOCKED, 210, 0)
+                        set_message(mut game, "You need the gold key")
+                    }
+                } else if has_tn {
+                    if is_close && !game.brushes[i].message.is_empty() && game.brushes[i].msg_cooldown <= 0.0 {
+                        game.brushes[i].msg_cooldown = 2.5
+                        let msg = game.brushes[i].message.clone()
+                        set_message(mut game, msg)
+                    }
+                } else if is_shoot {
+                    if use_pressed && is_close {
+                        game.player.use_cooldown = 0.35
+                        open_door_group(mut game, i, 0)
+                    } else if is_close && !game.brushes[i].message.is_empty() && game.brushes[i].msg_cooldown <= 0.0 {
+                        game.brushes[i].msg_cooldown = 2.5
+                        let msg = game.brushes[i].message.clone()
+                        set_message(mut game, msg)
+                    }
+                } else if in_field || (use_pressed && is_close) {
+                    if use_pressed {
+                        game.player.use_cooldown = 0.35
+                    }
+                    open_door_group(mut game, i, 0)
                 }
             }
 
@@ -1574,7 +2822,8 @@ priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64
                     game.brushes[i].timer = game.brushes[i].wait
                 }
             } else if game.brushes[i].state == STATE_TOP {
-                if game.brushes[i].wait > 0.0 {
+                let is_toggle = (game.brushes[i].spawnflags & DOOR_TOGGLE) != 0
+                if game.brushes[i].wait > 0.0 && !is_toggle {
                     game.brushes[i].timer -= dt
                     if game.brushes[i].timer <= 0.0 {
                         game.brushes[i].state = STATE_DOWN
@@ -1584,13 +2833,86 @@ priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64
                 }
             } else if game.brushes[i].state == STATE_DOWN {
                 let (next_o, done) = move_vec_toward(game.brushes[i].origin, game.brushes[i].pos1, game.brushes[i].speed * dt)
+                // Door blocked safety: reverse direction instead of trapping player inside closing door!
+                let next_box = brush_pos_aabb_xy_z(game.brushes[i], next_o, 0.0, 0.0, 0.0)
+                if game.player.alive && pbox.intersects(next_box) {
+                    if game.brushes[i].dmg > 0.0 && game.brushes[i].msg_cooldown <= 0.0 {
+                        game.brushes[i].msg_cooldown = 0.5
+                        damage_player(mut game, game.brushes[i].dmg.to_i32())
+                    }
+                    open_door_group(mut game, i, 0)
+                } else {
+                    game.brushes[i].origin = next_o
+                    if done {
+                        game.brushes[i].state = STATE_BOTTOM
+                    }
+                }
+            }
+        } else if k == BRUSH_DOOR_SECRET {
+            let is_close = game.player.alive && pbox.intersects(brush_world_aabb(game.brushes[i], if use_pressed { 48.0 } else { 18.0 }))
+            if is_close {
+                if use_pressed && game.brushes[i].health > 0.0 {
+                    game.player.use_cooldown = 0.35
+                    open_secret_door(mut game, i, 0)
+                } else if !game.brushes[i].message.is_empty() && game.brushes[i].msg_cooldown <= 0.0 {
+                    game.brushes[i].msg_cooldown = 2.5
+                    let msg = game.brushes[i].message.clone()
+                    set_message(mut game, msg)
+                }
+            }
+            if game.brushes[i].state == STATE_SECRET_S1 {
+                let (next_o, done) = move_vec_toward(game.brushes[i].origin, game.brushes[i].pos_mid, game.brushes[i].speed * dt)
                 game.brushes[i].origin = next_o
                 if done {
-                    game.brushes[i].state = STATE_BOTTOM
+                    game.brushes[i].state = STATE_UP
+                }
+            } else if game.brushes[i].state == STATE_UP {
+                let (next_o, done) = move_vec_toward(game.brushes[i].origin, game.brushes[i].pos2, game.brushes[i].speed * dt)
+                game.brushes[i].origin = next_o
+                if done {
+                    game.brushes[i].state = STATE_TOP
+                    game.brushes[i].timer = game.brushes[i].wait
+                }
+            } else if game.brushes[i].state == STATE_TOP {
+                if game.brushes[i].wait > 0.0 {
+                    game.brushes[i].timer -= dt
+                    if game.brushes[i].timer <= 0.0 {
+                        game.brushes[i].state = STATE_SECRET_RET1
+                        let c = brush_world_aabb(game.brushes[i], 0.0).center()
+                        game.sfx.push_3d(SFX_DOOR_CLOSE, c, game.player.origin, basis.right, 205)
+                    }
+                }
+            } else if game.brushes[i].state == STATE_SECRET_RET1 {
+                let (next_o, done) = move_vec_toward(game.brushes[i].origin, game.brushes[i].pos_mid, game.brushes[i].speed * dt)
+                let next_box = brush_pos_aabb_xy_z(game.brushes[i], next_o, 0.0, 0.0, 0.0)
+                if game.player.alive && pbox.intersects(next_box) {
+                    game.brushes[i].state = STATE_UP
+                } else {
+                    game.brushes[i].origin = next_o
+                    if done {
+                        game.brushes[i].state = STATE_DOWN
+                    }
+                }
+            } else if game.brushes[i].state == STATE_DOWN {
+                let (next_o, done) = move_vec_toward(game.brushes[i].origin, game.brushes[i].pos1, game.brushes[i].speed * dt)
+                let next_box = brush_pos_aabb_xy_z(game.brushes[i], next_o, 0.0, 0.0, 0.0)
+                if game.player.alive && pbox.intersects(next_box) {
+                    game.brushes[i].state = STATE_SECRET_S1
+                } else {
+                    game.brushes[i].origin = next_o
+                    if done {
+                        game.brushes[i].state = STATE_BOTTOM
+                    }
                 }
             }
         } else if k == BRUSH_PLAT {
-            let near = pbox.intersects(brush_world_aabb(game.brushes[i], 14.0))
+            let low_trig = (game.brushes[i].spawnflags & 1) != 0
+            let trig_box = if low_trig {
+                brush_pos_aabb_xy_z(game.brushes[i], game.brushes[i].origin, 6.0, 4.0, 20.0)
+            } else {
+                brush_pos_aabb_xy_z(game.brushes[i], game.brushes[i].origin, 14.0, 6.0, 32.0)
+            }
+            let near = game.player.alive && pbox.intersects(trig_box)
             if near && game.brushes[i].state == STATE_BOTTOM {
                 game.brushes[i].state = STATE_UP
                 let c = brush_world_aabb(game.brushes[i], 0.0).center()
@@ -1605,15 +2927,18 @@ priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64
                     game.brushes[i].timer = game.brushes[i].wait
                 }
             } else if game.brushes[i].state == STATE_TOP {
-                if !near {
-                    game.brushes[i].timer -= dt
-                    if game.brushes[i].timer <= 0.0 {
-                        game.brushes[i].state = STATE_DOWN
-                        let c = brush_world_aabb(game.brushes[i], 0.0).center()
-                        game.sfx.push_3d(SFX_PLAT, c, game.player.origin, basis.right, 200)
+                // Targeted plat with timer < 0 stays parked at top until triggered
+                if game.brushes[i].timer >= 0.0 {
+                    if !near {
+                        game.brushes[i].timer -= dt
+                        if game.brushes[i].timer <= 0.0 {
+                            game.brushes[i].state = STATE_DOWN
+                            let c = brush_world_aabb(game.brushes[i], 0.0).center()
+                            game.sfx.push_3d(SFX_PLAT, c, game.player.origin, basis.right, 200)
+                        }
+                    } else {
+                        game.brushes[i].timer = game.brushes[i].wait
                     }
-                } else {
-                    game.brushes[i].timer = game.brushes[i].wait
                 }
             } else if game.brushes[i].state == STATE_DOWN {
                 let (next_o, done) = move_vec_toward(game.brushes[i].origin, game.brushes[i].pos1, game.brushes[i].speed * dt)
@@ -1625,16 +2950,53 @@ priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64
             // Carry player smoothly when standing on this platform
             let delta = game.brushes[i].origin.sub(old_o)
             if delta.len_sq() > 0.000001 && (game.player.ground_brush_idx == i.to_i32() || near) {
-                if game.player.origin.z + PLAYER_MIN_Z >= game.brushes[i].maxs.z + old_o.z - 8.0 {
+                if game.player.origin.z + PLAYER_MIN_Z >= game.brushes[i].maxs.z + old_o.z - 10.0 {
+                    game.player.origin = game.player.origin.add(delta)
+                }
+            }
+        } else if k == BRUSH_TRAIN {
+            let old_o = game.brushes[i].origin
+            if game.brushes[i].state == STATE_UP {
+                if game.brushes[i].timer > 0.0 {
+                    game.brushes[i].timer = max_f64(game.brushes[i].timer - dt, 0.0)
+                } else {
+                    let pc_idx = find_path_corner(game.path_corners, game.brushes[i].train_target)
+                    if pc_idx >= 0 {
+                        let pc = pc_idx.to_u64()
+                        let dst = game.path_corners[pc].origin.sub(game.brushes[i].mins)
+                        let (next_o, done) = move_vec_toward(game.brushes[i].origin, dst, game.brushes[i].speed * dt)
+                        game.brushes[i].origin = next_o
+                        if done {
+                            game.brushes[i].train_target = game.path_corners[pc].target.clone()
+                            let pc_w = game.path_corners[pc].wait
+                            if pc_w < 0.0 {
+                                game.brushes[i].state = STATE_TOP
+                            } else {
+                                game.brushes[i].timer = if pc_w > 0.0 { pc_w } else { 0.1 }
+                            }
+                        }
+                    } else {
+                        game.brushes[i].state = STATE_TOP
+                    }
+                }
+            }
+            let delta = game.brushes[i].origin.sub(old_o)
+            if delta.len_sq() > 0.000001 {
+                let on_train = game.player.ground_brush_idx == i.to_i32() ||
+                    pbox.intersects(brush_pos_aabb_xy_z(game.brushes[i], old_o, 6.0, 2.0, 12.0))
+                if on_train && game.player.origin.z + PLAYER_MIN_Z >= game.brushes[i].maxs.z + old_o.z - 10.0 {
                     game.player.origin = game.player.origin.add(delta)
                 }
             }
         } else if k == BRUSH_BUTTON {
-            let pad = if use_pressed { 36.0 } else { 14.0 }
-            if pbox.intersects(brush_world_aabb(game.brushes[i], pad)) {
-                activate_button(mut game, i)
-                if use_pressed {
-                    game.player.use_cooldown = 0.35
+            let is_shoot_only = game.brushes[i].health > 0.0
+            let pad = if use_pressed { 48.0 } else { 16.0 }
+            if game.player.alive && pbox.intersects(brush_world_aabb(game.brushes[i], pad)) {
+                if !is_shoot_only || use_pressed {
+                    activate_button(mut game, i)
+                    if use_pressed {
+                        game.player.use_cooldown = 0.35
+                    }
                 }
             }
             if game.brushes[i].state == STATE_UP {
@@ -1669,6 +3031,7 @@ priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64
                         let fwd = vec3(det_cos(d.yaw), det_sin(d.yaw), 0.0)
                         game.player.vel = fwd.scale(300.0)
                         game.player.on_ground = false
+                        game.player.ground_brush_idx = -1
                         game.player.pickup_flash = 0.65
                         game.sfx.push(SFX_TELEPORT, 245, 0)
                         break
@@ -1686,19 +3049,57 @@ priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64
             if game.brushes[i].timer > 0.0 {
                 game.brushes[i].timer = max_f64(game.brushes[i].timer - dt, 0.0)
             }
-            if game.player.alive && !game.brushes[i].triggered_once && game.brushes[i].timer <= 0.0 {
+            // Triggers with health > 0 or SPAWNFLAG_NOTOUCH(1) are activated by shooting/targeting, not walking!
+            let touchable = game.brushes[i].health <= 0.0 && (game.brushes[i].spawnflags & 1) == 0
+            if touchable && game.player.alive && !game.brushes[i].triggered_once && game.brushes[i].timer <= 0.0 {
                 if pbox.intersects(brush_world_aabb(game.brushes[i], 2.0)) {
-                    if game.brushes[i].wait < 0.0 {
-                        game.brushes[i].triggered_once = true
-                    } else {
-                        game.brushes[i].timer = max_f64(game.brushes[i].wait, 0.5)
-                    }
-                    let msg = game.brushes[i].message.clone()
-                    if !msg.is_empty() {
+                    trigger_brush_fire(mut game, i, 0)
+                }
+            }
+        } else if k == BRUSH_ONLYREGISTERED {
+            if game.brushes[i].timer > 0.0 {
+                game.brushes[i].timer = max_f64(game.brushes[i].timer - dt, 0.0)
+            }
+            if game.player.alive && game.brushes[i].timer <= 0.0 && pbox.intersects(brush_world_aabb(game.brushes[i], 2.0)) {
+                if game.is_registered {
+                    game.brushes[i].active = false
+                    let tgt = game.brushes[i].target.clone()
+                    let kt = game.brushes[i].killtarget.clone()
+                    let dly = game.brushes[i].delay
+                    schedule_or_fire_targets(mut game, tgt, kt, "", dly, 0)
+                } else {
+                    game.brushes[i].timer = max_f64(game.brushes[i].wait, 3.0)
+                    if !game.brushes[i].message.is_empty() {
+                        let msg = game.brushes[i].message.clone()
                         set_message(mut game, msg)
                     }
-                    let tgt = game.brushes[i].target.clone()
-                    fire_targets(mut game, tgt)
+                }
+            }
+        } else if k == BRUSH_SETSKILL {
+            if game.player.alive && pbox.intersects(brush_world_aabb(game.brushes[i], 2.0)) {
+                let m = game.brushes[i].message.trim()
+                let new_sk: u8 = if m == "0" { 0 } else if m == "2" { 2 } else if m == "3" { 3 } else { 1 }
+                if new_sk != game.skill {
+                    game.skill = new_sk
+                    let sk_name = if new_sk == 0 { "Easy" } else if new_sk == 1 { "Normal" } else if new_sk == 2 { "Hard" } else { "Nightmare" }
+                    set_message(mut game, "Skill set to $sk_name")
+                }
+            }
+        } else if k == BRUSH_HURT {
+            if game.brushes[i].timer > 0.0 {
+                game.brushes[i].timer = max_f64(game.brushes[i].timer - dt, 0.0)
+            }
+            if game.player.alive && game.brushes[i].timer <= 0.0 && pbox.intersects(brush_world_aabb(game.brushes[i], 2.0)) {
+                game.brushes[i].timer = max_f64(game.brushes[i].wait, 0.5)
+                damage_player(mut game, game.brushes[i].dmg.to_i32())
+            }
+        } else if k == BRUSH_PUSH {
+            if game.player.alive && pbox.intersects(brush_world_aabb(game.brushes[i], 2.0)) {
+                game.player.vel = game.brushes[i].push_dir.scale(game.brushes[i].speed * 0.5)
+                game.player.on_ground = false
+                game.player.ground_brush_idx = -1
+                if (game.brushes[i].spawnflags & 1) != 0 {
+                    game.brushes[i].active = false
                 }
             }
         }
@@ -1714,13 +3115,16 @@ priv fn step_pickups(mut game: GameState) -> () {
     let pz = game.player.origin.z
 
     for i in 0..game.items.len() {
-        let it = game.items[i]
-        if !it.active {
+        if !game.items[i].active {
             continue
         }
-        let dx = it.origin.x - px
-        let dy = it.origin.y - py
-        let dz = it.origin.z - pz
+        let it_origin = game.items[i].origin
+        let it_kind = game.items[i].kind
+        let it_amt = game.items[i].amount
+        let it_sf = game.items[i].spawnflags
+        let dx = it_origin.x - px
+        let dy = it_origin.y - py
+        let dz = it_origin.z - pz
         if dx * dx + dy * dy > 36.0 * 36.0 || abs_f64(dz) > 48.0 {
             continue
         }
@@ -1729,15 +3133,15 @@ priv fn step_pickups(mut game: GameState) -> () {
         let sfx_id: u16 = SFX_WEAPON_PKUP
         let msg = ""
 
-        if it.kind == PICKUP_HEALTH {
-            let max_h = if (it.spawnflags & 2) != 0 { 200 } else { 100 }
+        if it_kind == PICKUP_HEALTH {
+            let max_h = if (it_sf & 2) != 0 { 200 } else { 100 }
             if game.player.health < max_h {
-                game.player.health = if game.player.health + it.amount > max_h { max_h } else { game.player.health + it.amount }
+                game.player.health = if game.player.health + it_amt > max_h { max_h } else { game.player.health + it_amt }
                 picked = true
                 sfx_id = SFX_HEALTH
-                msg = "Picked up health"
+                msg = if (it_sf & 2) != 0 { "Picked up Megahealth!" } else { "Picked up health" }
             }
-        } else if it.kind == PICKUP_ARMOR1 {
+        } else if it_kind == PICKUP_ARMOR1 {
             if game.player.armor < 100 || game.player.armor_type < 1 {
                 game.player.armor = 100
                 game.player.armor_type = 1
@@ -1745,7 +3149,7 @@ priv fn step_pickups(mut game: GameState) -> () {
                 sfx_id = SFX_ARMOR
                 msg = "You got armor"
             }
-        } else if it.kind == PICKUP_ARMOR2 {
+        } else if it_kind == PICKUP_ARMOR2 {
             if game.player.armor < 150 || game.player.armor_type < 2 {
                 game.player.armor = 150
                 game.player.armor_type = 2
@@ -1753,7 +3157,7 @@ priv fn step_pickups(mut game: GameState) -> () {
                 sfx_id = SFX_ARMOR
                 msg = "You got yellow armor"
             }
-        } else if it.kind == PICKUP_ARMOR_INV {
+        } else if it_kind == PICKUP_ARMOR_INV {
             if game.player.armor < 200 || game.player.armor_type < 3 {
                 game.player.armor = 200
                 game.player.armor_type = 3
@@ -1761,77 +3165,115 @@ priv fn step_pickups(mut game: GameState) -> () {
                 sfx_id = SFX_ARMOR
                 msg = "You got red armor"
             }
-        } else if it.kind == PICKUP_SHELLS {
+        } else if it_kind == PICKUP_SHELLS {
             if game.player.shells < 100 {
-                game.player.shells = if game.player.shells + it.amount > 100 { 100 } else { game.player.shells + it.amount }
+                game.player.shells = if game.player.shells + it_amt > 100 { 100 } else { game.player.shells + it_amt }
                 picked = true
                 msg = "Picked up shells"
             }
-        } else if it.kind == PICKUP_SPIKES {
+        } else if it_kind == PICKUP_SPIKES {
             if game.player.nails < 200 {
-                game.player.nails = if game.player.nails + it.amount > 200 { 200 } else { game.player.nails + it.amount }
+                game.player.nails = if game.player.nails + it_amt > 200 { 200 } else { game.player.nails + it_amt }
                 picked = true
                 msg = "Picked up nails"
             }
-        } else if it.kind == PICKUP_ROCKETS {
+        } else if it_kind == PICKUP_ROCKETS {
             if game.player.rockets < 100 {
-                game.player.rockets = if game.player.rockets + it.amount > 100 { 100 } else { game.player.rockets + it.amount }
+                game.player.rockets = if game.player.rockets + it_amt > 100 { 100 } else { game.player.rockets + it_amt }
                 picked = true
                 msg = "Picked up rockets"
             }
-        } else if it.kind == PICKUP_CELLS {
+        } else if it_kind == PICKUP_CELLS {
             if game.player.cells < 100 {
-                game.player.cells = if game.player.cells + it.amount > 100 { 100 } else { game.player.cells + it.amount }
+                game.player.cells = if game.player.cells + it_amt > 100 { 100 } else { game.player.cells + it_amt }
                 picked = true
                 msg = "Picked up cells"
             }
-        } else if it.kind == PICKUP_WPN_SSG {
+        } else if it_kind == PICKUP_WPN_SSG {
             let had = (game.player.owned_weapons & (1 << 3)) != 0
             if !had || game.player.shells < 100 {
                 game.player.owned_weapons = game.player.owned_weapons | (1 << 3)
-                game.player.shells = if game.player.shells + it.amount > 100 { 100 } else { game.player.shells + it.amount }
+                game.player.shells = if game.player.shells + it_amt > 100 { 100 } else { game.player.shells + it_amt }
                 if !had { game.player.weapon.current = WPN_SUPER_SHOTGUN }
                 picked = true
                 msg = "You got the Double-Barrelled Shotgun"
             }
-        } else if it.kind == PICKUP_WPN_NG {
+        } else if it_kind == PICKUP_WPN_NG {
             let had = (game.player.owned_weapons & (1 << 4)) != 0
             if !had || game.player.nails < 200 {
                 game.player.owned_weapons = game.player.owned_weapons | (1 << 4)
-                game.player.nails = if game.player.nails + it.amount > 200 { 200 } else { game.player.nails + it.amount }
+                game.player.nails = if game.player.nails + it_amt > 200 { 200 } else { game.player.nails + it_amt }
                 if !had { game.player.weapon.current = WPN_NAILGUN }
                 picked = true
                 msg = "You got the Nailgun"
             }
-        } else if it.kind == PICKUP_WPN_RL {
+        } else if it_kind == PICKUP_WPN_RL {
             let had = (game.player.owned_weapons & (1 << 5)) != 0
             if !had || game.player.rockets < 100 {
                 game.player.owned_weapons = game.player.owned_weapons | (1 << 5)
-                game.player.rockets = if game.player.rockets + it.amount > 100 { 100 } else { game.player.rockets + it.amount }
+                game.player.rockets = if game.player.rockets + it_amt > 100 { 100 } else { game.player.rockets + it_amt }
                 if !had { game.player.weapon.current = WPN_ROCKET_LAUNCHER }
                 picked = true
                 msg = "You got the Rocket Launcher"
             }
-        } else if it.kind == PICKUP_KEY1 {
+        } else if it_kind == PICKUP_KEY1 {
             game.player.items_mask = game.player.items_mask | ITEM_KEY_SILVER
             picked = true
+            sfx_id = SFX_KEY_PICKUP
             msg = "You got the Silver Key"
-        } else if it.kind == PICKUP_KEY2 {
+        } else if it_kind == PICKUP_KEY2 {
             game.player.items_mask = game.player.items_mask | ITEM_KEY_GOLD
             picked = true
+            sfx_id = SFX_KEY_PICKUP
             msg = "You got the Gold Key"
-        } else if it.kind == PICKUP_BACKPACK {
-            game.player.shells = if game.player.shells + it.amount > 100 { 100 } else { game.player.shells + it.amount }
+        } else if it_kind == PICKUP_BACKPACK {
+            game.player.shells = if game.player.shells + it_amt > 100 { 100 } else { game.player.shells + it_amt }
             picked = true
             msg = "Picked up backpack"
+        } else if it_kind == PICKUP_QUAD {
+            game.player.quad_timer = 30.0
+            game.player.items_mask = game.player.items_mask | ITEM_QUAD
+            picked = true
+            sfx_id = SFX_POWERUP
+            msg = "Quad Damage!"
+        } else if it_kind == PICKUP_INVULN {
+            game.player.invuln_timer = 30.0
+            game.player.items_mask = game.player.items_mask | ITEM_INVULN
+            picked = true
+            sfx_id = SFX_POWERUP
+            msg = "Pentagram of Protection!"
+        } else if it_kind == PICKUP_INVIS {
+            game.player.invis_timer = 30.0
+            game.player.items_mask = game.player.items_mask | ITEM_INVIS
+            picked = true
+            sfx_id = SFX_POWERUP
+            msg = "Ring of Shadows!"
+        } else if it_kind == PICKUP_SUIT {
+            game.player.suit_timer = 30.0
+            game.player.items_mask = game.player.items_mask | ITEM_SUIT
+            picked = true
+            sfx_id = SFX_POWERUP
+            msg = "Biosuit!"
+        } else if it_kind == PICKUP_SIGIL {
+            let ep = (it_sf & 15).to_u32()
+            game.completed_episodes = game.completed_episodes | (if ep != 0 { ep } else { 1 })
+            picked = true
+            sfx_id = SFX_KEY_PICKUP
+            msg = "You got the Rune!"
         }
 
         if picked {
-            it.active = false
-            game.items[i] = it
+            game.items[i].active = false
             game.player.pickup_flash = 0.45
             game.sfx.push(sfx_id, 210, 0)
-            set_message(mut game, msg)
+            let custom_msg = game.items[i].message.clone()
+            set_message(mut game, if !custom_msg.is_empty() { custom_msg } else { msg })
+            let tgt = game.items[i].target.clone()
+            let kt = game.items[i].killtarget.clone()
+            let dly = game.items[i].delay
+            if !tgt.is_empty() || !kt.is_empty() {
+                schedule_or_fire_targets(mut game, tgt, kt, "", dly, 0)
+            }
         }
     }
 }
@@ -1892,11 +3334,55 @@ pub fn damage_monster(mut game: GameState, idx: u64, dmg: i32, knockback: Vec3) 
     }
 }
 
-/// Performs a 3D hitscan ray against world, shootable buttons, and monsters.
+priv fn damage_barrel(mut game: GameState, idx: u64, dmg: i32, depth: u32) -> () {
+    if idx >= game.barrels.len() || !game.barrels[idx].active || dmg <= 0 {
+        return
+    }
+    game.barrels[idx].hp -= dmg
+    if game.barrels[idx].hp <= 0 {
+        game.barrels[idx].hp = 0
+        game.barrels[idx].active = false
+        let center = vec3(game.barrels[idx].origin.x, game.barrels[idx].origin.y, game.barrels[idx].origin.z + 32.0)
+        if depth < 4 {
+            explode_at_depth(mut game, center, 160, 160.0, -1, depth + 1)
+        }
+    }
+}
+
+/// Performs a 3D hitscan ray against world, shootable brushes/triggers, barrels, and monsters.
 priv fn fire_hitscan(bsp: BspMap, mut game: GameState, origin: Vec3, dir: Vec3, max_dist: f64, dmg: i32, knock: f64) -> bool {
     let end = origin.add_scaled(dir, max_dist)
     let (tr, brush_idx) = trace_world_and_brushes(bsp, game.brushes, 0, origin, end)
     let best_dist = max_dist * tr.fraction
+
+    // Check non-solid shootable trigger_multiple/trigger_once (health > 0) along ray
+    let hit_trig: i64 = -1
+    let trig_dist = best_dist + 4.0
+    for i in 0..game.brushes.len() {
+        if !game.brushes[i].active || game.brushes[i].kind != BRUSH_TRIGGER || game.brushes[i].health <= 0.0 {
+            continue
+        }
+        let t = ray_aabb_hit(origin, dir, trig_dist, brush_world_aabb(game.brushes[i], 4.0))
+        if t >= 0.0 && t < trig_dist {
+            trig_dist = t
+            hit_trig = i.to_i64()
+        }
+    }
+
+    // Check destructible barrels (misc_explobox) along ray
+    let hit_barrel: i64 = -1
+    for i in 0..game.barrels.len() {
+        if !game.barrels[i].active {
+            continue
+        }
+        let bo = game.barrels[i].origin
+        let b_aabb = aabb(vec3(bo.x - 16.0, bo.y - 16.0, bo.z), vec3(bo.x + 16.0, bo.y + 16.0, bo.z + 64.0))
+        let t = ray_aabb_hit(origin, dir, best_dist, b_aabb)
+        if t >= 0.0 && t < best_dist {
+            best_dist = t
+            hit_barrel = i.to_i64()
+        }
+    }
 
     let hit_mon: i64 = -1
     for i in 0..game.monsters.len() {
@@ -1925,10 +3411,19 @@ priv fn fire_hitscan(bsp: BspMap, mut game: GameState, origin: Vec3, dir: Vec3, 
         return true
     }
 
-    // Check if we shot a func_button!
+    if hit_barrel >= 0 {
+        damage_barrel(mut game, hit_barrel.to_u64(), dmg, 0)
+        return true
+    }
+
+    if hit_trig >= 0 {
+        let _ = damage_brush(mut game, hit_trig.to_u64(), dmg)
+        return true
+    }
+
+    // Check if we shot a solid func_button, shootable func_door, or func_door_secret!
     if brush_idx >= 0 && brush_idx.to_u64() < game.brushes.len() {
-        if game.brushes[brush_idx.to_u64()].kind == BRUSH_BUTTON {
-            activate_button(mut game, brush_idx.to_u64())
+        if damage_brush(mut game, brush_idx.to_u64(), dmg) {
             return true
         }
     }
@@ -2004,13 +3499,14 @@ priv fn step_weapons(bsp: BspMap, mut game: GameState, inp: PlayerInput, dt: f64
 
     let basis = angles_to_basis(game.player.yaw, game.player.pitch, 0.0)
     let eye = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z + game.player.view_offset)
+    let quad_mult: i32 = if game.player.quad_timer > 0.0 { 4 } else { 1 }
 
     if w == WPN_AXE {
         game.player.weapon.cooldown = 0.5
         game.player.weapon.anim_timer = 0.35
         game.player.weapon.anim_frame = 1
         game.sfx.push(SFX_AXE_SWING, 220, 0)
-        let _ = fire_hitscan(bsp, mut game, eye, basis.forward, 64.0, 20, 120.0)
+        let _ = fire_hitscan(bsp, mut game, eye, basis.forward, 64.0, 20 * quad_mult, 120.0)
         return
     }
 
@@ -2025,7 +3521,7 @@ priv fn step_weapons(bsp: BspMap, mut game: GameState, inp: PlayerInput, dt: f64
             let sr = game.rng.next_signed_f64() * 0.04
             let su = game.rng.next_signed_f64() * 0.04
             let dir = basis.forward.add_scaled(basis.right, sr).add_scaled(basis.up, su).normalize()
-            let _ = fire_hitscan(bsp, mut game, eye, dir, 2048.0, 4, 40.0)
+            let _ = fire_hitscan(bsp, mut game, eye, dir, 2048.0, 4 * quad_mult, 40.0)
         }
         alert_nearby_monsters(bsp, mut game, 900.0)
         return
@@ -2043,7 +3539,7 @@ priv fn step_weapons(bsp: BspMap, mut game: GameState, inp: PlayerInput, dt: f64
             let sr = game.rng.next_signed_f64() * 0.14
             let su = game.rng.next_signed_f64() * 0.08
             let dir = basis.forward.add_scaled(basis.right, sr).add_scaled(basis.up, su).normalize()
-            let _ = fire_hitscan(bsp, mut game, eye, dir, 2048.0, 4, 45.0)
+            let _ = fire_hitscan(bsp, mut game, eye, dir, 2048.0, 4 * quad_mult, 45.0)
         }
         alert_nearby_monsters(bsp, mut game, 1024.0)
         return
@@ -2064,7 +3560,7 @@ priv fn step_weapons(bsp: BspMap, mut game: GameState, inp: PlayerInput, dt: f64
             vel: basis.forward.scale(1000.0)
             yaw: game.player.yaw
             pitch: game.player.pitch
-            dmg: 9
+            dmg: 9 * quad_mult
             splash_dmg: 0
             splash_radius: 0.0
             owner_is_player: true
@@ -2090,8 +3586,8 @@ priv fn step_weapons(bsp: BspMap, mut game: GameState, inp: PlayerInput, dt: f64
         vel: basis.forward.scale(1000.0)
         yaw: game.player.yaw
         pitch: game.player.pitch
-        dmg: 100
-        splash_dmg: 120
+        dmg: 100 * quad_mult
+        splash_dmg: 120 * quad_mult
         splash_radius: 120.0
         owner_is_player: true
         active: true
@@ -2101,8 +3597,8 @@ priv fn step_weapons(bsp: BspMap, mut game: GameState, inp: PlayerInput, dt: f64
     alert_nearby_monsters(bsp, mut game, 1024.0)
 }
 
-/// Applies Quake radial splash damage and 3D knockback (enables authentic rocket-jumping!).
-priv fn explode_at(mut game: GameState, center: Vec3, max_dmg: i32, radius: f64, direct_mon: i64) -> () {
+/// Applies Quake radial splash damage and 3D knockback (enables authentic rocket-jumping & barrel chains!).
+priv fn explode_at_depth(mut game: GameState, center: Vec3, max_dmg: i32, radius: f64, direct_mon: i64, depth: u32) -> () {
     let basis = angles_to_basis(game.player.yaw, 0.0, 0.0)
     game.sfx.push_3d(SFX_EXPLODE, center, game.player.origin, basis.right, 250)
 
@@ -2121,6 +3617,20 @@ priv fn explode_at(mut game: GameState, center: Vec3, max_dmg: i32, radius: f64,
             let sdmg = (max_dmg.to_f64() * scale).to_i32()
             let dir = if dist > 0.1 { diff.scale(1.0 / dist) } else { vec3(0.0, 0.0, 1.0) }
             damage_monster(mut game, i, sdmg, dir.scale(sdmg.to_f64() * 8.0))
+        }
+    }
+
+    // Splash on nearby barrels (chain-reaction explosions!)
+    for i in 0..game.barrels.len() {
+        if !game.barrels[i].active {
+            continue
+        }
+        let bc = vec3(game.barrels[i].origin.x, game.barrels[i].origin.y, game.barrels[i].origin.z + 32.0)
+        let dist = bc.sub(center).len()
+        if dist < radius {
+            let scale = 1.0 - (dist / radius)
+            let sdmg = (max_dmg.to_f64() * scale).to_i32()
+            damage_barrel(mut game, i, sdmg, depth)
         }
     }
 
@@ -2146,6 +3656,10 @@ priv fn explode_at(mut game: GameState, center: Vec3, max_dmg: i32, radius: f64,
             }
         }
     }
+}
+
+priv fn explode_at(mut game: GameState, center: Vec3, max_dmg: i32, radius: f64, direct_mon: i64) -> () {
+    explode_at_depth(mut game, center, max_dmg, radius, direct_mon, 0)
 }
 
 priv fn step_projectiles(bsp: BspMap, mut game: GameState, dt: f64) -> () {
@@ -2176,7 +3690,7 @@ priv fn step_projectiles(bsp: BspMap, mut game: GameState, dt: f64) -> () {
         let exploded = false
         let direct_mon: i64 = -1
 
-        // Check monster hit (player projectiles)
+        // Check monster, barrel, and shootable trigger hit (player projectiles)
         if p_owner {
             for j in 0..game.monsters.len() {
                 if !game.monsters[j].active || !game.monsters[j].shootable || game.monsters[j].hp <= 0 {
@@ -2194,6 +3708,37 @@ priv fn step_projectiles(bsp: BspMap, mut game: GameState, dt: f64) -> () {
                     break
                 }
             }
+            if !exploded {
+                for j in 0..game.barrels.len() {
+                    if !game.barrels[j].active {
+                        continue
+                    }
+                    let bo = game.barrels[j].origin
+                    let dxy_sq = (hit_pos.x - bo.x) * (hit_pos.x - bo.x) + (hit_pos.y - bo.y) * (hit_pos.y - bo.y)
+                    if dxy_sq <= 22.0 * 22.0 && hit_pos.z >= bo.z - 4.0 && hit_pos.z <= bo.z + 68.0 {
+                        damage_barrel(mut game, j, p_dmg, 0)
+                        exploded = true
+                        break
+                    }
+                }
+            }
+            if !exploded {
+                let seg_vec = hit_pos.sub(p_origin)
+                let seg_len = seg_vec.len()
+                if seg_len > 0.001 {
+                    let seg_dir = seg_vec.scale(1.0 / seg_len)
+                    for j in 0..game.brushes.len() {
+                        if !game.brushes[j].active || game.brushes[j].kind != BRUSH_TRIGGER || game.brushes[j].health <= 0.0 {
+                            continue
+                        }
+                        if ray_aabb_hit(p_origin, seg_dir, seg_len + 4.0, brush_world_aabb(game.brushes[j], 4.0)) >= 0.0 {
+                            let _ = damage_brush(mut game, j, p_dmg)
+                            exploded = true
+                            break
+                        }
+                    }
+                }
+            }
         } else if game.player.alive {
             // Check player hit (enemy projectiles)
             let dxy_sq = (hit_pos.x - game.player.origin.x) * (hit_pos.x - game.player.origin.x) + (hit_pos.y - game.player.origin.y) * (hit_pos.y - game.player.origin.y)
@@ -2205,9 +3750,7 @@ priv fn step_projectiles(bsp: BspMap, mut game: GameState, dt: f64) -> () {
 
         if !exploded && tr.fraction < 1.0 {
             if p_owner && brush_idx >= 0 && brush_idx.to_u64() < game.brushes.len() {
-                if game.brushes[brush_idx.to_u64()].kind == BRUSH_BUTTON {
-                    activate_button(mut game, brush_idx.to_u64())
-                }
+                let _ = damage_brush(mut game, brush_idx.to_u64(), p_dmg)
             }
             exploded = true
         }
@@ -2279,7 +3822,8 @@ priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
 
         if m_state == AI_IDLE {
             game.monsters[i].frame = ((m_anim * 4.0).to_u64()) % 4
-            if game.player.alive && dist < 960.0 {
+            let sight_dist = if game.player.invis_timer > 0.0 { 96.0 } else { 960.0 }
+            if game.player.alive && dist < sight_dist {
                 let tr = bsp.trace_hull(0, m_eye, p_eye)
                 if tr.fraction >= 0.99 {
                     game.monsters[i].state = AI_CHASE
@@ -2312,13 +3856,13 @@ priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
             game.monsters[i].frame = 4 + (((m_anim * 10.0).to_u64()) % 2)
             if game.monsters[i].state_timer <= 0.0 {
                 let los = bsp.trace_hull(0, m_eye, p_eye).fraction >= 0.99
-                if m_kind == MON_DOG || m_kind == MON_KNIGHT || m_kind == MON_DEMON {
+                if m_kind == MON_DOG || m_kind == MON_KNIGHT || m_kind == MON_DEMON || m_kind == MON_FISH {
                     let melee_range = if m_kind == MON_DEMON { 78.0 } else { 64.0 }
                     if dist <= melee_range && los {
-                        let dmg = if m_kind == MON_DEMON { 18 } else if m_kind == MON_KNIGHT { 12 } else { 8 }
+                        let dmg = if m_kind == MON_DEMON { 18 } else if m_kind == MON_KNIGHT { 12 } else if m_kind == MON_FISH { 6 } else { 8 }
                         damage_player(mut game, dmg)
                     }
-                    game.monsters[i].attack_cd = if m_kind == MON_DOG { 0.6 } else { 0.9 }
+                    game.monsters[i].attack_cd = if m_kind == MON_DOG || m_kind == MON_FISH { 0.6 } else { 0.9 }
                 } else if m_kind == MON_ARMY {
                     game.sfx.push_3d(SFX_SOLDIER_ATK, m_origin, game.player.origin, basis.right, 210)
                     if los && dist < 800.0 {
@@ -2332,7 +3876,7 @@ priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
                 } else {
                     if los {
                         let dir = p_eye.sub(m_eye).normalize()
-                        let is_grenade = m_kind == MON_OGRE
+                        let is_grenade = m_kind == MON_OGRE || m_kind == MON_BOSS
                         let pvel = if is_grenade {
                             vec3(dir.x * 520.0, dir.y * 520.0, dir.z * 520.0 + 180.0)
                         } else {
@@ -2344,13 +3888,13 @@ priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
                             vel: pvel
                             yaw: desired_yaw
                             pitch: 0.0
-                            dmg: if is_grenade { 20 } else { 10 }
+                            dmg: if m_kind == MON_BOSS { 35 } else if is_grenade { 20 } else { 10 }
                             splash_dmg: if is_grenade { 30 } else { 0 }
                             splash_radius: if is_grenade { 80.0 } else { 0.0 }
                             owner_is_player: false
                             active: true
                             ttl: 3.0
-                            model_id: if is_grenade { MDL_MISSILE } else { MDL_SPIKE }
+                            model_id: if is_grenade { MDL_GRENADE } else { MDL_SPIKE }
                         })
                     }
                     game.monsters[i].attack_cd = 1.5
@@ -2362,13 +3906,17 @@ priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
 
         // AI_CHASE
         game.monsters[i].frame = ((m_anim * 8.0).to_u64()) % 4
-        let is_melee = m_kind == MON_DOG || m_kind == MON_KNIGHT || m_kind == MON_DEMON
+        let is_melee = m_kind == MON_DOG || m_kind == MON_KNIGHT || m_kind == MON_DEMON || m_kind == MON_FISH
         let atk_range = if is_melee { 62.0 } else { 520.0 }
         let has_los = dist < 960.0 && bsp.trace_hull(0, m_eye, p_eye).fraction >= 0.99
 
         if has_los && dist <= atk_range && game.monsters[i].attack_cd <= 0.0 {
             game.monsters[i].state = AI_ATTACK
             game.monsters[i].state_timer = 0.25
+            continue
+        }
+
+        if m_kind == MON_BOSS {
             continue
         }
 
@@ -2431,7 +3979,7 @@ pub fn build_render_scene(bsp: BspMap, game: GameState) -> RenderScene {
 
     let submodels: Vec<RenderSubmodel> = Vec.with_capacity<RenderSubmodel>(game.brushes.len())
     for b in game.brushes {
-        if b.visible {
+        if b.active && b.visible {
             submodels.push(RenderSubmodel {
                 model_idx: b.model_idx
                 origin: b.origin
@@ -2440,7 +3988,7 @@ pub fn build_render_scene(bsp: BspMap, game: GameState) -> RenderScene {
         }
     }
 
-    let entities: Vec<RenderEntity> = Vec.with_capacity<RenderEntity>(game.monsters.len() + game.items.len() + game.projectiles.len())
+    let entities: Vec<RenderEntity> = Vec.with_capacity<RenderEntity>(game.monsters.len() + game.items.len() + game.projectiles.len() + game.barrels.len())
     for m in game.monsters {
         if !m.active {
             continue
@@ -2455,6 +4003,22 @@ pub fn build_render_scene(bsp: BspMap, game: GameState) -> RenderScene {
             scale: 1.0
             fullbright: false
             fallback_kind: m.kind
+        })
+    }
+    for b in game.barrels {
+        if !b.active {
+            continue
+        }
+        entities.push(RenderEntity {
+            model_id: -1
+            origin: vec3(b.origin.x, b.origin.y, b.origin.z + 20.0)
+            yaw: 0.0
+            pitch: 0.0
+            frame: 0
+            skin: 0
+            scale: 1.0
+            fullbright: false
+            fallback_kind: 3
         })
     }
     for it in game.items {

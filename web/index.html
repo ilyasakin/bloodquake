@@ -275,8 +275,9 @@
     }
     .setting-group {
       display: inline-flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 8px;
+      gap: 10px;
     }
     .setting-group label {
       display: inline-flex;
@@ -286,7 +287,7 @@
       cursor: pointer;
     }
     input[type="range"] {
-      width: 104px;
+      width: 96px;
       accent-color: var(--rust);
       cursor: pointer;
     }
@@ -312,8 +313,8 @@
     #notice {
       width: 100%;
       max-width: 960px;
-      min-height: 1.1em;
-      font-size: 0.75rem;
+      min-height: 1.2em;
+      font-size: 0.77rem;
       color: var(--bronze);
     }
   </style>
@@ -332,7 +333,7 @@
       <button id="btn-demo" title="Load built-in deterministic demo level">Demo</button>
       <button id="btn-sfx" title="Toggle PAK WAV / Synth SFX">SFX: ON</button>
       <button id="btn-ambient" title="Toggle Dark Ambient Drone">Ambient: ON</button>
-      <button id="btn-fs" title="Fullscreen 4:3">Fullscreen</button>
+      <button id="btn-fs" title="Toggle Fullscreen 4:3 (F)">Fullscreen</button>
       <input type="file" id="pak-file" accept=".pak,.PAK" hidden />
     </div>
   </header>
@@ -363,8 +364,10 @@
   <div class="settings-bar">
     <div class="setting-group">
       <label for="sens-slider">Mouse Sens <span id="sens-val">1.0x</span></label>
-      <input type="range" id="sens-slider" min="0.4" max="3.0" step="0.1" value="1.0" />
+      <input type="range" id="sens-slider" min="0.2" max="3.0" step="0.1" value="1.0" />
       <label><input type="checkbox" id="invert-y" /> Invert Y</label>
+      <label for="vol-slider">Vol <span id="vol-val">85%</span></label>
+      <input type="range" id="vol-slider" min="0" max="100" step="5" value="85" />
     </div>
     <div class="setting-group">
       <span>Drag canvas or use Arrow keys to look without Pointer Lock</span>
@@ -375,8 +378,9 @@
 
   <div class="controls">
     <div>
-      <b>WASD</b> Move/Air-Strafe · <b>Mouse / Arrows</b> 3D Look · <b>Space</b> Jump/Bhop ·
-      <b>Click / Ctrl / F</b> Fire · <b>E</b> Use · <b>1–5</b> Weapons · <b>Tab / M</b> Next Map · <b>Esc</b> Pause
+      <b>WASD</b> Move/Air-Strafe · <b>Mouse / Arrows</b> 3D Look · <b>Space</b> Jump/Respawn ·
+      <b>Click / Ctrl</b> Fire · <b>E</b> Use · <b>1–5 / Wheel</b> Weapons · <b>R</b> Restart (dead) ·
+      <b>F</b> Fullscreen · <b>Tab / M</b> Next Map · <b>Esc</b> Pause
     </div>
     <div>Drop <code>pak0.pak</code> onto window</div>
   </div>
@@ -391,6 +395,7 @@
       4: 'NAILGUN',
       5: 'ROCKET',
     };
+    const WEAPON_SLOTS = [1, 2, 3, 4, 5];
 
     const stage = document.getElementById('stage');
     const canvas = document.getElementById('screen');
@@ -405,9 +410,12 @@
     const fileInput = document.getElementById('pak-file');
     const btnSfx = document.getElementById('btn-sfx');
     const btnAmbient = document.getElementById('btn-ambient');
+    const btnFs = document.getElementById('btn-fs');
     const sensSlider = document.getElementById('sens-slider');
     const sensVal = document.getElementById('sens-val');
     const invertYBox = document.getElementById('invert-y');
+    const volSlider = document.getElementById('vol-slider');
+    const volVal = document.getElementById('vol-val');
 
     const elMap = document.getElementById('st-map');
     const elHp = document.getElementById('st-hp');
@@ -417,7 +425,34 @@
     const elSpeed = document.getElementById('st-speed');
     const elFps = document.getElementById('st-fps');
 
+    function readPref(key, fallback) {
+      try {
+        const raw = globalThis.localStorage?.getItem(key);
+        return raw === null || raw === undefined ? fallback : raw;
+      } catch (_) {
+        return fallback;
+      }
+    }
+
+    function writePref(key, val) {
+      try {
+        globalThis.localStorage?.setItem(key, String(val));
+      } catch (_) { /* ignore storage restrictions */ }
+    }
+
+    let mouseSens = Math.max(0.2, Math.min(3.0, parseFloat(readPref('bq.mouseSens', '1.0')) || 1.0));
+    let invertY = readPref('bq.invertY', '0') === '1';
+    let masterVolPct = Math.max(0, Math.min(100, parseInt(readPref('bq.masterVol', '85'), 10)));
+    if (!Number.isFinite(masterVolPct)) masterVolPct = 85;
+
+    sensSlider.value = mouseSens.toFixed(1);
+    sensVal.textContent = `${mouseSens.toFixed(1)}x`;
+    invertYBox.checked = invertY;
+    volSlider.value = String(masterVolPct);
+    volVal.textContent = `${masterVolPct}%`;
+
     const audio = new QuakeAudio({
+      masterVolume: masterVolPct / 100,
       onStateChange: () => refreshAudioUi(),
     });
 
@@ -426,10 +461,11 @@
     let availableMaps = ['demo'];
     let paused = false;
     let lastAlive = true;
+    let lastMapName = '';
+    let lastStatusMessage = '';
+    let lastWeaponSlot = 2;
+    let lastOwnedWeapons = (1 << 1) | (1 << 2);
     let loadGeneration = 0;
-
-    let mouseSens = 1.0;
-    let invertY = false;
 
     const hudCache = {
       mapText: '',
@@ -453,10 +489,14 @@
       btnAmbient.classList.toggle('off', audio.ambientMuted);
     }
 
+    // Synchronous user-gesture unlock (runs in capture phase before any await or pointer lock)
     function unlockAudio() {
       audio.unlock();
-      queueMicrotask(refreshAudioUi);
-      setTimeout(refreshAudioUi, 60);
+      refreshAudioUi();
+    }
+
+    for (const evt of ['pointerdown', 'mousedown', 'click', 'touchstart', 'keydown']) {
+      window.addEventListener(evt, unlockAudio, { capture: true, passive: true });
     }
 
     function setPaused(nextPaused) {
@@ -465,8 +505,30 @@
       if (paused) clearAllInputs();
     }
 
+    function toggleFullscreen() {
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      } else if (stage.requestFullscreen) {
+        stage.requestFullscreen().catch(() => {});
+      }
+    }
+
+    function ensureMapOption(mapName) {
+      if (!mapName) return;
+      if (!availableMaps.includes(mapName)) {
+        availableMaps = [...availableMaps, mapName];
+        const opt = document.createElement('option');
+        opt.value = mapName;
+        opt.textContent = mapName;
+        mapSelect.appendChild(opt);
+      }
+    }
+
     function populateMapSelect(maps, activeMap) {
-      availableMaps = maps && maps.length > 0 ? maps : ['demo'];
+      availableMaps = maps && maps.length > 0 ? [...maps] : ['demo'];
+      if (activeMap && !availableMaps.includes(activeMap)) {
+        availableMaps.push(activeMap);
+      }
       mapSelect.innerHTML = '';
       for (const name of availableMaps) {
         const opt = document.createElement('option');
@@ -475,7 +537,7 @@
         if (name === activeMap) opt.selected = true;
         mapSelect.appendChild(opt);
       }
-      if (activeMap && availableMaps.includes(activeMap)) {
+      if (activeMap) {
         mapSelect.value = activeMap;
       }
     }
@@ -485,20 +547,44 @@
       ctx.putImageData(img, 0, 0);
     }
 
-    function updateStatusHud(st) {
+    function updateStatusHud(st, opts = {}) {
       if (!st) return;
+      const fromExplicitLoad = Boolean(opts.fromExplicitLoad);
       const mapName = st.map_name || 'demo';
-      const mapText = `${mapName} (${pakLabel})`;
-      if (mapText !== hudCache.mapText) {
-        hudCache.mapText = mapText;
-        elMap.textContent = mapText;
-        if (availableMaps.includes(mapName) && mapSelect.value !== mapName) {
+      const prevMapName = lastMapName;
+      const mapChanged = mapName !== prevMapName;
+
+      if (mapChanged) {
+        lastMapName = mapName;
+        ensureMapOption(mapName);
+        if (mapSelect.value !== mapName) {
+          // Programmatic value assignment does NOT fire 'change' -> zero redundant reload
           mapSelect.value = mapName;
         }
       }
 
+      const mapText = `${mapName} (${pakLabel})`;
+      if (mapText !== hudCache.mapText) {
+        hudCache.mapText = mapText;
+        elMap.textContent = mapText;
+      }
+
+      // Auto-sync notice on engine-initiated trigger_changelevel (e.g. start -> e1m1)
+      if (mapChanged && prevMapName && !fromExplicitLoad) {
+        const msg = (st.message || '').trim() || `Loaded ${mapName}`;
+        setNotice(msg);
+      }
+
+      const liveMsg = (st.message || '').trim();
+      if (liveMsg !== lastStatusMessage) {
+        lastStatusMessage = liveMsg;
+        if (liveMsg) {
+          setNotice(liveMsg);
+        }
+      }
+
       lastAlive = st.alive !== false;
-      const hpText = lastAlive ? `${st.health ?? 100}` : 'DEAD (FIRE/USE)';
+      const hpText = lastAlive ? `${st.health ?? 100}` : 'DEAD (SPACE / R)';
       if (hpText !== hudCache.hpText) {
         hudCache.hpText = hpText;
         elHp.textContent = hpText;
@@ -511,6 +597,10 @@
       }
 
       const wpnSlot = st.weapon ?? 2;
+      lastWeaponSlot = wpnSlot;
+      if (typeof st.owned_weapons === 'number' && st.owned_weapons > 0) {
+        lastOwnedWeapons = st.owned_weapons >>> 0;
+      }
       const wpnName = WEAPON_NAMES[wpnSlot] || 'WPN';
       const ammoText = wpnSlot === 1 ? `— · ${wpnName}` : `${st.ammo ?? 0} · ${wpnName}`;
       if (ammoText !== hudCache.ammoText) {
@@ -540,12 +630,13 @@
         pakLabel = label;
         accumMs = 0;
         lastTs = performance.now();
+        lastStatusMessage = '';
         clearAllInputs();
         setPaused(false);
         const { wavCount } = audio.loadPak(bytes);
         populateMapSelect(maps, status.map_name);
         blitPixels(pixels);
-        updateStatusHud(status);
+        updateStatusHud(status, { fromExplicitLoad: true });
         const sfxInfo = wavCount > 0 ? `${wavCount} PAK WAVs` : 'Synth SFX';
         setNotice(`Loaded ${label} (${status.map_name}, ${maps.length} map${maps.length === 1 ? '' : 's'}) in ${ms.toFixed(1)}ms · ${sfxInfo}`);
         return true;
@@ -555,17 +646,19 @@
       }
     }
 
-    function switchMap(mapName) {
+    function switchMap(mapName, opts = {}) {
       if (!engine || !engine.isActive()) return;
       try {
         const t0 = performance.now();
         const { pixels, status } = engine.loadMap(mapName);
         const ms = performance.now() - t0;
+        lastStatusMessage = '';
         clearAllInputs();
         setPaused(false);
         blitPixels(pixels);
-        updateStatusHud(status);
-        setNotice(`Switched to map '${status.map_name}' in ${ms.toFixed(1)}ms`);
+        updateStatusHud(status, { fromExplicitLoad: true });
+        const verb = opts.isRestart ? 'Restarted' : 'Loaded';
+        setNotice(`${verb} ${status.map_name} in ${ms.toFixed(1)}ms`);
       } catch (err) {
         setNotice(`Failed to load map '${mapName}': ${err.message}`);
       }
@@ -576,6 +669,17 @@
       const curIdx = availableMaps.indexOf(mapSelect.value);
       const next = availableMaps[(curIdx + 1) % availableMaps.length];
       switchMap(next);
+    }
+
+    function cycleWeapon(dir) {
+      if (!engine || !engine.isActive() || paused || !lastAlive) return;
+      const owned = WEAPON_SLOTS.filter((slot) => (lastOwnedWeapons & (1 << slot)) !== 0);
+      if (owned.length <= 1) return;
+      const cur = queuedWeapon || lastWeaponSlot;
+      let idx = owned.indexOf(cur);
+      if (idx < 0) idx = 0;
+      const nextIdx = (idx + (dir > 0 ? 1 : -1) + owned.length) % owned.length;
+      queuedWeapon = owned[nextIdx];
     }
 
     // SOCD-safe WASD input + 3D mouse-look accumulator (yaw + pitch)
@@ -590,6 +694,9 @@
     let pendingYawMrad = 0;
     let pendingPitchMrad = 0;
     let ignoreMouseUntil = 0;
+    let ignoreMouseEvents = 0;
+    let wheelAccum = 0;
+    let lastWheelSwitchMs = 0;
 
     // SOCD last-input-wins trackers
     let lastFwdBit = 0;
@@ -599,6 +706,7 @@
 
     const BASE_SENS_MRAD_PER_PX = 2.4;
     const MAX_DELTA_MRAD = 1800;
+    const MAX_MOUSE_SPIKE_PX = 250;
 
     function clearAllInputs() {
       keys.clear();
@@ -608,6 +716,7 @@
       queuedWeapon = 0;
       pendingYawMrad = 0;
       pendingPitchMrad = 0;
+      wheelAccum = 0;
       lastFwdBit = 0;
       lastSideBit = 0;
       lastTurnBit = 0;
@@ -634,8 +743,7 @@
         case 'Space': return BTN.JUMP;
         case 'KeyE': return BTN.USE;
         case 'ControlLeft':
-        case 'ControlRight':
-        case 'KeyF': return BTN.FIRE;
+        case 'ControlRight': return BTN.FIRE;
         case 'ShiftLeft':
         case 'ShiftRight': return BTN.RUN;
         default: return 0;
@@ -662,7 +770,11 @@
         clearAllInputs();
         return;
       }
-      unlockAudio();
+
+      if (PREVENT_CODES.has(e.code)) {
+        e.preventDefault();
+        blurFocusedControl();
+      }
 
       if (e.code === 'Escape' && !e.repeat) {
         if (document.pointerLockElement === canvas) {
@@ -680,20 +792,31 @@
         return;
       }
 
-      if (PREVENT_CODES.has(e.code)) {
+      if (e.code === 'KeyF' && !e.repeat) {
         e.preventDefault();
         blurFocusedControl();
+        toggleFullscreen();
+        return;
+      }
+
+      if (e.code === 'KeyR' && !e.repeat && !lastAlive) {
+        e.preventDefault();
+        blurFocusedControl();
+        switchMap(lastMapName || mapSelect.value || 'demo', { isRestart: true });
+        return;
       }
 
       const wpn = codeToWeapon(e.code);
       if (wpn && !e.repeat) {
+        blurFocusedControl();
         queuedWeapon = wpn;
         return;
       }
 
-      keys.add(e.code);
       const bit = codeToBit(e.code);
       if (bit) {
+        blurFocusedControl();
+        keys.add(e.code);
         if (bit & (BTN.JUMP | BTN.FIRE | BTN.USE)) {
           queuedButtons |= bit;
         }
@@ -715,16 +838,27 @@
     });
 
     window.addEventListener('blur', clearAllInputs);
-    document.addEventListener('fullscreenchange', clearAllInputs);
+    window.addEventListener('pagehide', clearAllInputs);
+    document.addEventListener('fullscreenchange', () => {
+      clearAllInputs();
+      btnFs.textContent = document.fullscreenElement ? 'Exit Fullscreen' : 'Fullscreen';
+    });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) clearAllInputs();
     });
+    document.addEventListener('pointerlockerror', () => {
+      mouseDown = false;
+      dragLooking = false;
+    });
 
-    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    canvas.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      mouseDown = false;
+      dragLooking = false;
+    });
 
     canvas.addEventListener('click', () => {
       blurFocusedControl();
-      unlockAudio();
       if (paused) setPaused(false);
       if (document.pointerLockElement !== canvas && canvas.requestPointerLock) {
         try {
@@ -742,7 +876,8 @@
       lockPill.classList.toggle('locked', locked);
       pendingYawMrad = 0;
       pendingPitchMrad = 0;
-      ignoreMouseUntil = performance.now() + 60;
+      ignoreMouseUntil = performance.now() + 80;
+      ignoreMouseEvents = locked ? 2 : 0;
       if (locked) {
         blurFocusedControl();
         setPaused(false);
@@ -754,7 +889,8 @@
     function accumulateMouseDelta(dx, dy) {
       if (paused || !lastAlive) return;
       if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
-      if (Math.abs(dx) > 350 || Math.abs(dy) > 350) return;
+      // macOS / Chrome pointer-lock spike guard: drop bogus single-event jumps > 250px
+      if (Math.abs(dx) > MAX_MOUSE_SPIKE_PX || Math.abs(dy) > MAX_MOUSE_SPIKE_PX) return;
       const scale = BASE_SENS_MRAD_PER_PX * mouseSens;
       // Quake yaw: +CCW (left), -CW (right); pitch: +down, -up
       pendingYawMrad += -dx * scale;
@@ -763,6 +899,10 @@
 
     document.addEventListener('mousemove', (e) => {
       if (document.pointerLockElement === canvas) {
+        if (ignoreMouseEvents > 0) {
+          ignoreMouseEvents--;
+          return;
+        }
         if (performance.now() < ignoreMouseUntil) return;
         accumulateMouseDelta(e.movementX || 0, e.movementY || 0);
       } else if (dragLooking) {
@@ -774,8 +914,27 @@
       }
     });
 
+    function handleWeaponWheel(e) {
+      const overStage = stage.contains(e.target);
+      const locked = document.pointerLockElement === canvas;
+      if (!locked && !overStage) return;
+      e.preventDefault();
+      if (paused || !lastAlive || !Number.isFinite(e.deltaY) || e.deltaY === 0) return;
+
+      const now = performance.now();
+      if (now - lastWheelSwitchMs < 85) return;
+      wheelAccum += e.deltaY;
+      if (Math.abs(wheelAccum) >= 24) {
+        const dir = wheelAccum > 0 ? 1 : -1;
+        wheelAccum = 0;
+        lastWheelSwitchMs = now;
+        cycleWeapon(dir);
+      }
+    }
+
+    window.addEventListener('wheel', handleWeaponWheel, { passive: false });
+
     canvas.addEventListener('mousedown', (e) => {
-      unlockAudio();
       blurFocusedControl();
       if (paused) setPaused(false);
       if (e.button === 0) {
@@ -800,43 +959,50 @@
 
     // Settings controls
     sensSlider.addEventListener('input', () => {
-      mouseSens = parseFloat(sensSlider.value) || 1.0;
+      mouseSens = Math.max(0.2, Math.min(3.0, parseFloat(sensSlider.value) || 1.0));
       sensVal.textContent = `${mouseSens.toFixed(1)}x`;
+      writePref('bq.mouseSens', mouseSens.toFixed(1));
     });
+    sensSlider.addEventListener('change', () => sensSlider.blur());
+
     invertYBox.addEventListener('change', () => {
       invertY = invertYBox.checked;
+      writePref('bq.invertY', invertY ? '1' : '0');
+      invertYBox.blur();
     });
+
+    volSlider.addEventListener('input', () => {
+      const pct = Math.max(0, Math.min(100, parseInt(volSlider.value, 10) || 0));
+      volVal.textContent = `${pct}%`;
+      audio.setMasterVolume(pct / 100);
+      writePref('bq.masterVol', pct);
+    });
+    volSlider.addEventListener('change', () => volSlider.blur());
 
     // Toolbar controls
     mapSelect.addEventListener('change', () => {
       blurFocusedControl();
-      unlockAudio();
       switchMap(mapSelect.value);
     });
     btnSfx.addEventListener('click', () => {
       btnSfx.blur();
-      unlockAudio();
       audio.toggleSfxMute();
     });
     btnAmbient.addEventListener('click', () => {
       btnAmbient.blur();
-      unlockAudio();
       audio.toggleAmbientMute();
     });
-    document.getElementById('btn-fs').addEventListener('click', (e) => {
+    btnFs.addEventListener('click', (e) => {
       e.currentTarget.blur();
-      unlockAudio();
-      if (stage.requestFullscreen) stage.requestFullscreen().catch(() => {});
+      toggleFullscreen();
     });
     document.getElementById('btn-demo').addEventListener('click', (e) => {
       e.currentTarget.blur();
-      unlockAudio();
       loadGeneration++;
       loadPakData(null, 'demo');
     });
     document.getElementById('btn-open').addEventListener('click', (e) => {
       e.currentTarget.blur();
-      unlockAudio();
       fileInput.click();
     });
     fileInput.addEventListener('change', async () => {
@@ -999,7 +1165,7 @@
       const initRes = engine.init(null);
       populateMapSelect(initRes.maps, initRes.status.map_name);
       blitPixels(initRes.pixels);
-      updateStatusHud(initRes.status);
+      updateStatusHud(initRes.status, { fromExplicitLoad: true });
       setNotice(`Ready in built-in demo map (${initRes.status.map_name}) · Drop pak0.pak to play Quake 1`);
       refreshAudioUi();
 

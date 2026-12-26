@@ -11,6 +11,11 @@
  *        a) Built-in deterministic demo map (no external .pak)
  *        b) Quake 1 Shareware assets/pak0.pak `start` map
  *        c) Quake 1 Shareware assets/pak0.pak `e1m1` map
+ *        d) Real multi-step Shareware playthroughs:
+ *           - `start` hub -> skill portal -> Episode Hub -> Episode 1 slipgate -> `e1m1`
+ *           - `e1m1` double doors open & walk-through -> `func_button` -> elevator -> combat kill
+ *           - `e1m6` `func_plat` lift ride + shells pickup, `demo` armor pickup
+ *        e) All 9 Shareware maps boot + tick + render + Native == Wasm parity (`start`, `e1m1`..`e1m8`)
  *   4. Non-trivial rendered output checks (unique colors, luminance variance, alpha=255,
  *      not blank/black/single-color, and distinct frames when moving/turning camera).
  *   5. Optional `--dump-png-dir <dir>` to export lossless PNG frames for visual inspection.
@@ -185,6 +190,94 @@ const e1m1MapCases = [
   },
 ];
 
+// All 9 Quake 1 Shareware maps inside assets/pak0.pak
+const SHAREWARE_MAPS = ['start', 'e1m1', 'e1m2', 'e1m3', 'e1m4', 'e1m5', 'e1m6', 'e1m7', 'e1m8'];
+
+// Shared multi-step playthrough script builders for real Quake 1 Shareware gameplay verification
+const PLAYTHROUGH_START_TO_HUB = [
+  seg(240, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // walk down Normal skill hall through trigger_multiple *16 & portal *2
+  seg(35, 0, 0, 0, 0, 0, 0), // settle on Episode Hub floor
+];
+
+const PLAYTHROUGH_START_E1_ARCHWAY = [
+  ...PLAYTHROUGH_START_TO_HUB,
+  seg(1, 0, 0, 0, 1571, 0, 0), // turn left 90 deg (-X) into Episode 1 archway
+  seg(55, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // cross trigger_onlyregistered *51 (must stay silent in Shareware)
+];
+
+const PLAYTHROUGH_START_TO_SLIPGATE = [
+  ...PLAYTHROUGH_START_TO_HUB,
+  seg(1, 0, 0, 0, 1571, 0, 0), // turn left 90 deg (-X)
+  seg(115, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // walk up Episode 1 stairs past trigger_multiple *20 & *21
+  seg(35, 0, 0, 0, 0, 0, 0), // settle in slipgate alcove
+  seg(1, 0, 0, 0, 1571, 0, 0), // turn left 90 deg (-Y) to face Episode 1 slipgate
+];
+
+const PLAYTHROUGH_START_TO_E1M1 = [
+  ...PLAYTHROUGH_START_TO_SLIPGATE,
+  seg(24, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // step into trigger_changelevel *14 -> transition to e1m1!
+];
+
+const PLAYTHROUGH_E1M1_BEFORE_DOORS = [
+  seg(173, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // walk down entrance hall to y~580
+  seg(35, 0, 0, 0, 0, 0, 0), // settle velocity
+  seg(1, 0, 0, 0, 1571, 0, 0), // turn left 90 deg (-X) facing double doors *1/*2
+  seg(26, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // stand in front of closed doors (x~360)
+];
+
+const PLAYTHROUGH_E1M1_OPEN_DOORWAY = [
+  seg(173, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+  seg(35, 0, 0, 0, 0, 0, 0),
+  seg(1, 0, 0, 0, 1571, 0, 0),
+  seg(42, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // trigger door field (x~280) -> double doors slide open
+  seg(10, 0, 0, 0, 0, 0, 0), // pause briefly so doors open wide visibly
+];
+
+const PLAYTHROUGH_E1M1_THROUGH_DOORS = [
+  seg(173, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+  seg(35, 0, 0, 0, 0, 0, 0),
+  seg(1, 0, 0, 0, 1571, 0, 0),
+  seg(65, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // walk right through open doors *1/*2 (x=255..209 -> x<185)
+];
+
+const PLAYTHROUGH_E1M1_BUTTON_ELEV_COMBAT = [
+  seg(173, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+  seg(35, 0, 0, 0, 0, 0, 0),
+  seg(1, 0, 0, 0, 1571, 0, 0),
+  seg(160, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // walk through open doors, press func_button *4, ride func_door *3 elevator down
+  seg(30, 0, 0, 0, 0, 0, 0),
+  seg(1, 0, 0, 0, -1571, 0, 0), // turn right 90 deg (+Y) into lower combat corridor
+  seg(75, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // advance off elevator into lower hall
+  seg(12, BTN_RIGHT | BTN_RUN, 0, 0, 0, 0, 0), // align with monster_army Grunt
+  seg(15, 0, 0, 0, 0, 0, 0),
+  seg(2, BTN_FIRE, 0, 0, 0, 0, 0),
+  seg(28, 0, 0, 0, 0, 0, 0),
+  seg(2, BTN_FIRE, 0, 0, 0, 0, 0),
+  seg(28, 0, 0, 0, 0, 0, 0),
+  seg(2, BTN_FIRE, 0, 0, 0, 0, 0),
+  seg(28, 0, 0, 0, 0, 0, 0),
+];
+
+const PLAYTHROUGH_E1M6_PLAT_DROP = [
+  seg(80, BTN_RIGHT | BTN_RUN, 0, 0, 0, 0, 0), // drop to pit floor z~24
+  seg(15, 0, 0, 0, 0, 0, 0),
+];
+
+const PLAYTHROUGH_E1M6_PLAT_RIDE = [
+  ...PLAYTHROUGH_E1M6_PLAT_DROP,
+  seg(60, BTN_LEFT | BTN_RUN, 0, 0, 0, 0, 0), // step onto func_plat at y=641..703
+  seg(60, 0, 0, 0, 0, 0, 0), // ride func_plat up to top ledge z~216
+];
+
+const PLAYTHROUGH_E1M6_PICKUP = [
+  seg(25, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // grab shells pickup ahead of spawn
+];
+
+const PLAYTHROUGH_DEMO_PICKUP = [
+  seg(25, BTN_RIGHT | BTN_RUN, 0, 0, 0, 0, 0),
+  seg(35, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // grab armor1 pickup
+];
+
 // --- Pure-JS lossless PNG encoder (zero dependencies) ---
 
 const CRC_TABLE = (() => {
@@ -329,6 +422,37 @@ function assertNonTrivialFrame(stats, label) {
   }
   if (stats.vpLumStdDev < 3.0) {
     throw new Error(`${label}: 3D viewport luminance variance too low (vpLumStdDev=${stats.vpLumStdDev.toFixed(2)})`);
+  }
+}
+
+function assertFiniteStatus(status, label) {
+  const numericFields = [
+    'ticks',
+    'health',
+    'armor',
+    'ammo',
+    'shells',
+    'nails',
+    'rockets',
+    'kills',
+    'total_monsters',
+    'player_x',
+    'player_y',
+    'player_z',
+    'yaw_mrad',
+    'pitch_mrad',
+    'speed',
+  ];
+  for (const field of numericFields) {
+    const v = status[field];
+    if (typeof v !== 'number' || !Number.isFinite(v)) {
+      throw new Error(`${label}: non-finite status.${field} = ${String(v)}`);
+    }
+  }
+  if (Math.abs(status.player_x) > 16384 || Math.abs(status.player_y) > 16384 || Math.abs(status.player_z) > 16384) {
+    throw new Error(
+      `${label}: out-of-bounds coordinates (${status.player_x}, ${status.player_y}, ${status.player_z})`,
+    );
   }
 }
 
@@ -708,7 +832,53 @@ async function main() {
   // 1. Built-in deterministic demo map
   runSuite('Demo Map (built-in, no external PAK)', demoCases, { mapName: 'demo' });
 
-  // 2. Real Quake 1 Shareware pak0.pak (`start` and `e1m1`)
+  // Helper to run a single parity + gameplay-assertion check in both Native and Wasm
+  function runPlaythroughCheck(label, { pakPath: pPath = null, pakBytes = null, mapName, segments, pngName = null, verify }) {
+    const nRes = runNative(segments, { pakPath: pPath, mapName });
+    const wRes = wasm.runCase(segments, { pakBytes, mapName });
+    const shaEq = nRes.fbSha256 === wRes.fbSha256;
+    const statusEq = nRes.statusJson === wRes.statusJson;
+    const stats = analyzeFrame(wRes.rgba);
+
+    let err = null;
+    try {
+      assertFiniteStatus(wRes.status, label);
+      assertNonTrivialFrame(stats, label);
+      if (verify) verify(wRes.status, wRes);
+    } catch (e) {
+      err = e.message;
+    }
+
+    if (dumpPngDir && pngName) {
+      const pngBuf = encodePngRgba(wRes.rgba, SCREEN_W, SCREEN_H, 2);
+      writeFileSync(join(dumpPngDir, pngName), pngBuf);
+    }
+
+    if (shaEq && statusEq && !err) {
+      passed++;
+      console.log(
+        `  PASS  ${label.padEnd(56)} sha256=${wRes.fbSha256.slice(0, 16)}.. ` +
+        `map=${wRes.status.map_name} pos=(${wRes.status.player_x},${wRes.status.player_y},${wRes.status.player_z})`,
+      );
+    } else {
+      failed++;
+      console.error(`  FAIL  ${label}`);
+      if (!shaEq) {
+        console.error(`    native sha256: ${nRes.fbSha256}`);
+        console.error(`    wasm   sha256: ${wRes.fbSha256}`);
+      }
+      if (!statusEq) {
+        console.error(`    native status: ${nRes.statusJson}`);
+        console.error(`    wasm   status: ${wRes.statusJson}`);
+      }
+      if (err) {
+        console.error(`    assertion: ${err}`);
+      }
+    }
+    return wRes;
+  }
+
+  // 2. Real Quake 1 Shareware pak0.pak (`start`, `e1m1`, full playthroughs, and all 9 maps)
   if (!existsSync(pakPath)) {
     failed++;
     console.error(`\n  FAIL  Missing Quake 1 Shareware PAK at ${pakPath}. Run ./scripts/fetch-quake-shareware.sh.`);
@@ -717,6 +887,196 @@ async function main() {
     console.log(`\nLoaded Quake 1 Shareware PAK: ${pakPath} (${(pakBytes.length / 1048576).toFixed(2)} MiB)`);
     runSuite('Quake 1 Shareware pak0.pak — start', startMapCases, { pakPath, pakBytes, mapName: 'start' });
     runSuite('Quake 1 Shareware pak0.pak — e1m1', e1m1MapCases, { pakPath, pakBytes, mapName: 'e1m1' });
+
+    console.log('\n--- Real Multi-Step Quake 1 Shareware Playthrough (Native == Wasm) ---');
+    runPlaythroughCheck('playthrough: start skill portal -> Episode Hub floor', {
+      pakPath,
+      pakBytes,
+      mapName: 'start',
+      segments: PLAYTHROUGH_START_TO_HUB,
+      pngName: 'start_episode_hall.png',
+      verify: (st) => {
+        if (st.map_name !== 'start' || !st.alive) {
+          throw new Error(`expected alive in start, got map=${st.map_name} alive=${st.alive}`);
+        }
+        if (st.player_y < 1520 || st.player_y > 1800 || st.player_z < 18 || st.player_z > 64) {
+          throw new Error(`did not land cleanly on Episode Hub floor: (${st.player_x},${st.player_y},${st.player_z})`);
+        }
+        if (!st.message.includes('NORMAL')) {
+          throw new Error(`expected trigger_multiple NORMAL skill message, got "${st.message}"`);
+        }
+      },
+    });
+
+    runPlaythroughCheck('playthrough: start Episode 1 archway (silent *51 check)', {
+      pakPath,
+      pakBytes,
+      mapName: 'start',
+      segments: PLAYTHROUGH_START_E1_ARCHWAY,
+      verify: (st) => {
+        if (st.player_x >= 300) {
+          throw new Error(`blocked before Episode 1 archway: x=${st.player_x}`);
+        }
+        if (/registered users only/i.test(st.message)) {
+          throw new Error(`spurious registered-only message inside Episode 1 archway: "${st.message}"`);
+        }
+      },
+    });
+
+    runPlaythroughCheck('playthrough: start Episode 1 slipgate approach', {
+      pakPath,
+      pakBytes,
+      mapName: 'start',
+      segments: PLAYTHROUGH_START_TO_SLIPGATE,
+      pngName: 'start_e1_slipgate.png',
+      verify: (st) => {
+        if (st.player_x > -20 || st.player_z < 96) {
+          throw new Error(`did not climb Episode 1 stairs to slipgate: (${st.player_x},${st.player_y},${st.player_z})`);
+        }
+        if (!/slipgate/i.test(st.message)) {
+          throw new Error(`expected Slipgate trigger_multiple message, got "${st.message}"`);
+        }
+      },
+    });
+
+    runPlaythroughCheck('playthrough: start -> Episode 1 slipgate -> e1m1', {
+      pakPath,
+      pakBytes,
+      mapName: 'start',
+      segments: PLAYTHROUGH_START_TO_E1M1,
+      pngName: 'e1m1_after_slipgate.png',
+      verify: (st) => {
+        if (st.map_name !== 'e1m1') {
+          throw new Error(`trigger_changelevel did not transition to e1m1 (map_name="${st.map_name}")`);
+        }
+        if (!st.alive || Math.abs(st.player_x - 480) > 64) {
+          throw new Error(`unexpected e1m1 spawn after transition: (${st.player_x},${st.player_y},${st.player_z}) alive=${st.alive}`);
+        }
+      },
+    });
+
+    const beforeDoorsRes = runPlaythroughCheck('playthrough: e1m1 closed double doors (*1/*2) baseline', {
+      pakPath,
+      pakBytes,
+      mapName: 'e1m1',
+      segments: PLAYTHROUGH_E1M1_BEFORE_DOORS,
+      verify: (st) => {
+        if (st.player_x < 320 || st.player_x > 420) {
+          throw new Error(`unexpected pre-door position x=${st.player_x}`);
+        }
+      },
+    });
+
+    const openDoorsRes = runPlaythroughCheck('playthrough: e1m1 double doors (*1/*2) OPEN visibly', {
+      pakPath,
+      pakBytes,
+      mapName: 'e1m1',
+      segments: PLAYTHROUGH_E1M1_OPEN_DOORWAY,
+      pngName: 'e1m1_open_doorway.png',
+      verify: (st, wRes) => {
+        const diff = pixelDiffRatio(beforeDoorsRes.rgba, wRes.rgba);
+        if (diff < 0.08) {
+          throw new Error(`doors did not visually open (frame diff vs closed = ${(diff * 100).toFixed(2)}%)`);
+        }
+        if (st.player_x > 315) {
+          throw new Error(`did not reach door trigger field: x=${st.player_x}`);
+        }
+      },
+    });
+    void openDoorsRes;
+
+    runPlaythroughCheck('playthrough: e1m1 walk RIGHT THROUGH open doorway', {
+      pakPath,
+      pakBytes,
+      mapName: 'e1m1',
+      segments: PLAYTHROUGH_E1M1_THROUGH_DOORS,
+      verify: (st) => {
+        if (!st.alive || st.player_x > 190) {
+          throw new Error(`player blocked at e1m1 doorway *1/*2 (x=${st.player_x}, expected <= 190)`);
+        }
+      },
+    });
+
+    runPlaythroughCheck('playthrough: e1m1 func_button -> elevator -> grunt kill', {
+      pakPath,
+      pakBytes,
+      mapName: 'e1m1',
+      segments: PLAYTHROUGH_E1M1_BUTTON_ELEV_COMBAT,
+      pngName: 'e1m1_combat_room.png',
+      verify: (st) => {
+        if (!st.alive) {
+          throw new Error(`player died during e1m1 combat sequence (hp=${st.health})`);
+        }
+        if (st.player_z > -160) {
+          throw new Error(`func_button *4 / elevator *3 did not lower player (z=${st.player_z})`);
+        }
+        if (st.kills < 1) {
+          throw new Error(`expected >= 1 monster_army kill in e1m1 lower hall, got kills=${st.kills}`);
+        }
+        if (st.ammo >= 25) {
+          throw new Error(`expected shotgun ammo consumption, got ammo=${st.ammo}`);
+        }
+      },
+    });
+
+    runPlaythroughCheck('playthrough: e1m6 func_plat pit drop -> lift ride up', {
+      pakPath,
+      pakBytes,
+      mapName: 'e1m6',
+      segments: PLAYTHROUGH_E1M6_PLAT_RIDE,
+      verify: (st) => {
+        if (!st.alive || st.player_z < 200) {
+          throw new Error(`func_plat did not lift player to upper ledge (z=${st.player_z}, expected >= 200)`);
+        }
+      },
+    });
+
+    runPlaythroughCheck('playthrough: e1m6 shells pickup', {
+      pakPath,
+      pakBytes,
+      mapName: 'e1m6',
+      segments: PLAYTHROUGH_E1M6_PICKUP,
+      verify: (st) => {
+        if (st.shells <= 25 || !/shells/i.test(st.message)) {
+          throw new Error(`shells pickup failed: shells=${st.shells} msg="${st.message}"`);
+        }
+      },
+    });
+
+    runPlaythroughCheck('playthrough: demo armor1 pickup', {
+      pakPath: null,
+      pakBytes: null,
+      mapName: 'demo',
+      segments: PLAYTHROUGH_DEMO_PICKUP,
+      verify: (st) => {
+        if (st.armor < 90) {
+          throw new Error(`demo armor pickup failed: armor=${st.armor} msg="${st.message}"`);
+        }
+      },
+    });
+
+    console.log('\n--- All 9 Shareware Maps Boot, Tick, Render & Parity Suite ---');
+    const bootSegments = [
+      seg(15, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+      seg(5, BTN_FWD | BTN_JUMP, 0, 0, -180, 45, 0),
+      seg(5, BTN_FIRE, 0, 0, 90, -30, 0),
+    ];
+    for (const mapName of SHAREWARE_MAPS) {
+      runPlaythroughCheck(`shareware-boot: ${mapName} (25 ticks + render + parity)`, {
+        pakPath,
+        pakBytes,
+        mapName,
+        segments: bootSegments,
+        verify: (st) => {
+          if (st.map_name !== mapName) {
+            throw new Error(`expected map_name="${mapName}", got "${st.map_name}"`);
+          }
+          if (st.ticks !== 25) {
+            throw new Error(`expected 25 ticks, got ${st.ticks}`);
+          }
+        },
+      });
+    }
 
     if (!skipBench) {
       console.log('\n--- Persistent Wasm Frame-Time Benchmarks ---');

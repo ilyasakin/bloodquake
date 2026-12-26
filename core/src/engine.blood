@@ -96,6 +96,16 @@ priv fn load_models_from_pak(pak: PakArchive) -> Vec<MdlModel> {
     models.push(load_mdl_or(pak, "progs/g_nail.mdl", "", move build_demo_shotgun_mdl()))
     models.push(load_mdl_or(pak, "progs/g_rock2.mdl", "progs/g_rock.mdl", move build_demo_rocket_mdl()))
     models.push(load_mdl_or(pak, "progs/backpack.mdl", "", move build_demo_item_mdl(3)))
+    // 22..30: keys, powerups, grenade, sigil, boss
+    models.push(load_mdl_or(pak, "progs/w_s_key.mdl", "progs/m_s_key.mdl", move build_demo_item_mdl(2)))
+    models.push(load_mdl_or(pak, "progs/w_g_key.mdl", "progs/m_g_key.mdl", move build_demo_item_mdl(2)))
+    models.push(load_mdl_or(pak, "progs/quaddama.mdl", "", move build_demo_item_mdl(2)))
+    models.push(load_mdl_or(pak, "progs/invulner.mdl", "", move build_demo_item_mdl(2)))
+    models.push(load_mdl_or(pak, "progs/invisibl.mdl", "", move build_demo_item_mdl(2)))
+    models.push(load_mdl_or(pak, "progs/suit.mdl", "", move build_demo_item_mdl(2)))
+    models.push(load_mdl_or(pak, "progs/grenade.mdl", "progs/missile.mdl", move build_demo_item_mdl(3)))
+    models.push(load_mdl_or(pak, "progs/end1.mdl", "", move build_demo_item_mdl(2)))
+    models.push(load_mdl_or(pak, "progs/boss.mdl", "progs/shambler.mdl", move build_demo_soldier_mdl()))
     models
 }
 
@@ -176,7 +186,8 @@ pub fn Engine.from_pak_bytes(bytes: Vec<u8>) -> Engine fails { PakError } {
     let models = load_models_from_pak(pak)
     let initial = pick_initial_map(pak)?
     let bsp = load_bsp_from_pak(pak, initial)?
-    let game = GameState.from_bsp(bsp)
+    let is_reg = pak.find("maps/e2m1.bsp").is_some()
+    let game = GameState.from_bsp_opts(bsp, 1, is_reg, 0)
     let scratch = RenderScratch.new()
     let fb = Framebuffer.new()
     let eng = Engine {
@@ -222,7 +233,8 @@ pub fn Engine.load_map(mut eng: Engine, name: str) -> () fails { PakError } {
         return
     }
     let bsp = load_bsp_from_pak(eng.pak, clean)?
-    let game = GameState.from_bsp(bsp)
+    let is_reg = eng.pak.find("maps/e2m1.bsp").is_some()
+    let game = GameState.from_bsp_opts(bsp, eng.game.skill, is_reg, eng.game.completed_episodes)
     eng.bsp = bsp
     eng.game = game
     eng.input = PlayerInput.zero()
@@ -268,6 +280,9 @@ priv fn transition_to_next_map(mut eng: Engine, target_map: str) -> () {
     let prev_cells = eng.game.player.cells
     let prev_weapons = eng.game.player.owned_weapons
     let prev_cur_wpn = eng.game.player.weapon.current
+    let prev_skill = eng.game.skill
+    let prev_reg = eng.game.is_registered
+    let prev_eps = eng.game.completed_episodes
 
     let loaded: Option<BspMap> = try {
         .Some(load_bsp_from_pak(eng.pak, target_map)?)
@@ -276,7 +291,7 @@ priv fn transition_to_next_map(mut eng: Engine, target_map: str) -> () {
     }
 
     if loaded is .Some(next_bsp) {
-        let next_game = GameState.from_bsp(next_bsp)
+        let next_game = GameState.from_bsp_opts(next_bsp, prev_skill, prev_reg, prev_eps)
         next_game.player.health = if prev_health > 0 { prev_health } else { 100 }
         next_game.player.armor = prev_armor
         next_game.player.armor_type = prev_armor_type
@@ -326,7 +341,7 @@ pub fn Engine.step_ms(mut eng: Engine, dt_ms: u32) -> () {
         }
         if eng.game.respawn_requested {
             eng.game.respawn_requested = false
-            let fresh_game = GameState.from_bsp(eng.bsp)
+            let fresh_game = GameState.from_bsp_opts(eng.bsp, eng.game.skill, eng.game.is_registered, eng.game.completed_episodes)
             eng.game = fresh_game
             break
         }

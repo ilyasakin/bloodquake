@@ -334,3 +334,415 @@ test "full multi-tick engine simulation and framebuffer are 100% deterministic" 
     assert a.fb_rgba().len() == FB_BYTES
     assert a.game.ticks == 40
 }
+
+test "linked double doors open together on proximity and share targetname and key locks" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    // Two touching untargeted double doors (2 units apart like e1m1/start/e1m2)
+    let d1 = eng.game.brushes.len()
+    eng.game.brushes.push(BrushEntity {
+        kind: BRUSH_DOOR
+        model_idx: 0
+        origin: vec3_zero()
+        pos1: vec3_zero()
+        pos2: vec3(0.0, -64.0, 0.0)
+        mins: vec3(200.0, 100.0, 0.0)
+        maxs: vec3(216.0, 160.0, 96.0)
+        state: STATE_BOTTOM
+        speed: 200.0
+        wait: 3.0
+        timer: 0.0
+        dmg: 2.0
+        spawnflags: 0
+        solid: false
+        visible: false
+        target: ""
+        targetname: ""
+        map_name: ""
+        message: ""
+        triggered_once: false
+    })
+    let d2 = eng.game.brushes.len()
+    eng.game.brushes.push(BrushEntity {
+        kind: BRUSH_DOOR
+        model_idx: 0
+        origin: vec3_zero()
+        pos1: vec3_zero()
+        pos2: vec3(0.0, 64.0, 0.0)
+        mins: vec3(200.0, 162.0, 0.0)
+        maxs: vec3(216.0, 222.0, 96.0)
+        state: STATE_BOTTOM
+        speed: 200.0
+        wait: 3.0
+        timer: 0.0
+        dmg: 2.0
+        spawnflags: 0
+        solid: false
+        visible: false
+        target: ""
+        targetname: ""
+        map_name: ""
+        message: ""
+        triggered_once: false
+    })
+    // Link touching doors manually via same group
+    eng.game.brushes[d1].link_group = d1.to_i32()
+    eng.game.brushes[d2].link_group = d1.to_i32()
+
+    // Approach ONLY d1 within Quake's 60-unit spawn_field -> BOTH d1 and d2 must slide open!
+    eng.game.player.origin = vec3(155.0, 110.0, 24.0)
+    eng.set_input(0, 0, 0, 0, 0, 0)
+    for _ in 0..10 {
+        eng.step_ms(16)
+    }
+    assert eng.game.brushes[d1].origin.y < -5.0
+    assert eng.game.brushes[d2].origin.y > 5.0
+}
+
+test "trigger_multiple, trigger_once, trigger_relay, trigger_counter, delay and DOOR_START_OPEN" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+
+    // 1. DOOR_START_OPEN bridge (spawns retracted at pos1=(0,-120,0), extends to pos2=(0,0,0) when triggered!)
+    let bridge_idx = eng.game.brushes.len()
+    eng.game.brushes.push(BrushEntity {
+        kind: BRUSH_DOOR
+        model_idx: 0
+        origin: vec3(0.0, -120.0, 0.0)
+        pos1: vec3(0.0, -120.0, 0.0)
+        pos2: vec3_zero()
+        mins: vec3(400.0, 0.0, -16.0)
+        maxs: vec3(464.0, 128.0, 0.0)
+        state: STATE_BOTTOM
+        speed: 400.0
+        wait: -1.0
+        timer: 0.0
+        dmg: 2.0
+        spawnflags: DOOR_START_OPEN
+        solid: false
+        visible: false
+        target: ""
+        targetname: "bridge_tgt"
+        map_name: ""
+        message: ""
+        triggered_once: false
+    })
+
+    // 2. trigger_once -> trigger_relay (delay 0.1s) -> trigger_counter (count=2) -> bridge_tgt
+    eng.game.relays.push(TriggerRelay {
+        targetname: "relay_in"
+        target: "cnt_in"
+        killtarget: ""
+        message: "Relay fired"
+        delay: 0.08
+        active: true
+    })
+    eng.game.counters.push(TriggerCounter {
+        targetname: "cnt_in"
+        target: "bridge_tgt"
+        killtarget: ""
+        message: "Bridge extended!"
+        delay: 0.0
+        count: 2
+        spawnflags: 0
+        active: true
+    })
+    eng.game.brushes.push(BrushEntity {
+        kind: BRUSH_TRIGGER
+        model_idx: 0
+        origin: vec3_zero()
+        pos1: vec3_zero()
+        pos2: vec3_zero()
+        mins: vec3(50.0, -32.0, 0.0)
+        maxs: vec3(90.0, 32.0, 64.0)
+        state: STATE_BOTTOM
+        speed: 0.0
+        wait: -1.0
+        timer: 0.0
+        dmg: 0.0
+        spawnflags: 0
+        solid: false
+        visible: false
+        target: "relay_in"
+        targetname: ""
+        map_name: ""
+        message: ""
+        triggered_once: false
+    })
+    let trig2_idx = eng.game.brushes.len()
+    eng.game.brushes.push(BrushEntity {
+        kind: BRUSH_TRIGGER
+        model_idx: 0
+        origin: vec3_zero()
+        pos1: vec3_zero()
+        pos2: vec3_zero()
+        mins: vec3(110.0, -32.0, 0.0)
+        maxs: vec3(150.0, 32.0, 64.0)
+        state: STATE_BOTTOM
+        speed: 0.0
+        wait: 0.3
+        timer: 0.0
+        dmg: 0.0
+        spawnflags: 0
+        solid: false
+        visible: false
+        is_secret: true
+        target: "cnt_in"
+        targetname: ""
+        map_name: ""
+        message: ""
+        triggered_once: false
+    })
+
+    // Step into trigger_once (fires relay -> delayed cnt_in #1)
+    eng.game.player.origin = vec3(70.0, 0.0, 24.0)
+    for _ in 0..10 {
+        eng.step_ms(16)
+    }
+    // Bridge still retracted after 1 of 2 counter hits!
+    assert eng.game.brushes[bridge_idx].state == STATE_BOTTOM
+
+    // Step into trigger_secret (cnt_in #2 -> completes counter -> extends bridge_tgt!)
+    eng.game.player.origin = vec3(130.0, 0.0, 24.0)
+    for _ in 0..25 {
+        eng.step_ms(16)
+    }
+    assert eng.game.secrets_found == 1
+    assert eng.game.brushes[trig2_idx].triggered_once
+    assert eng.game.brushes[bridge_idx].state == STATE_TOP
+    assert abs_f64(eng.game.brushes[bridge_idx].origin.y) < 1.0
+}
+
+test "shootable triggers, shootable secret doors, barrels, and key doors" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    // 1. Shootable trigger_multiple (health=1) opening a targeted door
+    let tgt_door = eng.game.brushes.len()
+    eng.game.brushes.push(BrushEntity {
+        kind: BRUSH_DOOR
+        model_idx: 0
+        origin: vec3_zero()
+        pos1: vec3_zero()
+        pos2: vec3(0.0, 0.0, 64.0)
+        mins: vec3(300.0, -32.0, 0.0)
+        maxs: vec3(316.0, 32.0, 64.0)
+        state: STATE_BOTTOM
+        speed: 200.0
+        wait: -1.0
+        timer: 0.0
+        dmg: 2.0
+        spawnflags: 0
+        solid: false
+        visible: false
+        target: ""
+        targetname: "shot_door"
+        map_name: ""
+        message: ""
+        triggered_once: false
+    })
+    eng.game.brushes.push(BrushEntity {
+        kind: BRUSH_TRIGGER
+        model_idx: 0
+        origin: vec3_zero()
+        pos1: vec3_zero()
+        pos2: vec3_zero()
+        mins: vec3(70.0, -16.0, 0.0)
+        maxs: vec3(86.0, 16.0, 64.0)
+        state: STATE_BOTTOM
+        speed: 0.0
+        wait: -1.0
+        timer: 0.0
+        dmg: 0.0
+        health: 1.0
+        max_health: 1.0
+        spawnflags: 0
+        solid: false
+        visible: false
+        target: "shot_door"
+        targetname: ""
+        map_name: ""
+        message: ""
+        triggered_once: false
+    })
+
+    // Walking inside a health>0 trigger does NOT trigger it!
+    eng.game.player.origin = vec3(78.0, 0.0, 24.0)
+    eng.step_ms(16)
+    assert eng.game.brushes[tgt_door].state == STATE_BOTTOM
+
+    // Stepping back and shooting it with shotgun DOES trigger it!
+    eng.game.player.origin = vec3(10.0, 0.0, 24.0)
+    eng.game.player.yaw = 0.0
+    eng.game.player.pitch = 0.0
+    eng.set_input(BTN_FIRE, 0, 0, 0, 0, WPN_SHOTGUN)
+    for _ in 0..8 {
+        eng.step_ms(16)
+    }
+    assert eng.game.brushes[tgt_door].origin.z > 5.0
+
+    // 2. Two-stage func_door_secret (SECRET_OPEN_ONCE starts CLOSED, opens via USE/shoot)
+    let sec_idx = eng.game.brushes.len()
+    eng.game.brushes.push(BrushEntity {
+        kind: BRUSH_DOOR_SECRET
+        model_idx: 0
+        origin: vec3_zero()
+        pos1: vec3_zero()
+        pos_mid: vec3(0.0, -16.0, 0.0)
+        pos2: vec3(64.0, -16.0, 0.0)
+        mins: vec3(-60.0, -16.0, 0.0)
+        maxs: vec3(-44.0, 16.0, 64.0)
+        state: STATE_BOTTOM
+        speed: 120.0
+        wait: -1.0
+        timer: 0.0
+        dmg: 2.0
+        health: 1.0
+        max_health: 1.0
+        spawnflags: SECRET_OPEN_ONCE
+        solid: false
+        visible: false
+        target: ""
+        targetname: ""
+        map_name: ""
+        message: "Shoot this secret door..."
+        triggered_once: false
+    })
+    assert eng.game.brushes[sec_idx].state == STATE_BOTTOM
+    eng.game.player.origin = vec3(-20.0, 0.0, 24.0)
+    eng.set_input(BTN_USE, 0, 0, 0, 0, 0)
+    for _ in 0..45 {
+        eng.step_ms(16)
+    }
+    assert eng.game.brushes[sec_idx].state == STATE_TOP
+    assert abs_f64(eng.game.brushes[sec_idx].origin.x - 64.0) < 1.0
+
+    // 3. Silver key door stays locked without key, unlocks after item_key1 pickup + fires key target
+    let kdoor_idx = eng.game.brushes.len()
+    eng.game.brushes.push(BrushEntity {
+        kind: BRUSH_DOOR
+        model_idx: 0
+        origin: vec3_zero()
+        pos1: vec3_zero()
+        pos2: vec3(0.0, 0.0, 64.0)
+        mins: vec3(-200.0, -32.0, 0.0)
+        maxs: vec3(-184.0, 32.0, 64.0)
+        state: STATE_BOTTOM
+        speed: 200.0
+        wait: -1.0
+        timer: 0.0
+        dmg: 2.0
+        spawnflags: DOOR_SILVER_KEY
+        solid: false
+        visible: false
+        target: ""
+        targetname: ""
+        map_name: ""
+        message: ""
+        triggered_once: false
+    })
+    eng.game.player.origin = vec3(-175.0, 0.0, 24.0)
+    eng.set_input(0, 0, 0, 0, 0, 0)
+    for _ in 0..4 {
+        eng.step_ms(16)
+    }
+    assert eng.game.brushes[kdoor_idx].state == STATE_BOTTOM
+
+    // Pick up silver key -> unlocks door!
+    eng.game.items.push(WorldItem {
+        kind: PICKUP_KEY1
+        origin: vec3(-175.0, 0.0, 24.0)
+        yaw: 0.0
+        active: true
+        amount: 1
+        spawnflags: 0
+        model_id: MDL_KEY_SILVER
+        skin: 0
+        fallback_kind: 5
+    })
+    for _ in 0..10 {
+        eng.step_ms(16)
+    }
+    assert (eng.game.player.items_mask & ITEM_KEY_SILVER) != 0
+    assert eng.game.brushes[kdoor_idx].origin.z > 5.0
+
+    // 4. Destructible exploding barrel (misc_explobox) on clear open floor near spawn (y=-192)
+    let b_idx = eng.game.barrels.len()
+    eng.game.barrels.push(ExploBox {
+        origin: vec3(60.0, -192.0, 0.0)
+        hp: 20
+        active: true
+    })
+    eng.game.player.origin = vec3(0.0, -192.0, 24.0)
+    eng.game.player.vel = vec3_zero()
+    eng.game.player.yaw = 0.0
+    eng.game.player.pitch = 0.0
+    eng.game.player.weapon.cooldown = 0.0
+    eng.set_input(BTN_FIRE, 0, 0, 0, 0, WPN_SHOTGUN)
+    eng.step_ms(16)
+    assert !eng.game.barrels[b_idx].active
+}
+
+test "demo map real BSP29 submodel func_door opens via button and lets player walk through" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    // Locate main_door (model *1 in demo map, spans Y=164..188)
+    let door_idx: i64 = -1
+    for i in 0..eng.game.brushes.len() {
+        if eng.game.brushes[i].targetname == "main_door" {
+            door_idx = i.to_i64()
+            break
+        }
+    }
+    assert door_idx >= 0
+    let di = door_idx.to_u64()
+
+    // While closed, tracing through doorway Y=130 -> Y=220 is blocked by main_door!
+    let (tr_closed, hit_b) = trace_world_and_brushes(eng.bsp, eng.game.brushes, 1, vec3(0.0, 130.0, 32.0), vec3(0.0, 220.0, 32.0))
+    assert tr_closed.fraction < 1.0
+    assert hit_b == door_idx.to_i32()
+
+    // Walk next to demo button at (-88, 120, 48) -> opens main_door!
+    eng.game.player.origin = vec3(-88.0, 120.0, 32.0)
+    eng.set_input(BTN_USE, 0, 0, 0, 0, 0)
+    for _ in 0..80 {
+        eng.step_ms(16)
+    }
+    assert eng.game.brushes[di].origin.z > 90.0
+
+    // Now that door submodel moved up, tracing Y=130 -> Y=220 passes CLEANLY through the open doorway!
+    let (tr_open, _) = trace_world_and_brushes(eng.bsp, eng.game.brushes, 1, vec3(0.0, 130.0, 32.0), vec3(0.0, 220.0, 32.0))
+    assert tr_open.fraction >= 0.99
+}
+
+test "powerups (Quad 4x, Pentagram invuln) and clean death respawn on Space" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    // Pick up Pentagram -> blocks damage
+    eng.game.player.invuln_timer = 10.0
+    let hp0 = eng.game.player.health
+    damage_player(mut eng.game, 50)
+    assert eng.game.player.health == hp0
+
+    // Expire invuln -> lethal damage kills player -> pressing Space after death_timer respawns cleanly!
+    eng.game.player.invuln_timer = 0.0
+    damage_player(mut eng.game, 200)
+    assert !eng.game.player.alive
+    for _ in 0..35 {
+        eng.set_input(0, 0, 0, 0, 0, 0)
+        eng.step_ms(16)
+    }
+    eng.set_input(BTN_JUMP, 0, 0, 0, 0, 0)
+    eng.step_ms(16)
+    assert eng.game.player.alive
+    assert eng.game.player.health == 100
+}

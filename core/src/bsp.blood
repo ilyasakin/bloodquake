@@ -139,6 +139,12 @@ pub struct BspEntity {
     pub lip: f64
     pub height: f64
     pub dmg: f64
+    pub health: f64
+    pub delay: f64
+    pub count: i32
+    pub killtarget: str
+    pub t_width: f64
+    pub t_length: f64
     pub light: f64
     pub style: u8
     pub spawnflags: i32
@@ -755,6 +761,12 @@ priv fn parse_entities_lump(bytes: [u8], start: u64, end: u64) -> Vec<BspEntity>
         let lip: f64 = 0.0
         let height: f64 = 0.0
         let dmg: f64 = 0.0
+        let health: f64 = 0.0
+        let delay: f64 = 0.0
+        let count: i32 = 0
+        let killtarget = ""
+        let t_width: f64 = 0.0
+        let t_length: f64 = 0.0
         let light: f64 = 0.0
         let style: u8 = 0
         let spawnflags: i32 = 0
@@ -813,6 +825,18 @@ priv fn parse_entities_lump(bytes: [u8], start: u64, end: u64) -> Vec<BspEntity>
                 height = parse_f64_loose(val)
             } else if key == "dmg" {
                 dmg = parse_f64_loose(val)
+            } else if key == "health" {
+                health = parse_f64_loose(val)
+            } else if key == "delay" {
+                delay = parse_f64_loose(val)
+            } else if key == "count" {
+                count = parse_i32_loose(val)
+            } else if key == "killtarget" {
+                killtarget = val.clone()
+            } else if key == "t_width" {
+                t_width = parse_f64_loose(val)
+            } else if key == "t_length" {
+                t_length = parse_f64_loose(val)
             } else if key == "light" {
                 light = parse_f64_loose(val)
             } else if key == "style" {
@@ -844,6 +868,12 @@ priv fn parse_entities_lump(bytes: [u8], start: u64, end: u64) -> Vec<BspEntity>
                 lip
                 height
                 dmg
+                health
+                delay
+                count
+                killtarget
+                t_width
+                t_length
                 light
                 style
                 spawnflags
@@ -1116,8 +1146,13 @@ pub fn BspMap.trace_hull_model(
     start: Vec3,
     end: Vec3
 ) -> TraceResult {
-    let start_l = start.sub(model_offset)
-    let end_l = end.sub(model_offset)
+    let total_off = if model_idx < bsp.models.len() {
+        bsp.models[model_idx].origin.add(model_offset)
+    } else {
+        model_offset
+    }
+    let start_l = start.sub(total_off)
+    let end_l = end.sub(total_off)
     let trace = TraceResult {
         allsolid: true
         startsolid: false
@@ -1133,7 +1168,7 @@ pub fn BspMap.trace_hull_model(
     if trace.fraction < 1.0 || trace.startsolid {
         trace.hit_model = model_idx.to_i32()
     }
-    trace.endpos = trace.endpos.add(model_offset)
+    trace.endpos = trace.endpos.add(total_off)
     trace
 }
 
