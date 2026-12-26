@@ -746,3 +746,271 @@ test "powerups (Quad 4x, Pentagram invuln) and clean death respawn on Space" {
     assert eng.game.player.alive
     assert eng.game.player.health == 100
 }
+
+test "hull 0 raycast hits world wall, closed func_door, and never returns fraction 1.0 on startsolid" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    // 1. World wall (central altar pillar X=-32..32, Y=-64..0, Z=0..96) blocks hull 0 ray!
+    let (tr_pillar, hit_p) = trace_world_and_brushes(eng.bsp, eng.game.brushes, 0, vec3(0.0, -120.0, 48.0), vec3(0.0, 60.0, 48.0))
+    assert tr_pillar.fraction < 1.0 && !tr_pillar.startsolid && !tr_pillar.allsolid
+    assert hit_p == -1
+    assert !has_los(eng.bsp, eng.game.brushes, vec3(0.0, -120.0, 48.0), vec3(0.0, 60.0, 48.0))
+
+    // 2. Starting inside a solid pillar (startsolid / allsolid) NEVER returns fraction == 1.0 on hull 0!
+    let tr_inside = eng.bsp.trace_hull(0, vec3(0.0, -32.0, 48.0), vec3(0.0, 60.0, 48.0))
+    assert tr_inside.startsolid && tr_inside.fraction < 1.0 && tr_inside.fraction == 0.0
+    let tr_all = eng.bsp.trace_hull(0, vec3(0.0, -32.0, 48.0), vec3(0.0, -20.0, 48.0))
+    assert tr_all.allsolid && tr_all.startsolid && tr_all.fraction == 0.0
+    assert !has_los(eng.bsp, eng.game.brushes, vec3(0.0, -32.0, 48.0), vec3(0.0, 60.0, 48.0))
+
+    // 3. Closed submodel *1 (func_door "main_door", Y=164..188, Z=0..128) blocks hull 0 ray!
+    let door_idx: i64 = -1
+    for i in 0..eng.game.brushes.len() {
+        if eng.game.brushes[i].targetname == "main_door" {
+            door_idx = i.to_i64()
+            break
+        }
+    }
+    assert door_idx >= 0
+    let di = door_idx.to_u64()
+
+    let (tr_door_closed, hit_d) = trace_world_and_brushes(eng.bsp, eng.game.brushes, 0, vec3(0.0, 120.0, 48.0), vec3(0.0, 230.0, 48.0))
+    assert tr_door_closed.fraction < 1.0 && hit_d == door_idx.to_i32()
+    assert !has_los(eng.bsp, eng.game.brushes, vec3(0.0, 120.0, 48.0), vec3(0.0, 230.0, 48.0))
+
+    // Ray starting inside closed door submodel also has startsolid & fraction == 0.0!
+    let (tr_door_start, hit_ds) = trace_world_and_brushes(eng.bsp, eng.game.brushes, 0, vec3(0.0, 176.0, 48.0), vec3(0.0, 230.0, 48.0))
+    assert tr_door_start.startsolid && tr_door_start.fraction == 0.0 && hit_ds == door_idx.to_i32()
+
+    // 4. Open door upward -> hull 0 ray passes cleanly!
+    eng.game.brushes[di].origin = eng.game.brushes[di].pos2
+    let (tr_door_open, hit_do) = trace_world_and_brushes(eng.bsp, eng.game.brushes, 0, vec3(0.0, 120.0, 48.0), vec3(0.0, 230.0, 48.0))
+    assert tr_door_open.fraction >= 1.0 && !tr_door_open.startsolid && !tr_door_open.allsolid && hit_do == -1
+    assert has_los(eng.bsp, eng.game.brushes, vec3(0.0, 120.0, 48.0), vec3(0.0, 230.0, 48.0))
+}
+
+test "monsters behind solid wall or closed door cannot see, shoot, melee, or damage player until LOS clears" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    // Clear existing demo monsters so we test exact isolated scenarios
+    eng.game.monsters = []
+    eng.game.player.origin = vec3(0.0, 110.0, 24.0)
+    eng.game.player.vel = vec3_zero()
+    eng.game.player.health = 100
+
+    // Locate closed main_door (Y=164..188)
+    let door_idx: i64 = -1
+    for i in 0..eng.game.brushes.len() {
+        if eng.game.brushes[i].targetname == "main_door" {
+            door_idx = i.to_i64()
+            break
+        }
+    }
+    assert door_idx >= 0
+    let di = door_idx.to_u64()
+
+    // Place a Grunt (hitscan) AND a Dog (melee) directly behind closed main_door (Y=210..220)
+    let grunt_idx = eng.game.monsters.len()
+    eng.game.monsters.push(make_monster(MON_ARMY, vec3(0.0, 220.0, 24.0), -HALF_PI))
+    let dog_idx = eng.game.monsters.len()
+    eng.game.monsters.push(make_monster(MON_DOG, vec3(0.0, 200.0, 24.0), -HALF_PI))
+
+    // Also place a Grunt behind the solid central pillar (player at Y=110, monster at Y=-110)
+    let wall_grunt_idx = eng.game.monsters.len()
+    eng.game.monsters.push(make_monster(MON_ARMY, vec3(0.0, -110.0, 24.0), HALF_PI))
+
+    // Step 120 ticks (~2 seconds) -> NONE of them may wake up or damage the player!
+    for _ in 0..120 {
+        eng.set_input(0, 0, 0, 0, 0, 0)
+        eng.step_ms(16)
+    }
+    assert eng.game.monsters[grunt_idx].state == AI_IDLE
+    assert eng.game.monsters[dog_idx].state == AI_IDLE
+    assert eng.game.monsters[wall_grunt_idx].state == AI_IDLE
+    assert eng.game.player.health == 100
+
+    // Even if forced into AI_ATTACK right behind the closed door or pillar, attacks MUST deal 0 damage!
+    eng.game.monsters[grunt_idx].state = AI_ATTACK
+    eng.game.monsters[grunt_idx].state_timer = 0.01
+    eng.game.monsters[grunt_idx].attack_cd = 0.0
+    eng.game.monsters[dog_idx].state = AI_ATTACK
+    eng.game.monsters[dog_idx].state_timer = 0.01
+    eng.game.monsters[dog_idx].attack_cd = 0.0
+    eng.game.monsters[wall_grunt_idx].state = AI_ATTACK
+    eng.game.monsters[wall_grunt_idx].state_timer = 0.01
+    eng.game.monsters[wall_grunt_idx].attack_cd = 0.0
+
+    for _ in 0..40 {
+        eng.set_input(0, 0, 0, 0, 0, 0)
+        eng.step_ms(16)
+    }
+    assert eng.game.player.health == 100
+
+    // Vertical floor/ceiling melee check: Dog on balcony (Z=120) directly above player (Z=24) cannot melee!
+    let high_dog = eng.game.monsters.len()
+    eng.game.player.origin = vec3(0.0, 340.0, 24.0)
+    eng.game.monsters.push(make_monster(MON_DOG, vec3(0.0, 340.0, 88.0), 0.0))
+    eng.game.monsters[high_dog].state = AI_ATTACK
+    eng.game.monsters[high_dog].state_timer = 0.01
+    eng.step_ms(16)
+    assert eng.game.player.health == 100
+
+    // Now move player back in front of main_door, OPEN main_door -> Grunt behind door spots & engages player!
+    eng.game.player.origin = vec3(0.0, 110.0, 24.0)
+    eng.game.monsters[grunt_idx].origin = vec3(0.0, 220.0, 24.0)
+    eng.game.monsters[grunt_idx].state = AI_IDLE
+    eng.game.monsters[grunt_idx].attack_cd = 0.0
+    eng.game.brushes[di].origin = eng.game.brushes[di].pos2
+    for _ in 0..120 {
+        eng.set_input(0, 0, 0, 0, 0, 0)
+        eng.step_ms(16)
+    }
+    assert eng.game.monsters[grunt_idx].state != AI_IDLE
+    assert eng.game.player.health < 100
+}
+
+test "enemy projectiles stop on solid walls and closed doors without hitting player behind them" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    eng.game.monsters = []
+    eng.game.projectiles = []
+    eng.game.player.health = 100
+
+    // 1. Enemy spike fired through closed main_door (Y=164..188) toward player at Y=140
+    eng.game.player.origin = vec3(0.0, 140.0, 24.0)
+    eng.game.player.vel = vec3_zero()
+    eng.game.projectiles.push(Projectile {
+        kind: PROJ_ENEMY_SPIKE
+        origin: vec3(0.0, 220.0, 42.0)
+        vel: vec3(0.0, -600.0, 0.0)
+        yaw: -HALF_PI
+        pitch: 0.0
+        dmg: 25
+        splash_dmg: 0
+        splash_radius: 0.0
+        owner_is_player: false
+        active: true
+        ttl: 3.0
+        model_id: MDL_SPIKE
+    })
+
+    // 2. Enemy grenade (with splash!) fired at closed main_door while player stands right behind door at Y=140
+    eng.game.projectiles.push(Projectile {
+        kind: PROJ_ENEMY_GRENADE
+        origin: vec3(0.0, 210.0, 42.0)
+        vel: vec3(0.0, -500.0, 20.0)
+        yaw: -HALF_PI
+        pitch: 0.0
+        dmg: 25
+        splash_dmg: 60
+        splash_radius: 120.0
+        owner_is_player: false
+        active: true
+        ttl: 3.0
+        model_id: MDL_GRENADE
+    })
+
+    // 3. Enemy spike fired directly into solid central pillar toward player on other side
+    for _ in 0..40 {
+        eng.set_input(0, 0, 0, 0, 0, 0)
+        eng.step_ms(16)
+    }
+    // Both projectiles must have impacted the closed door and deactivated, dealing 0 damage to player!
+    assert !eng.game.projectiles[0].active
+    assert !eng.game.projectiles[1].active
+    assert eng.game.player.health == 100
+
+    // 4. Same check across solid world pillar (Y=-64..0): projectile from Y=40 toward player at Y=-90
+    eng.game.player.origin = vec3(0.0, -90.0, 24.0)
+    eng.game.projectiles = []
+    eng.game.projectiles.push(Projectile {
+        kind: PROJ_ENEMY_SPIKE
+        origin: vec3(0.0, 40.0, 42.0)
+        vel: vec3(0.0, -600.0, 0.0)
+        yaw: -HALF_PI
+        pitch: 0.0
+        dmg: 25
+        splash_dmg: 0
+        splash_radius: 0.0
+        owner_is_player: false
+        active: true
+        ttl: 3.0
+        model_id: MDL_SPIKE
+    })
+    for _ in 0..30 {
+        eng.set_input(0, 0, 0, 0, 0, 0)
+        eng.step_ms(16)
+    }
+    assert !eng.game.projectiles[0].active
+    assert eng.game.player.health == 100
+}
+
+test "splash damage and explosions do not penetrate solid walls or closed doors" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    eng.game.monsters = []
+    eng.game.player.health = 100
+
+    // 1. Player behind solid central pillar (Y=-90, pillar is Y=-64..0): explosion at Y=+20 (dist 110 < radius 180)
+    eng.game.player.origin = vec3(0.0, -90.0, 24.0)
+    eng.game.player.vel = vec3_zero()
+    let mon_behind = eng.game.monsters.len()
+    eng.game.monsters.push(make_monster(MON_ARMY, vec3(0.0, -90.0, 24.0), 0.0))
+    let mon_open = eng.game.monsters.len()
+    eng.game.monsters.push(make_monster(MON_ARMY, vec3(0.0, 80.0, 24.0), 0.0))
+
+    explode_at(eng.bsp, mut eng.game, vec3(0.0, 20.0, 32.0), 120, 180.0, -1)
+
+    // Blocked by solid pillar: player AND monster behind pillar take 0 damage!
+    assert eng.game.player.health == 100
+    assert eng.game.monsters[mon_behind].hp == 30
+    // Unobstructed monster in clear LOS takes splash damage and dies!
+    assert eng.game.monsters[mon_open].hp < 30
+
+    // 2. Player behind closed main_door (Y=140, door is Y=164..188): explosion on far side at Y=200 (dist 60 < radius 160)
+    eng.game.player.origin = vec3(0.0, 140.0, 24.0)
+    eng.game.player.health = 100
+    explode_at(eng.bsp, mut eng.game, vec3(0.0, 200.0, 40.0), 120, 160.0, -1)
+    assert eng.game.player.health == 100
+}
+
+test "player hitscan weapons cannot hit or alert monsters behind solid walls or closed doors" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    eng.game.monsters = []
+    eng.game.player.origin = vec3(0.0, 120.0, 24.0)
+    eng.game.player.vel = vec3_zero()
+    eng.game.player.yaw = HALF_PI // looking +Y directly through closed main_door (Y=164..188)
+    eng.game.player.pitch = 0.0
+    eng.game.player.shells = 25
+
+    let behind_door = eng.game.monsters.len()
+    eng.game.monsters.push(make_monster(MON_ARMY, vec3(0.0, 210.0, 24.0), -HALF_PI))
+
+    // Fire shotgun directly at closed main_door -> monster behind door takes 0 damage and stays AI_IDLE!
+    eng.set_input(BTN_FIRE, 0, 0, 0, 0, WPN_SHOTGUN)
+    eng.step_ms(16)
+    assert eng.game.monsters[behind_door].hp == 30
+    assert eng.game.monsters[behind_door].state == AI_IDLE
+
+    // Also test shooting at solid central pillar (Y=-64..0) with monster at Y=32
+    eng.game.player.origin = vec3(0.0, -96.0, 24.0)
+    eng.game.player.yaw = HALF_PI
+    eng.game.player.weapon.cooldown = 0.0
+    let behind_pillar = eng.game.monsters.len()
+    eng.game.monsters.push(make_monster(MON_ARMY, vec3(0.0, 32.0, 24.0), -HALF_PI))
+    eng.set_input(BTN_FIRE, 0, 0, 0, 0, WPN_SHOTGUN)
+    eng.step_ms(16)
+    assert eng.game.monsters[behind_pillar].hp == 30
+    assert eng.game.monsters[behind_pillar].state == AI_IDLE
+}

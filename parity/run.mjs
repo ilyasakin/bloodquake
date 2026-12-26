@@ -225,6 +225,15 @@ const PLAYTHROUGH_E1M1_BEFORE_DOORS = [
   seg(26, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // stand in front of closed doors (x~360)
 ];
 
+const PLAYTHROUGH_E1M1_CLOSED_DOOR_LOS = [
+  seg(173, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // walk down entrance hall to y~580
+  seg(35, 0, 0, 0, 0, 0, 0), // settle velocity
+  seg(1, 0, 0, 0, 1571, 0, 0), // turn left 90 deg (-X) facing closed double doors *1/*2
+  seg(10, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // stop at x~381 strictly outside 60u door trigger field
+  seg(4, BTN_FIRE, 0, 0, 0, 0, 0), // shoot closed double doors (must NOT alert/damage Grunt behind them!)
+  seg(180, 0, 0, 0, 0, 0, 0), // wait ~3s: Grunt behind closed doors *1/*2 MUST NOT see or shoot player!
+];
+
 const PLAYTHROUGH_E1M1_OPEN_DOORWAY = [
   seg(173, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
   seg(35, 0, 0, 0, 0, 0, 0),
@@ -963,6 +972,21 @@ async function main() {
       verify: (st) => {
         if (st.player_x < 320 || st.player_x > 420) {
           throw new Error(`unexpected pre-door position x=${st.player_x}`);
+        }
+      },
+    });
+
+    runPlaythroughCheck('playthrough: e1m1 closed doors block enemy LOS & shots', {
+      pakPath,
+      pakBytes,
+      mapName: 'e1m1',
+      segments: PLAYTHROUGH_E1M1_CLOSED_DOOR_LOS,
+      verify: (st) => {
+        if (!st.alive || st.health !== 100) {
+          throw new Error(`player took damage through closed e1m1 doors *1/*2 (hp=${st.health})`);
+        }
+        if (st.kills !== 0) {
+          throw new Error(`player shot killed enemy through closed e1m1 doors *1/*2 (kills=${st.kills})`);
         }
       },
     });

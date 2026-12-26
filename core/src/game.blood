@@ -765,10 +765,10 @@ priv fn make_monster(kind: u8, origin: Vec3, yaw: f64) -> Monster {
     }
 }
 
-priv fn drop_to_floor(bsp: BspMap, pos: Vec3, hull_idx: u64) -> Vec3 {
+priv fn drop_to_floor_brushes(bsp: BspMap, brushes: Vec<BrushEntity>, pos: Vec3, hull_idx: u64) -> Vec3 {
     let start = vec3(pos.x, pos.y, pos.z + 4.0)
     let end = vec3(pos.x, pos.y, pos.z - 256.0)
-    let tr = bsp.trace_hull(hull_idx, start, end)
+    let (tr, _) = trace_world_and_brushes(bsp, brushes, hull_idx, start, end)
     if !tr.allsolid && !tr.startsolid && tr.fraction < 1.0 {
         vec3(tr.endpos.x, tr.endpos.y, tr.endpos.z + 1.0)
     } else {
@@ -1688,12 +1688,7 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
             0
         }
         if mon_kind != 0 {
-            let mpos = if mon_kind == MON_WIZARD || mon_kind == MON_FISH || mon_kind == MON_BOSS {
-                ent.origin
-            } else {
-                drop_to_floor(bsp, ent.origin, 1)
-            }
-            monsters.push(make_monster(mon_kind, mpos, wrap_angle(ent.angle * DEG_TO_RAD)))
+            monsters.push(make_monster(mon_kind, ent.origin, wrap_angle(ent.angle * DEG_TO_RAD)))
             total_monsters += 1
         }
     }
@@ -1701,7 +1696,14 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
     link_doors(mut brushes)
     init_trains(mut brushes, path_corners)
 
-    let settled_spawn = drop_to_floor(bsp, spawn_pos, 1)
+    for i in 0..monsters.len() {
+        let mk = monsters[i].kind
+        if mk != MON_WIZARD && mk != MON_FISH && mk != MON_BOSS {
+            monsters[i].origin = drop_to_floor_brushes(bsp, brushes, monsters[i].origin, 1)
+        }
+    }
+
+    let settled_spawn = drop_to_floor_brushes(bsp, brushes, spawn_pos, 1)
     let player = default_player(settled_spawn, spawn_yaw)
     player.on_ground = true
 
@@ -1752,15 +1754,49 @@ pub fn trace_world_and_brushes(
         if !brushes[i].active || !brushes[i].solid {
             continue
         }
+        if brushes[i].model_idx == 0 || brushes[i].model_idx >= bsp.models.len() {
+            continue
+        }
         let tr = bsp.trace_hull_model(brushes[i].model_idx, hull_idx, brushes[i].origin, start, end)
-        if tr.allsolid || tr.startsolid || tr.fraction < best.fraction {
-            if tr.fraction < best.fraction || (tr.startsolid && !best.startsolid) {
-                best = tr
-                hit_brush = i.to_i32()
-            }
+        if tr.fraction < best.fraction || (tr.allsolid && !best.allsolid) || (tr.startsolid && !best.startsolid && tr.fraction <= best.fraction) {
+            best = tr
+            hit_brush = i.to_i32()
         }
     }
     (best, hit_brush)
+}
+
+/// Returns true iff a hull-0 point ray from `from` to `to` is completely unobstructed by world geometry
+/// AND all active solid brush submodels (`func_door`, `func_door_secret`, `func_wall`, `func_plat`, `func_train`, etc.).
+pub fn has_los(bsp: BspMap, brushes: Vec<BrushEntity>, from: Vec3, to: Vec3) -> bool {
+    let (tr, _) = trace_world_and_brushes(bsp, brushes, 0, from, to)
+    !tr.allsolid && !tr.startsolid && tr.fraction >= 1.0
+}
+
+/// Quake 1 `CanDamage` occlusion check for splash damage: requires unobstructed hull-0 LOS
+/// from explosion `center` to the target's body (or upper chest) through world + solid brushes.
+pub fn can_damage(bsp: BspMap, brushes: Vec<BrushEntity>, center: Vec3, target: Vec3) -> bool {
+    if has_los(bsp, brushes, center, target) {
+        return true
+    }
+    has_los(bsp, brushes, center, vec3(target.x, target.y, target.z + 12.0))
+}
+
+priv fn monster_eye_pos(m: Monster) -> Vec3 {
+    let z_off = if m.kind == MON_DOG || m.kind == MON_FISH {
+        12.0
+    } else if m.kind == MON_SHAMBLER || m.kind == MON_BOSS {
+        32.0
+    } else if m.kind == MON_OGRE || m.kind == MON_DEMON {
+        24.0
+    } else {
+        20.0
+    }
+    vec3(m.origin.x, m.origin.y, m.origin.z + z_off)
+}
+
+priv fn player_eye_pos(p: Player) -> Vec3 {
+    vec3(p.origin.x, p.origin.y, p.origin.z + p.view_offset)
 }
 
 /// Authentic Quake 1 ground acceleration (`SV_Accelerate`).
@@ -3334,7 +3370,7 @@ pub fn damage_monster(mut game: GameState, idx: u64, dmg: i32, knockback: Vec3) 
     }
 }
 
-priv fn damage_barrel(mut game: GameState, idx: u64, dmg: i32, depth: u32) -> () {
+priv fn damage_barrel(bsp: BspMap, mut game: GameState, idx: u64, dmg: i32, depth: u32) -> () {
     if idx >= game.barrels.len() || !game.barrels[idx].active || dmg <= 0 {
         return
     }
@@ -3344,15 +3380,19 @@ priv fn damage_barrel(mut game: GameState, idx: u64, dmg: i32, depth: u32) -> ()
         game.barrels[idx].active = false
         let center = vec3(game.barrels[idx].origin.x, game.barrels[idx].origin.y, game.barrels[idx].origin.z + 32.0)
         if depth < 4 {
-            explode_at_depth(mut game, center, 160, 160.0, -1, depth + 1)
+            explode_at_depth(bsp, mut game, center, 160, 160.0, -1, depth + 1)
         }
     }
 }
 
-/// Performs a 3D hitscan ray against world, shootable brushes/triggers, barrels, and monsters.
+/// Performs a 3D hitscan ray against world, solid brushes, shootable triggers, barrels, and monsters.
 priv fn fire_hitscan(bsp: BspMap, mut game: GameState, origin: Vec3, dir: Vec3, max_dist: f64, dmg: i32, knock: f64) -> bool {
     let end = origin.add_scaled(dir, max_dist)
     let (tr, brush_idx) = trace_world_and_brushes(bsp, game.brushes, 0, origin, end)
+    if tr.allsolid || tr.startsolid {
+        return true
+    }
+    let wall_blocked = tr.fraction < 1.0
     let best_dist = max_dist * tr.fraction
 
     // Check non-solid shootable trigger_multiple/trigger_once (health > 0) along ray
@@ -3369,7 +3409,7 @@ priv fn fire_hitscan(bsp: BspMap, mut game: GameState, origin: Vec3, dir: Vec3, 
         }
     }
 
-    // Check destructible barrels (misc_explobox) along ray
+    // Check destructible barrels (misc_explobox) strictly before any wall/brush hit
     let hit_barrel: i64 = -1
     for i in 0..game.barrels.len() {
         if !game.barrels[i].active {
@@ -3378,12 +3418,17 @@ priv fn fire_hitscan(bsp: BspMap, mut game: GameState, origin: Vec3, dir: Vec3, 
         let bo = game.barrels[i].origin
         let b_aabb = aabb(vec3(bo.x - 16.0, bo.y - 16.0, bo.z), vec3(bo.x + 16.0, bo.y + 16.0, bo.z + 64.0))
         let t = ray_aabb_hit(origin, dir, best_dist, b_aabb)
-        if t >= 0.0 && t < best_dist {
-            best_dist = t
-            hit_barrel = i.to_i64()
+        if t >= 0.0 && (!wall_blocked || t < best_dist) {
+            let hit_pt = origin.add_scaled(dir, t)
+            let b_center = vec3(bo.x, bo.y, clamp_f64(hit_pt.z, bo.z + 4.0, bo.z + 60.0))
+            if has_los(bsp, game.brushes, hit_pt, b_center) {
+                best_dist = t
+                hit_barrel = i.to_i64()
+            }
         }
     }
 
+    // Check monsters strictly before any wall/brush hit (and verify hit point is on the monster's side of walls)
     let hit_mon: i64 = -1
     for i in 0..game.monsters.len() {
         if !game.monsters[i].active || !game.monsters[i].shootable || game.monsters[i].hp <= 0 {
@@ -3392,17 +3437,19 @@ priv fn fire_hitscan(bsp: BspMap, mut game: GameState, origin: Vec3, dir: Vec3, 
         let m_origin = game.monsters[i].origin
         let m_radius = game.monsters[i].radius
         let m_height = game.monsters[i].height
-        let to_m = m_origin.sub(origin)
-        let proj = to_m.dot(dir)
-        if proj <= 0.0 || proj >= best_dist {
-            continue
-        }
-        let closest = origin.add_scaled(dir, proj)
-        let dxy_sq = (closest.x - m_origin.x) * (closest.x - m_origin.x) + (closest.y - m_origin.y) * (closest.y - m_origin.y)
         let hit_r = m_radius + 6.0
-        if dxy_sq <= hit_r * hit_r && closest.z >= m_origin.z - 26.0 && closest.z <= m_origin.z + m_height - 16.0 {
-            best_dist = proj
-            hit_mon = i.to_i64()
+        let m_aabb = aabb(
+            vec3(m_origin.x - hit_r, m_origin.y - hit_r, m_origin.z - 26.0),
+            vec3(m_origin.x + hit_r, m_origin.y + hit_r, m_origin.z + m_height - 16.0)
+        )
+        let t = ray_aabb_hit(origin, dir, best_dist, m_aabb)
+        if t >= 0.0 && (!wall_blocked || t < best_dist) {
+            let hit_pt = origin.add_scaled(dir, t)
+            let m_center = vec3(m_origin.x, m_origin.y, clamp_f64(hit_pt.z, m_origin.z - 20.0, m_origin.z + m_height - 20.0))
+            if has_los(bsp, game.brushes, hit_pt, m_center) {
+                best_dist = t
+                hit_mon = i.to_i64()
+            }
         }
     }
 
@@ -3412,7 +3459,7 @@ priv fn fire_hitscan(bsp: BspMap, mut game: GameState, origin: Vec3, dir: Vec3, 
     }
 
     if hit_barrel >= 0 {
-        damage_barrel(mut game, hit_barrel.to_u64(), dmg, 0)
+        damage_barrel(bsp, mut game, hit_barrel.to_u64(), dmg, 0)
         return true
     }
 
@@ -3427,22 +3474,21 @@ priv fn fire_hitscan(bsp: BspMap, mut game: GameState, origin: Vec3, dir: Vec3, 
             return true
         }
     }
-    tr.fraction < 1.0
+    wall_blocked
 }
 
 priv fn alert_nearby_monsters(bsp: BspMap, mut game: GameState, range: f64) -> () {
     let r2 = range * range
     let basis = angles_to_basis(game.player.yaw, 0.0, 0.0)
+    let eye_p = player_eye_pos(game.player)
     for i in 0..game.monsters.len() {
         if !game.monsters[i].active || game.monsters[i].state != AI_IDLE || game.monsters[i].hp <= 0 {
             continue
         }
         let m_origin = game.monsters[i].origin
         if m_origin.dist_sq(game.player.origin) <= r2 {
-            let eye_m = vec3(m_origin.x, m_origin.y, m_origin.z + 18.0)
-            let eye_p = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z + 18.0)
-            let tr = bsp.trace_hull(0, eye_m, eye_p)
-            if tr.fraction >= 0.99 {
+            let eye_m = monster_eye_pos(game.monsters[i])
+            if has_los(bsp, game.brushes, eye_m, eye_p) {
                 game.monsters[i].state = AI_CHASE
                 let mk = game.monsters[i].kind
                 game.sfx.push_3d(monster_sight_sfx(mk), m_origin, game.player.origin, basis.right, 200)
@@ -3553,7 +3599,9 @@ priv fn step_weapons(bsp: BspMap, mut game: GameState, inp: PlayerInput, dt: f64
         game.player.weapon.kick_pitch = 0.015
         game.player.weapon.nail_side = -game.player.weapon.nail_side
         game.sfx.push(SFX_NAILGUN, 210, 0)
-        let muzzle = eye.add_scaled(basis.forward, 12.0).add_scaled(basis.right, game.player.weapon.nail_side.to_f64() * 4.0)
+        let desired_muzzle = eye.add_scaled(basis.forward, 12.0).add_scaled(basis.right, game.player.weapon.nail_side.to_f64() * 4.0)
+        let (muz_tr, _) = trace_world_and_brushes(bsp, game.brushes, 0, eye, desired_muzzle)
+        let muzzle = if muz_tr.allsolid || muz_tr.startsolid { eye } else { muz_tr.endpos }
         game.projectiles.push(Projectile {
             kind: PROJ_NAIL
             origin: muzzle
@@ -3579,7 +3627,9 @@ priv fn step_weapons(bsp: BspMap, mut game: GameState, inp: PlayerInput, dt: f64
     game.player.weapon.muzzle_flash = 0.12
     game.player.weapon.kick_pitch = 0.075
     game.sfx.push(SFX_ROCKET, 245, 0)
-    let muzzle = eye.add_scaled(basis.forward, 14.0).add_scaled(basis.up, -4.0)
+    let desired_muzzle = eye.add_scaled(basis.forward, 14.0).add_scaled(basis.up, -4.0)
+    let (muz_tr, _) = trace_world_and_brushes(bsp, game.brushes, 0, eye, desired_muzzle)
+    let muzzle = if muz_tr.allsolid || muz_tr.startsolid { eye } else { muz_tr.endpos }
     game.projectiles.push(Projectile {
         kind: PROJ_ROCKET
         origin: muzzle
@@ -3597,12 +3647,12 @@ priv fn step_weapons(bsp: BspMap, mut game: GameState, inp: PlayerInput, dt: f64
     alert_nearby_monsters(bsp, mut game, 1024.0)
 }
 
-/// Applies Quake radial splash damage and 3D knockback (enables authentic rocket-jumping & barrel chains!).
-priv fn explode_at_depth(mut game: GameState, center: Vec3, max_dmg: i32, radius: f64, direct_mon: i64, depth: u32) -> () {
+/// Applies Quake radial splash damage and 3D knockback with world + solid brush `CanDamage` occlusion.
+priv fn explode_at_depth(bsp: BspMap, mut game: GameState, center: Vec3, max_dmg: i32, radius: f64, direct_mon: i64, depth: u32) -> () {
     let basis = angles_to_basis(game.player.yaw, 0.0, 0.0)
     game.sfx.push_3d(SFX_EXPLODE, center, game.player.origin, basis.right, 250)
 
-    // Splash on monsters
+    // Splash on monsters (blocked by solid walls / closed doors via can_damage)
     for i in 0..game.monsters.len() {
         if i.to_i64() == direct_mon {
             continue
@@ -3610,9 +3660,10 @@ priv fn explode_at_depth(mut game: GameState, center: Vec3, max_dmg: i32, radius
         if !game.monsters[i].active || !game.monsters[i].shootable || game.monsters[i].hp <= 0 {
             continue
         }
-        let diff = game.monsters[i].origin.sub(center)
+        let m_pos = game.monsters[i].origin
+        let diff = m_pos.sub(center)
         let dist = diff.len()
-        if dist < radius {
+        if dist < radius && can_damage(bsp, game.brushes, center, vec3(m_pos.x, m_pos.y, m_pos.z + 8.0)) {
             let scale = 1.0 - (dist / radius)
             let sdmg = (max_dmg.to_f64() * scale).to_i32()
             let dir = if dist > 0.1 { diff.scale(1.0 / dist) } else { vec3(0.0, 0.0, 1.0) }
@@ -3620,26 +3671,26 @@ priv fn explode_at_depth(mut game: GameState, center: Vec3, max_dmg: i32, radius
         }
     }
 
-    // Splash on nearby barrels (chain-reaction explosions!)
+    // Splash on nearby barrels (chain-reaction explosions, blocked by walls/doors)
     for i in 0..game.barrels.len() {
         if !game.barrels[i].active {
             continue
         }
         let bc = vec3(game.barrels[i].origin.x, game.barrels[i].origin.y, game.barrels[i].origin.z + 32.0)
         let dist = bc.sub(center).len()
-        if dist < radius {
+        if dist < radius && can_damage(bsp, game.brushes, center, bc) {
             let scale = 1.0 - (dist / radius)
             let sdmg = (max_dmg.to_f64() * scale).to_i32()
-            damage_barrel(mut game, i, sdmg, depth)
+            damage_barrel(bsp, mut game, i, sdmg, depth)
         }
     }
 
-    // Splash + rocket-jump knockback on player (Quake self-damage is 50%, full impulse!)
+    // Splash + rocket-jump knockback on player (Quake self-damage is 50%, full impulse, blocked by walls/doors!)
     if game.player.alive {
         let pcenter = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z + 8.0)
         let diff = pcenter.sub(center)
         let dist = diff.len()
-        if dist < radius {
+        if dist < radius && can_damage(bsp, game.brushes, center, pcenter) {
             let scale = 1.0 - (dist / radius)
             let raw_dmg = max_dmg.to_f64() * scale
             let dir = if dist > 0.1 { diff.scale(1.0 / dist) } else { vec3(0.0, 0.0, 1.0) }
@@ -3658,8 +3709,8 @@ priv fn explode_at_depth(mut game: GameState, center: Vec3, max_dmg: i32, radius
     }
 }
 
-priv fn explode_at(mut game: GameState, center: Vec3, max_dmg: i32, radius: f64, direct_mon: i64) -> () {
-    explode_at_depth(mut game, center, max_dmg, radius, direct_mon, 0)
+pub fn explode_at(bsp: BspMap, mut game: GameState, center: Vec3, max_dmg: i32, radius: f64, direct_mon: i64) -> () {
+    explode_at_depth(bsp, mut game, center, max_dmg, radius, direct_mon, 0)
 }
 
 priv fn step_projectiles(bsp: BspMap, mut game: GameState, dt: f64) -> () {
@@ -3686,12 +3737,29 @@ priv fn step_projectiles(bsp: BspMap, mut game: GameState, dt: f64) -> () {
 
         let next = p_origin.add_scaled(p_vel, dt)
         let (tr, brush_idx) = trace_world_and_brushes(bsp, game.brushes, 0, p_origin, next)
+
+        // If projectile started inside a solid wall/door, detonate immediately without hitting entities past the wall!
+        if tr.allsolid || tr.startsolid {
+            game.projectiles[i].active = false
+            if p_splash_r > 0.0 {
+                explode_at(bsp, mut game, p_origin, p_splash_dmg, p_splash_r, -1)
+            }
+            continue
+        }
+
         let hit_pos = tr.endpos
+        let wall_hit = tr.fraction < 1.0
+        let seg_vec = hit_pos.sub(p_origin)
+        let seg_len = seg_vec.len()
+        let seg_dir = if seg_len > 0.0001 { seg_vec.scale(1.0 / seg_len) } else { p_vel.normalize() }
         let exploded = false
         let direct_mon: i64 = -1
+        let explode_pos = hit_pos
 
-        // Check monster, barrel, and shootable trigger hit (player projectiles)
+        // Check entity hits strictly BEFORE the wall/brush impact point along p_origin -> hit_pos!
         if p_owner {
+            let best_t = seg_len
+            let hit_mon: i64 = -1
             for j in 0..game.monsters.len() {
                 if !game.monsters[j].active || !game.monsters[j].shootable || game.monsters[j].hp <= 0 {
                     continue
@@ -3699,66 +3767,91 @@ priv fn step_projectiles(bsp: BspMap, mut game: GameState, dt: f64) -> () {
                 let mo = game.monsters[j].origin
                 let mr = game.monsters[j].radius
                 let mh = game.monsters[j].height
-                let dxy_sq = (hit_pos.x - mo.x) * (hit_pos.x - mo.x) + (hit_pos.y - mo.y) * (hit_pos.y - mo.y)
-                let hr = mr + 8.0
-                if dxy_sq <= hr * hr && hit_pos.z >= mo.z - 26.0 && hit_pos.z <= mo.z + mh - 10.0 {
-                    damage_monster(mut game, j, p_dmg, p_vel.normalize().scale(180.0))
-                    direct_mon = j.to_i64()
-                    exploded = true
-                    break
+                let hr = mr + 6.0
+                let m_aabb = aabb(vec3(mo.x - hr, mo.y - hr, mo.z - 26.0), vec3(mo.x + hr, mo.y + hr, mo.z + mh - 10.0))
+                let t = ray_aabb_hit(p_origin, seg_dir, best_t, m_aabb)
+                if t >= 0.0 && (!wall_hit || t < seg_len) && t <= best_t {
+                    let pt = p_origin.add_scaled(seg_dir, t)
+                    let mc = vec3(mo.x, mo.y, clamp_f64(pt.z, mo.z - 20.0, mo.z + mh - 14.0))
+                    if has_los(bsp, game.brushes, pt, mc) {
+                        best_t = t
+                        hit_mon = j.to_i64()
+                    }
                 }
             }
+            if hit_mon >= 0 {
+                damage_monster(mut game, hit_mon.to_u64(), p_dmg, p_vel.normalize().scale(180.0))
+                direct_mon = hit_mon
+                explode_pos = p_origin.add_scaled(seg_dir, best_t)
+                exploded = true
+            }
             if !exploded {
+                let hit_bar: i64 = -1
                 for j in 0..game.barrels.len() {
                     if !game.barrels[j].active {
                         continue
                     }
                     let bo = game.barrels[j].origin
-                    let dxy_sq = (hit_pos.x - bo.x) * (hit_pos.x - bo.x) + (hit_pos.y - bo.y) * (hit_pos.y - bo.y)
-                    if dxy_sq <= 22.0 * 22.0 && hit_pos.z >= bo.z - 4.0 && hit_pos.z <= bo.z + 68.0 {
-                        damage_barrel(mut game, j, p_dmg, 0)
+                    let b_aabb = aabb(vec3(bo.x - 18.0, bo.y - 18.0, bo.z - 4.0), vec3(bo.x + 18.0, bo.y + 18.0, bo.z + 68.0))
+                    let t = ray_aabb_hit(p_origin, seg_dir, best_t, b_aabb)
+                    if t >= 0.0 && (!wall_hit || t < seg_len) && t <= best_t {
+                        let pt = p_origin.add_scaled(seg_dir, t)
+                        let bc = vec3(bo.x, bo.y, clamp_f64(pt.z, bo.z + 4.0, bo.z + 60.0))
+                        if has_los(bsp, game.brushes, pt, bc) {
+                            best_t = t
+                            hit_bar = j.to_i64()
+                        }
+                    }
+                }
+                if hit_bar >= 0 {
+                    damage_barrel(bsp, mut game, hit_bar.to_u64(), p_dmg, 0)
+                    explode_pos = p_origin.add_scaled(seg_dir, best_t)
+                    exploded = true
+                }
+            }
+            if !exploded && seg_len > 0.001 {
+                for j in 0..game.brushes.len() {
+                    if !game.brushes[j].active || game.brushes[j].kind != BRUSH_TRIGGER || game.brushes[j].health <= 0.0 {
+                        continue
+                    }
+                    let t = ray_aabb_hit(p_origin, seg_dir, seg_len + 4.0, brush_world_aabb(game.brushes[j], 4.0))
+                    if t >= 0.0 {
+                        let _ = damage_brush(mut game, j, p_dmg)
+                        explode_pos = p_origin.add_scaled(seg_dir, min_f64(t, seg_len))
                         exploded = true
                         break
                     }
                 }
             }
-            if !exploded {
-                let seg_vec = hit_pos.sub(p_origin)
-                let seg_len = seg_vec.len()
-                if seg_len > 0.001 {
-                    let seg_dir = seg_vec.scale(1.0 / seg_len)
-                    for j in 0..game.brushes.len() {
-                        if !game.brushes[j].active || game.brushes[j].kind != BRUSH_TRIGGER || game.brushes[j].health <= 0.0 {
-                            continue
-                        }
-                        if ray_aabb_hit(p_origin, seg_dir, seg_len + 4.0, brush_world_aabb(game.brushes[j], 4.0)) >= 0.0 {
-                            let _ = damage_brush(mut game, j, p_dmg)
-                            exploded = true
-                            break
-                        }
-                    }
-                }
-            }
         } else if game.player.alive {
-            // Check player hit (enemy projectiles)
-            let dxy_sq = (hit_pos.x - game.player.origin.x) * (hit_pos.x - game.player.origin.x) + (hit_pos.y - game.player.origin.y) * (hit_pos.y - game.player.origin.y)
-            if dxy_sq <= 22.0 * 22.0 && hit_pos.z >= game.player.origin.z - 24.0 && hit_pos.z <= game.player.origin.z + 32.0 {
-                damage_player(mut game, p_dmg)
-                exploded = true
+            // Check player hit (enemy projectiles) strictly before any wall/closed door!
+            let po = game.player.origin
+            let p_aabb = aabb(vec3(po.x - 18.0, po.y - 18.0, po.z - 24.0), vec3(po.x + 18.0, po.y + 18.0, po.z + 32.0))
+            let t = ray_aabb_hit(p_origin, seg_dir, seg_len, p_aabb)
+            if t >= 0.0 && (!wall_hit || t < seg_len) {
+                let pt = p_origin.add_scaled(seg_dir, t)
+                let pc = vec3(po.x, po.y, clamp_f64(pt.z, po.z - 20.0, po.z + 28.0))
+                if has_los(bsp, game.brushes, pt, pc) {
+                    damage_player(mut game, p_dmg)
+                    explode_pos = pt
+                    exploded = true
+                }
             }
         }
 
-        if !exploded && tr.fraction < 1.0 {
+        if !exploded && wall_hit {
             if p_owner && brush_idx >= 0 && brush_idx.to_u64() < game.brushes.len() {
                 let _ = damage_brush(mut game, brush_idx.to_u64(), p_dmg)
             }
+            // Pull explosion slightly off the wall plane so splash CanDamage traces start in open air
+            explode_pos = hit_pos.add_scaled(tr.plane.normal, 0.5)
             exploded = true
         }
 
         if exploded {
             game.projectiles[i].active = false
             if p_splash_r > 0.0 {
-                explode_at(mut game, hit_pos, p_splash_dmg, p_splash_r, direct_mon)
+                explode_at(bsp, mut game, explode_pos, p_splash_dmg, p_splash_r, direct_mon)
             }
         } else {
             game.projectiles[i].origin = next
@@ -3792,7 +3885,7 @@ priv fn step_projectiles(bsp: BspMap, mut game: GameState, dt: f64) -> () {
 
 priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
     let basis = angles_to_basis(game.player.yaw, 0.0, 0.0)
-    let p_eye = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z + 18.0)
+    let p_eye = player_eye_pos(game.player)
 
     for i in 0..game.monsters.len() {
         if !game.monsters[i].active {
@@ -3818,18 +3911,15 @@ priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
         let m_kind = game.monsters[i].kind
         let to_p = game.player.origin.sub(m_origin)
         let dist = to_p.len()
-        let m_eye = vec3(m_origin.x, m_origin.y, m_origin.z + 18.0)
+        let m_eye = monster_eye_pos(game.monsters[i])
 
         if m_state == AI_IDLE {
             game.monsters[i].frame = ((m_anim * 4.0).to_u64()) % 4
             let sight_dist = if game.player.invis_timer > 0.0 { 96.0 } else { 960.0 }
-            if game.player.alive && dist < sight_dist {
-                let tr = bsp.trace_hull(0, m_eye, p_eye)
-                if tr.fraction >= 0.99 {
-                    game.monsters[i].state = AI_CHASE
-                    game.monsters[i].yaw = det_atan2(to_p.y, to_p.x)
-                    game.sfx.push_3d(monster_sight_sfx(m_kind), m_origin, game.player.origin, basis.right, 220)
-                }
+            if game.player.alive && dist < sight_dist && has_los(bsp, game.brushes, m_eye, p_eye) {
+                game.monsters[i].state = AI_CHASE
+                game.monsters[i].yaw = det_atan2(to_p.y, to_p.x)
+                game.sfx.push_3d(monster_sight_sfx(m_kind), m_origin, game.player.origin, basis.right, 220)
             }
             continue
         }
@@ -3855,47 +3945,56 @@ priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
             game.monsters[i].state_timer -= dt
             game.monsters[i].frame = 4 + (((m_anim * 10.0).to_u64()) % 2)
             if game.monsters[i].state_timer <= 0.0 {
-                let los = bsp.trace_hull(0, m_eye, p_eye).fraction >= 0.99
+                let los = has_los(bsp, game.brushes, m_eye, p_eye)
                 if m_kind == MON_DOG || m_kind == MON_KNIGHT || m_kind == MON_DEMON || m_kind == MON_FISH {
                     let melee_range = if m_kind == MON_DEMON { 78.0 } else { 64.0 }
-                    if dist <= melee_range && los {
+                    if dist <= melee_range && abs_f64(to_p.z) <= 44.0 && los {
                         let dmg = if m_kind == MON_DEMON { 18 } else if m_kind == MON_KNIGHT { 12 } else if m_kind == MON_FISH { 6 } else { 8 }
                         damage_player(mut game, dmg)
                     }
                     game.monsters[i].attack_cd = if m_kind == MON_DOG || m_kind == MON_FISH { 0.6 } else { 0.9 }
                 } else if m_kind == MON_ARMY {
-                    game.sfx.push_3d(SFX_SOLDIER_ATK, m_origin, game.player.origin, basis.right, 210)
                     if los && dist < 800.0 {
-                        let hit_chance = clamp_f64(1.0 - dist / 900.0, 0.2, 0.85)
-                        if game.rng.next_f64() < hit_chance {
-                            let dmg = game.rng.next_range(4, 12)
-                            damage_player(mut game, dmg)
+                        // Trace actual hitscan shot ray from monster muzzle to player chest through world + solid brushes
+                        let p_target = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z + 18.0)
+                        let (shot_tr, _) = trace_world_and_brushes(bsp, game.brushes, 0, m_eye, p_target)
+                        if !shot_tr.allsolid && !shot_tr.startsolid && shot_tr.fraction >= 1.0 {
+                            game.sfx.push_3d(SFX_SOLDIER_ATK, m_origin, game.player.origin, basis.right, 210)
+                            let hit_chance = clamp_f64(1.0 - dist / 900.0, 0.2, 0.85)
+                            if game.rng.next_f64() < hit_chance {
+                                let dmg = game.rng.next_range(4, 12)
+                                damage_player(mut game, dmg)
+                            }
                         }
                     }
                     game.monsters[i].attack_cd = 1.25
                 } else {
                     if los {
                         let dir = p_eye.sub(m_eye).normalize()
-                        let is_grenade = m_kind == MON_OGRE || m_kind == MON_BOSS
-                        let pvel = if is_grenade {
-                            vec3(dir.x * 520.0, dir.y * 520.0, dir.z * 520.0 + 180.0)
-                        } else {
-                            dir.scale(600.0)
+                        let desired_muzzle = m_eye.add_scaled(dir, 14.0)
+                        let (muz_tr, _) = trace_world_and_brushes(bsp, game.brushes, 0, m_eye, desired_muzzle)
+                        if !muz_tr.allsolid && !muz_tr.startsolid && muz_tr.fraction >= 1.0 {
+                            let is_grenade = m_kind == MON_OGRE || m_kind == MON_BOSS
+                            let pvel = if is_grenade {
+                                vec3(dir.x * 520.0, dir.y * 520.0, dir.z * 520.0 + 180.0)
+                            } else {
+                                dir.scale(600.0)
+                            }
+                            game.projectiles.push(Projectile {
+                                kind: if is_grenade { PROJ_ENEMY_GRENADE } else { PROJ_ENEMY_SPIKE }
+                                origin: desired_muzzle
+                                vel: pvel
+                                yaw: desired_yaw
+                                pitch: 0.0
+                                dmg: if m_kind == MON_BOSS { 35 } else if is_grenade { 20 } else { 10 }
+                                splash_dmg: if is_grenade { 30 } else { 0 }
+                                splash_radius: if is_grenade { 80.0 } else { 0.0 }
+                                owner_is_player: false
+                                active: true
+                                ttl: 3.0
+                                model_id: if is_grenade { MDL_GRENADE } else { MDL_SPIKE }
+                            })
                         }
-                        game.projectiles.push(Projectile {
-                            kind: if is_grenade { PROJ_ENEMY_GRENADE } else { PROJ_ENEMY_SPIKE }
-                            origin: m_eye.add_scaled(dir, 18.0)
-                            vel: pvel
-                            yaw: desired_yaw
-                            pitch: 0.0
-                            dmg: if m_kind == MON_BOSS { 35 } else if is_grenade { 20 } else { 10 }
-                            splash_dmg: if is_grenade { 30 } else { 0 }
-                            splash_radius: if is_grenade { 80.0 } else { 0.0 }
-                            owner_is_player: false
-                            active: true
-                            ttl: 3.0
-                            model_id: if is_grenade { MDL_GRENADE } else { MDL_SPIKE }
-                        })
                     }
                     game.monsters[i].attack_cd = 1.5
                 }
@@ -3908,9 +4007,10 @@ priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
         game.monsters[i].frame = ((m_anim * 8.0).to_u64()) % 4
         let is_melee = m_kind == MON_DOG || m_kind == MON_KNIGHT || m_kind == MON_DEMON || m_kind == MON_FISH
         let atk_range = if is_melee { 62.0 } else { 520.0 }
-        let has_los = dist < 960.0 && bsp.trace_hull(0, m_eye, p_eye).fraction >= 0.99
+        let has_los_now = dist < 960.0 && has_los(bsp, game.brushes, m_eye, p_eye)
+        let in_melee_z = !is_melee || abs_f64(to_p.z) <= 44.0
 
-        if has_los && dist <= atk_range && game.monsters[i].attack_cd <= 0.0 {
+        if has_los_now && in_melee_z && dist <= atk_range && game.monsters[i].attack_cd <= 0.0 {
             game.monsters[i].state = AI_ATTACK
             game.monsters[i].state_timer = 0.25
             continue
@@ -3921,7 +4021,7 @@ priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
         }
 
         let move_ang = desired_yaw
-        if !is_melee && dist < 240.0 && has_los {
+        if !is_melee && dist < 240.0 && has_los_now {
             move_ang = wrap_angle(desired_yaw + game.monsters[i].strafe_dir * 0.9)
         }
         let step_dir = vec3(det_cos(move_ang), det_sin(move_ang), 0.0)
@@ -3931,7 +4031,7 @@ priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
         let next_try = m_origin.add_scaled(target_vel, dt)
         let (tr, _) = trace_world_and_brushes(bsp, game.brushes, 1, m_origin, vec3(next_try.x, next_try.y, m_origin.z + 2.0))
         if tr.fraction > 0.2 {
-            let moved = drop_to_floor(bsp, tr.endpos, 1)
+            let moved = drop_to_floor_brushes(bsp, game.brushes, tr.endpos, 1)
             if abs_f64(moved.z - m_origin.z) <= 24.0 {
                 game.monsters[i].origin = moved
             } else {

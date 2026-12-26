@@ -1,0 +1,101 @@
+namespace bloodquake.cli
+
+priv fn read_shareware_pak() -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let p1: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read("assets/pak0.pak")?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    if p1 is .Some(b) {
+        return .Some(b)
+    }
+    try {
+        .Some(std.sys.Fs.read("../assets/pak0.pak")?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+}
+
+test "real pak0.pak e1m1 world walls and closed double doors block hull 0 LOS and monster attacks" {
+    provide { std.sys.Host } {
+        let .Some(pak_bytes) = read_shareware_pak() else {
+            // In pak-less CI environments, verify demo BSP29 LOS occlusion via CLI package
+            let .Ok(demo) = try bloodquake.Engine.from_demo() else {
+                assert false
+                return
+            }
+            assert !bloodquake.has_los(demo.bsp, demo.game.brushes, bloodquake.vec3(0.0, 120.0, 48.0), bloodquake.vec3(0.0, 230.0, 48.0))
+            assert !bloodquake.has_los(demo.bsp, demo.game.brushes, bloodquake.vec3(0.0, -120.0, 48.0), bloodquake.vec3(0.0, 60.0, 48.0))
+            return
+        }
+        let .Ok(eng) = try bloodquake.Engine.from_pak_bytes(pak_bytes) else {
+            assert false
+            return
+        }
+        let .Ok(_) = try eng.load_map("e1m1") else {
+            assert false
+            return
+        }
+
+        // 1. Real e1m1 world wall blocks hull 0 ray between spawn (480,-352,106) and lower combat hall (8,1520,-182)
+        let spawn_eye = bloodquake.vec3(480.0, -352.0, 106.0)
+        let lower_eye = bloodquake.vec3(8.0, 1520.0, -182.0)
+        let tr_wall = eng.bsp.trace_hull(0, spawn_eye, lower_eye)
+        assert tr_wall.fraction < 1.0 && !tr_wall.allsolid && !tr_wall.startsolid
+        assert !bloodquake.has_los(eng.bsp, eng.game.brushes, spawn_eye, lower_eye)
+
+        // 2. Real e1m1 closed double doors (*1/*2 at X=209..255, Y=513..639) block hull 0 ray
+        // between entrance hall (360,576,44) and Grunt on elevator (0,576,44)
+        let front_eye = bloodquake.vec3(360.0, 576.0, 44.0)
+        let back_eye = bloodquake.vec3(0.0, 576.0, 44.0)
+        let (tr_closed, hit_b) = bloodquake.trace_world_and_brushes(eng.bsp, eng.game.brushes, 0, front_eye, back_eye)
+        assert tr_closed.fraction < 1.0
+        assert hit_b >= 0
+        assert !bloodquake.has_los(eng.bsp, eng.game.brushes, front_eye, back_eye)
+
+        // 3. Locate e1m1 Grunt at (0, 576, 24) behind closed double doors *1/*2:
+        // verify it settled ON TOP of elevator *3 (z > 0), NOT dropped into pit!
+        let elev_grunt: i64 = -1
+        for i in 0..eng.game.monsters.len() {
+            let mo = eng.game.monsters[i].origin
+            if bloodquake.abs_f64(mo.x) < 32.0 && bloodquake.abs_f64(mo.y - 576.0) < 32.0 {
+                elev_grunt = i.to_i64()
+                break
+            }
+        }
+        assert elev_grunt >= 0
+        let eg = elev_grunt.to_u64()
+        assert eng.game.monsters[eg].origin.z > 0.0
+
+        // Place player at (380, 576, 24) outside door proximity field, facing closed doors *1/*2:
+        // fire shotgun and wait 120 ticks -> Grunt behind closed doors MUST NOT wake or damage player!
+        eng.game.player.origin = bloodquake.vec3(380.0, 576.0, 24.0)
+        eng.game.player.vel = bloodquake.vec3_zero()
+        eng.game.player.yaw = bloodquake.PI
+        eng.game.player.pitch = 0.0
+        eng.game.player.health = 100
+
+        eng.set_input(bloodquake.BTN_FIRE, 0, 0, 0, 0, bloodquake.WPN_SHOTGUN)
+        eng.step_ms(16)
+        for _ in 0..120 {
+            eng.set_input(0, 0, 0, 0, 0, 0)
+            eng.step_ms(16)
+        }
+        assert eng.game.player.health == 100
+        assert eng.game.monsters[eg].state == bloodquake.AI_IDLE
+        assert eng.game.monsters[eg].hp == eng.game.monsters[eg].max_hp
+
+        // 4. Open e1m1 double doors *1 and *2 -> LOS clears and Grunt wakes up!
+        for i in 0..eng.game.brushes.len() {
+            if eng.game.brushes[i].model_idx == 1 || eng.game.brushes[i].model_idx == 2 {
+                eng.game.brushes[i].origin = eng.game.brushes[i].pos2
+            }
+        }
+        assert bloodquake.has_los(eng.bsp, eng.game.brushes, front_eye, back_eye)
+        for _ in 0..10 {
+            eng.set_input(0, 0, 0, 0, 0, 0)
+            eng.step_ms(16)
+        }
+        assert eng.game.monsters[eg].state != bloodquake.AI_IDLE
+    }
+}

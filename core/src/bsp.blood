@@ -1128,6 +1128,9 @@ priv fn hull_node_contents(bsp: BspMap, hull_idx: u64, start_num: i32, pos: Vec3
 
 /// Evaluates `CONTENTS_*` at `pos` inside model `model_idx` and hull `hull_idx` (0=point, 1=player, 2=shambler).
 pub fn BspMap.hull_point_contents(bsp: BspMap, model_idx: u64, hull_idx: u64, pos: Vec3) -> i32 {
+    if model_idx >= bsp.models.len() {
+        return CONTENTS_EMPTY
+    }
     let head = model_headnode(bsp, model_idx, hull_idx)
     hull_node_contents(bsp, hull_idx, head, pos)
 }
@@ -1146,11 +1149,19 @@ pub fn BspMap.trace_hull_model(
     start: Vec3,
     end: Vec3
 ) -> TraceResult {
-    let total_off = if model_idx < bsp.models.len() {
-        bsp.models[model_idx].origin.add(model_offset)
-    } else {
-        model_offset
+    if model_idx >= bsp.models.len() {
+        return TraceResult {
+            allsolid: false
+            startsolid: false
+            inopen: true
+            inwater: false
+            fraction: 1.0
+            endpos: end
+            plane: Plane { normal: vec3(0.0, 0.0, 1.0), dist: 0.0, kind: 2 }
+            hit_model: -1
+        }
     }
+    let total_off = bsp.models[model_idx].origin.add(model_offset)
     let start_l = start.sub(total_off)
     let end_l = end.sub(total_off)
     let trace = TraceResult {
@@ -1165,7 +1176,11 @@ pub fn BspMap.trace_hull_model(
     }
     let head = model_headnode(bsp, model_idx, hull_idx)
     let _ = recursive_hull_check(bsp, hull_idx, head, head, 0.0, 1.0, start_l, end_l, mut trace, 0)
-    if trace.fraction < 1.0 || trace.startsolid {
+    if trace.allsolid || (hull_idx == 0 && trace.startsolid) {
+        trace.fraction = 0.0
+        trace.endpos = start_l
+    }
+    if trace.fraction < 1.0 || trace.startsolid || trace.allsolid {
         trace.hit_model = model_idx.to_i32()
     }
     trace.endpos = trace.endpos.add(total_off)
@@ -1285,7 +1300,7 @@ priv fn recursive_hull_check(
         }
         adj_frac = adj_frac - 0.1
         if adj_frac < 0.0 {
-            trace.fraction = adj_midf
+            trace.fraction = min_f64(adj_midf, 0.999999)
             trace.endpos = adj_mid
             return false
         }
@@ -1293,7 +1308,7 @@ priv fn recursive_hull_check(
         adj_mid = p1.lerp(p2, adj_frac)
     }
 
-    trace.fraction = adj_midf
+    trace.fraction = min_f64(adj_midf, 0.999999)
     trace.endpos = adj_mid
     false
 }
