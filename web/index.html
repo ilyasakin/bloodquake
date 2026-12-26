@@ -397,7 +397,14 @@
   </div>
 
   <script type="module">
-    import { BloodQuakeWasm, QuakeAudio, FB_W, FB_H, BTN } from './bloodquake.js';
+    import {
+      BloodQuakeWasm,
+      BloodQuakeWorkerClient,
+      QuakeAudio,
+      FB_W,
+      FB_H,
+      BTN,
+    } from './bloodquake.js';
 
     const WEAPON_NAMES = {
       1: 'AXE',
@@ -414,7 +421,14 @@
     const stage = document.getElementById('stage');
     const canvas = document.getElementById('screen');
     const ctx = canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d');
-    const img = ctx.createImageData(FB_W, FB_H);
+    const cachedImg = ctx.createImageData(FB_W, FB_H);
+    let supportsImageDataWrap = false;
+    try {
+      new ImageData(new Uint8ClampedArray(4), 1, 1);
+      supportsImageDataWrap = true;
+    } catch (_) {
+      supportsImageDataWrap = false;
+    }
 
     const lockPill = document.getElementById('lock-pill');
     const audioPill = document.getElementById('audio-pill');
@@ -470,7 +484,8 @@
       onStateChange: () => refreshAudioUi(),
     });
 
-    let engine = null;
+    let workerClient = null;
+    let mainEngine = null;
     let pakLabel = 'demo';
     let availableMaps = ['demo'];
     let paused = false;
@@ -483,6 +498,11 @@
     let lastTs = performance.now();
     let dtCarryMs = 0;
     let lastHudTs = lastTs;
+    let missedRaf = false;
+
+    function isEngineActive() {
+      return workerClient ? workerClient.isActive() : Boolean(mainEngine && mainEngine.isActive());
+    }
 
     const hudCache = {
       mapText: '',
@@ -519,11 +539,14 @@
     function setPaused(nextPaused) {
       paused = Boolean(nextPaused);
       pauseOverlay.classList.toggle('visible', paused);
+      missedRaf = false;
       if (paused) {
         clearAllInputs();
+        workerClient?.pause();
       } else {
         dtCarryMs = 0;
         lastTs = performance.now();
+        workerClient?.resume();
       }
     }
 
@@ -565,8 +588,19 @@
     }
 
     function blitPixels(pixels) {
-      img.data.set(pixels);
-      ctx.putImageData(img, 0, 0);
+      cachedImg.data.set(pixels);
+      ctx.putImageData(cachedImg, 0, 0);
+    }
+
+    function blitBuffer(buf) {
+      if (!buf) return;
+      const view = new Uint8ClampedArray(buf);
+      if (supportsImageDataWrap) {
+        ctx.putImageData(new ImageData(view, FB_W, FB_H), 0, 0);
+      } else {
+        cachedImg.data.set(view);
+        ctx.putImageData(cachedImg, 0, 0);
+      }
     }
 
     function updateStatusHud(st, opts = {}) {
@@ -643,14 +677,38 @@
       }
     }
 
-    function loadPakData(bytes, label) {
-      if (!engine) return false;
+    async function loadPakData(bytes, label, expectedGen = ++loadGeneration) {
+      if (!workerClient && !mainEngine) return false;
       try {
         const t0 = performance.now();
-        const { pixels, status, maps } = engine.loadPak(bytes);
-        const ms = performance.now() - t0;
+        let status;
+        let maps;
+        let ms;
+        if (workerClient) {
+          const res = await workerClient.loadPak(bytes);
+          if (expectedGen !== loadGeneration) {
+            workerClient.releaseBuffer(res.fbBuf);
+            return false;
+          }
+          ms = typeof res.loadMs === 'number' ? res.loadMs : (performance.now() - t0);
+          status = res.status;
+          maps = res.maps;
+          try {
+            blitBuffer(res.fbBuf);
+          } finally {
+            workerClient.releaseBuffer(res.fbBuf);
+          }
+        } else {
+          const res = mainEngine.loadPak(bytes);
+          ms = performance.now() - t0;
+          status = res.status;
+          maps = res.maps;
+          blitPixels(res.pixels);
+        }
+
         pakLabel = label;
         dtCarryMs = 0;
+        missedRaf = false;
         lastTs = performance.now();
         lastHudTs = lastTs;
         lastStatusMessage = '';
@@ -658,35 +716,59 @@
         setPaused(false);
         const { wavCount } = audio.loadPak(bytes);
         populateMapSelect(maps, status.map_name);
-        blitPixels(pixels);
         updateStatusHud(status, { fromExplicitLoad: true });
         const sfxInfo = wavCount > 0 ? `${wavCount} PAK WAVs` : 'Synth SFX';
         setNotice(`Loaded ${label} (${status.map_name}, ${maps.length} map${maps.length === 1 ? '' : 's'}) in ${ms.toFixed(1)}ms · ${sfxInfo}`);
         return true;
       } catch (err) {
-        setNotice(`Error loading ${label}: ${err.message}`);
+        if (expectedGen === loadGeneration) {
+          setNotice(`Error loading ${label}: ${err.message}`);
+        }
         return false;
       }
     }
 
-    function switchMap(mapName, opts = {}) {
-      if (!engine || !engine.isActive()) return;
+    async function switchMap(mapName, opts = {}) {
+      if (!isEngineActive()) return;
+      const gen = ++loadGeneration;
       try {
         const t0 = performance.now();
-        const { pixels, status } = engine.loadMap(mapName);
-        const ms = performance.now() - t0;
+        let status;
+        let ms;
+        if (workerClient) {
+          const res = await workerClient.loadMap(mapName);
+          if (gen !== loadGeneration) {
+            workerClient.releaseBuffer(res.fbBuf);
+            return;
+          }
+          ms = typeof res.loadMs === 'number' ? res.loadMs : (performance.now() - t0);
+          status = res.status;
+          try {
+            blitBuffer(res.fbBuf);
+          } finally {
+            workerClient.releaseBuffer(res.fbBuf);
+          }
+        } else {
+          const res = mainEngine.loadMap(mapName);
+          ms = performance.now() - t0;
+          status = res.status;
+          blitPixels(res.pixels);
+        }
+
         dtCarryMs = 0;
+        missedRaf = false;
         lastTs = performance.now();
         lastHudTs = lastTs;
         lastStatusMessage = '';
         clearAllInputs();
         setPaused(false);
-        blitPixels(pixels);
         updateStatusHud(status, { fromExplicitLoad: true });
         const verb = opts.isRestart ? 'Restarted' : 'Loaded';
         setNotice(`${verb} ${status.map_name} in ${ms.toFixed(1)}ms`);
       } catch (err) {
-        setNotice(`Failed to load map '${mapName}': ${err.message}`);
+        if (gen === loadGeneration) {
+          setNotice(`Failed to load map '${mapName}': ${err.message}`);
+        }
       }
     }
 
@@ -698,7 +780,7 @@
     }
 
     function cycleWeapon(dir) {
-      if (!engine || !engine.isActive() || paused || !lastAlive) return;
+      if (!isEngineActive() || paused || !lastAlive) return;
       const owned = WEAPON_SLOTS.filter((slot) => (lastOwnedWeapons & (1 << slot)) !== 0);
       if (owned.length <= 1) return;
       const cur = queuedWeapon || lastWeaponSlot;
@@ -719,8 +801,9 @@
     let queuedWeapon = 0;
     let pendingYawMrad = 0;
     let pendingPitchMrad = 0;
-    let ignoreMouseUntil = 0;
-    let ignoreMouseEvents = 0;
+    let pendingUnadjustedLock = false;
+    let lockGraceUntil = 0;
+    let lockGraceSkipFirst = false;
     let wheelAccum = 0;
     let lastWheelSwitchMs = 0;
 
@@ -731,8 +814,11 @@
     let lastLookBit = 0;
 
     const BASE_SENS_MRAD_PER_PX = 2.4;
-    const MAX_DELTA_MRAD = 1800;
-    const MAX_MOUSE_SPIKE_PX = 800;
+    // Full 360° per-frame sanity cap; engine wrap_angle/pitch clamp handles arbitrary deltas cleanly.
+    const MAX_DELTA_MRAD = 6283;
+    // Reject only physically impossible OS warp glitches (> 4000px), never legitimate coalesced swipes.
+    const MAX_IMPOSSIBLE_SPIKE_PX = 4000;
+    const LOCK_GRACE_SPIKE_PX = 250;
 
     function clearAllInputs() {
       keys.clear();
@@ -753,6 +839,37 @@
       const el = document.activeElement;
       if (el instanceof HTMLButtonElement || el instanceof HTMLSelectElement || el instanceof HTMLInputElement) {
         el.blur();
+      }
+    }
+
+    function requestStandardPointerLock() {
+      if (document.pointerLockElement === canvas || !canvas.requestPointerLock || paused) return;
+      try {
+        const p = canvas.requestPointerLock();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch (_) { /* fallback drag look still works */ }
+    }
+
+    function requestGamePointerLock() {
+      if (document.pointerLockElement === canvas || !canvas.requestPointerLock) return;
+      pendingUnadjustedLock = true;
+      try {
+        const p = canvas.requestPointerLock({ unadjustedMovement: true });
+        if (p && typeof p.then === 'function') {
+          p.then(
+            () => { pendingUnadjustedLock = false; },
+            (err) => {
+              const wasPending = pendingUnadjustedLock;
+              pendingUnadjustedLock = false;
+              if (wasPending && err?.name !== 'AbortError') {
+                requestStandardPointerLock();
+              }
+            },
+          );
+        }
+      } catch (_) {
+        pendingUnadjustedLock = false;
+        requestStandardPointerLock();
       }
     }
 
@@ -867,7 +984,10 @@
     });
 
     window.addEventListener('blur', clearAllInputs);
-    window.addEventListener('pagehide', clearAllInputs);
+    window.addEventListener('pagehide', () => {
+      clearAllInputs();
+      workerClient?.dispose();
+    });
     document.addEventListener('fullscreenchange', () => {
       clearAllInputs();
       btnFs.textContent = document.fullscreenElement ? 'Exit Fullscreen' : 'Fullscreen';
@@ -875,14 +995,20 @@
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         clearAllInputs();
+        missedRaf = false;
       } else {
         dtCarryMs = 0;
+        missedRaf = false;
         lastTs = performance.now();
       }
     });
     document.addEventListener('pointerlockerror', () => {
       mouseDown = false;
       dragLooking = false;
+      if (pendingUnadjustedLock) {
+        pendingUnadjustedLock = false;
+        requestStandardPointerLock();
+      }
     });
 
     canvas.addEventListener('contextmenu', (e) => {
@@ -894,15 +1020,11 @@
     canvas.addEventListener('click', () => {
       blurFocusedControl();
       if (paused) setPaused(false);
-      if (document.pointerLockElement !== canvas && canvas.requestPointerLock) {
-        try {
-          const p = canvas.requestPointerLock();
-          if (p && typeof p.catch === 'function') p.catch(() => {});
-        } catch (_) { /* fallback drag look still works */ }
-      }
+      requestGamePointerLock();
     });
 
     document.addEventListener('pointerlockchange', () => {
+      pendingUnadjustedLock = false;
       const locked = document.pointerLockElement === canvas;
       lockPill.textContent = locked
         ? '3D Mouse Look ACTIVE (ESC releases)'
@@ -910,8 +1032,8 @@
       lockPill.classList.toggle('locked', locked);
       pendingYawMrad = 0;
       pendingPitchMrad = 0;
-      ignoreMouseUntil = performance.now() + 50;
-      ignoreMouseEvents = locked ? 1 : 0;
+      lockGraceUntil = locked ? performance.now() + 35 : 0;
+      lockGraceSkipFirst = locked;
       if (locked) {
         blurFocusedControl();
         setPaused(false);
@@ -923,8 +1045,7 @@
     function accumulateMouseDelta(dx, dy) {
       if (paused || !lastAlive) return;
       if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
-      // macOS / Chrome pointer-lock spike guard: drop bogus single-event jumps > 250px
-      if (Math.abs(dx) > MAX_MOUSE_SPIKE_PX || Math.abs(dy) > MAX_MOUSE_SPIKE_PX) return;
+      if (Math.abs(dx) > MAX_IMPOSSIBLE_SPIKE_PX || Math.abs(dy) > MAX_IMPOSSIBLE_SPIKE_PX) return;
       const scale = BASE_SENS_MRAD_PER_PX * mouseSens;
       // Quake yaw: +CCW (left), -CW (right); pitch: +down, -up
       pendingYawMrad += -dx * scale;
@@ -933,12 +1054,23 @@
 
     document.addEventListener('mousemove', (e) => {
       if (document.pointerLockElement === canvas) {
-        if (ignoreMouseEvents > 0) {
-          ignoreMouseEvents--;
-          return;
+        const dx = e.movementX || 0;
+        const dy = e.movementY || 0;
+        if (lockGraceUntil > 0) {
+          if (performance.now() < lockGraceUntil) {
+            if (lockGraceSkipFirst) {
+              lockGraceSkipFirst = false;
+              return;
+            }
+            if (Math.abs(dx) > LOCK_GRACE_SPIKE_PX || Math.abs(dy) > LOCK_GRACE_SPIKE_PX) {
+              return;
+            }
+          } else {
+            lockGraceUntil = 0;
+            lockGraceSkipFirst = false;
+          }
         }
-        if (performance.now() < ignoreMouseUntil) return;
-        accumulateMouseDelta(e.movementX || 0, e.movementY || 0);
+        accumulateMouseDelta(dx, dy);
       } else if (dragLooking) {
         const dx = e.clientX - lastDragX;
         const dy = e.clientY - lastDragY;
@@ -946,7 +1078,7 @@
         lastDragY = e.clientY;
         accumulateMouseDelta(dx * 1.4, dy * 1.4);
       }
-    });
+    }, { passive: true });
 
     function handleWeaponWheel(e) {
       const overStage = stage.contains(e.target);
@@ -1032,8 +1164,8 @@
     });
     document.getElementById('btn-demo').addEventListener('click', (e) => {
       e.currentTarget.blur();
-      loadGeneration++;
-      loadPakData(null, 'demo');
+      const gen = ++loadGeneration;
+      loadPakData(null, 'demo', gen);
     });
     document.getElementById('btn-open').addEventListener('click', (e) => {
       e.currentTarget.blur();
@@ -1046,7 +1178,7 @@
       const bytes = new Uint8Array(await file.arrayBuffer());
       fileInput.value = '';
       if (gen !== loadGeneration) return;
-      loadPakData(bytes, file.name);
+      loadPakData(bytes, file.name, gen);
     });
 
     // Drag-and-drop .pak anywhere on window
@@ -1072,7 +1204,7 @@
       const gen = ++loadGeneration;
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (gen !== loadGeneration) return;
-      loadPakData(bytes, file.name);
+      loadPakData(bytes, file.name, gen);
     });
 
     function buildFrameInput(dtMs) {
@@ -1110,13 +1242,17 @@
         if (buttons & BTN.LOOK_UP) pendingPitchMrad -= 26 * dtScale;
         if (buttons & BTN.LOOK_DOWN) pendingPitchMrad += 26 * dtScale;
 
-        // Extract integer mrad via Math.trunc while carrying exact sub-mrad remainder across frames
-        const cy = Math.max(-MAX_DELTA_MRAD, Math.min(MAX_DELTA_MRAD, pendingYawMrad));
-        yawMrad = Math.trunc(cy);
+        // Clamp only extreme spikes and NEVER spill clamped excess into future frames (zero rubber-band lag)
+        if (Math.abs(pendingYawMrad) > MAX_DELTA_MRAD) {
+          pendingYawMrad = Math.sign(pendingYawMrad) * MAX_DELTA_MRAD;
+        }
+        yawMrad = Math.trunc(pendingYawMrad);
         pendingYawMrad -= yawMrad;
 
-        const cp = Math.max(-MAX_DELTA_MRAD, Math.min(MAX_DELTA_MRAD, pendingPitchMrad));
-        pitchMrad = Math.trunc(cp);
+        if (Math.abs(pendingPitchMrad) > MAX_DELTA_MRAD) {
+          pendingPitchMrad = Math.sign(pendingPitchMrad) * MAX_DELTA_MRAD;
+        }
+        pitchMrad = Math.trunc(pendingPitchMrad);
         pendingPitchMrad -= pitchMrad;
       } else {
         pendingYawMrad = 0;
@@ -1130,76 +1266,174 @@
       return { buttons: buttons >>> 0, moveFwd, moveSide, yawMrad, pitchMrad, weaponSlot };
     }
 
-    // Smooth every-rAF loop: passes real dt (with sub-ms carry) to Engine.step_ms so mouse-look
-    // applies immediately on EVERY frame (60/120/144 Hz) while physics stays fixed 60 Hz + interpolated.
+    // 1-in-flight backpressured Web Worker loop (with automatic main-thread fallback):
+    // Main thread stays idle (~0.1ms) accumulating raw mouse & keyboard input; worker executes
+    // Wasm bq_step + bq_render off-thread and transfers 256 KB RGBA buffers zero-copy.
     let fpsFrames = 0;
     let fpsStamp = lastTs;
     let displayFps = 60;
     let emaRenderMs = 2.0;
     let lastPerfTs = lastTs;
 
-    function tickLoop(now) {
-      const dt = Math.min(Math.max(0, now - lastTs), 100);
-      lastTs = now;
-
+    function recordFramePerf(now, renderMs) {
       fpsFrames++;
+      if (Number.isFinite(renderMs)) {
+        emaRenderMs = emaRenderMs * 0.88 + renderMs * 0.12;
+      }
       if (now - fpsStamp >= 250) {
         displayFps = Math.round((fpsFrames * 1000) / (now - fpsStamp));
         fpsFrames = 0;
         fpsStamp = now;
       }
+      if (now - lastPerfTs >= 250) {
+        lastPerfTs = now;
+        const fpsText = `${displayFps} FPS · ${emaRenderMs.toFixed(2)}ms`;
+        if (fpsText !== hudCache.fpsText) {
+          hudCache.fpsText = fpsText;
+          elFps.textContent = fpsText;
+        }
+      }
+    }
 
-      if (engine && engine.isActive() && !paused) {
+    function dispatchWorkerFrame(now) {
+      if (!workerClient || !workerClient.isActive() || paused) return false;
+      if (workerClient.isInFlight() || workerClient.isBusy()) return false;
+
+      const ts = Math.max(now, lastTs);
+      const dt = Math.min(ts - lastTs, 100);
+      lastTs = ts;
+      dtCarryMs += dt;
+      const stepDtMs = Math.trunc(dtCarryMs);
+      dtCarryMs -= stepDtMs;
+
+      const inp = buildFrameInput(dt);
+      const wantStatus = ts - lastHudTs >= 80;
+      if (wantStatus) lastHudTs = ts;
+
+      const sent = workerClient.dispatchFrame({
+        dtMs: stepDtMs,
+        buttons: inp.buttons,
+        moveFwd: inp.moveFwd,
+        moveSide: inp.moveSide,
+        yawMrad: inp.yawMrad,
+        pitchMrad: inp.pitchMrad,
+        weaponSlot: inp.weaponSlot,
+        wantStatus,
+      });
+      if (sent) {
+        missedRaf = false;
+      }
+      return sent;
+    }
+
+    function handleWorkerFrame(msg) {
+      if (!paused && msg.sfx && msg.sfx.length > 0) {
+        audio.playEvents(msg.sfx);
+      }
+      blitBuffer(msg.fbBuf);
+      if (msg.status) {
+        updateStatusHud(msg.status);
+      }
+      recordFramePerf(performance.now(), msg.renderMs);
+    }
+
+    function handleWorkerFrameComplete() {
+      if (missedRaf && !paused && workerClient && workerClient.isActive() && !workerClient.isBusy()) {
+        dispatchWorkerFrame(performance.now());
+      }
+    }
+
+    function tickLoop(now) {
+      if (workerClient) {
+        if (workerClient.isActive() && !paused && !workerClient.isBusy()) {
+          if (workerClient.isInFlight()) {
+            missedRaf = true;
+          } else {
+            dispatchWorkerFrame(now);
+          }
+        } else {
+          missedRaf = false;
+          lastTs = Math.max(now, lastTs);
+        }
+      } else if (mainEngine && mainEngine.isActive() && !paused) {
+        const ts = Math.max(now, lastTs);
+        const dt = Math.min(ts - lastTs, 100);
+        lastTs = ts;
+
         dtCarryMs += dt;
         const stepDtMs = Math.trunc(dtCarryMs);
         dtCarryMs -= stepDtMs;
 
         const inp = buildFrameInput(dt);
-        engine.setInput(inp.buttons, inp.moveFwd, inp.moveSide, inp.yawMrad, inp.pitchMrad, inp.weaponSlot);
-        const sfxEvents = engine.step(stepDtMs);
+        mainEngine.setInput(inp.buttons, inp.moveFwd, inp.moveSide, inp.yawMrad, inp.pitchMrad, inp.weaponSlot);
+        const sfxEvents = mainEngine.step(stepDtMs);
         if (sfxEvents.length > 0) audio.playEvents(sfxEvents);
 
         const t0 = performance.now();
-        const pixels = engine.render();
+        const pixels = mainEngine.render();
         const renderMs = performance.now() - t0;
-        emaRenderMs = emaRenderMs * 0.88 + renderMs * 0.12;
         blitPixels(pixels);
 
         // Throttle status() (which hashes the 256KB framebuffer + JSON parses) & DOM writes to ~12.5 Hz
-        if (now - lastHudTs >= 80) {
-          lastHudTs = now;
-          updateStatusHud(engine.status());
+        if (ts - lastHudTs >= 80) {
+          lastHudTs = ts;
+          updateStatusHud(mainEngine.status());
         }
-
-        if (now - lastPerfTs >= 250) {
-          lastPerfTs = now;
-          const fpsText = `${displayFps} FPS · ${emaRenderMs.toFixed(2)}ms`;
-          if (fpsText !== hudCache.fpsText) {
-            hudCache.fpsText = fpsText;
-            elFps.textContent = fpsText;
-          }
-        }
+        recordFramePerf(ts, renderMs);
+      } else {
+        lastTs = Math.max(now, lastTs);
       }
 
       requestAnimationFrame(tickLoop);
     }
 
-    // Boot sequence: load zero-import Wasm -> try optional ./assets/pak0.pak -> fallback to demo
+    // Boot sequence: dedicated Web Worker (with automatic main-thread Wasm fallback)
+    // -> built-in demo -> optional ./assets/pak0.pak auto-load
     async function boot() {
+      let initStatus = null;
+      let initMaps = ['demo'];
+
       try {
-        engine = await BloodQuakeWasm.load('./bloodquake.wasm');
-      } catch (err) {
-        setNotice(`Failed to load ./bloodquake.wasm: ${err.message}`);
-        return;
+        const loaded = await BloodQuakeWorkerClient.load({
+          workerUrl: './bloodquake-worker.js',
+          wasmUrl: './bloodquake.wasm',
+          onFrame: handleWorkerFrame,
+          onFrameComplete: handleWorkerFrameComplete,
+          onError: (err) => setNotice(`Worker error: ${err.message}`),
+        });
+        workerClient = loaded.client;
+        initStatus = loaded.bootRes.status;
+        initMaps = loaded.bootRes.maps;
+        try {
+          blitBuffer(loaded.bootRes.fbBuf);
+        } finally {
+          workerClient.releaseBuffer(loaded.bootRes.fbBuf);
+        }
+        elFps.title = 'Dedicated Web Worker (off-thread Wasm + zero-copy ping-pong)';
+      } catch (workerErr) {
+        console.warn('BloodQuake Web Worker unavailable; falling back to main-thread Wasm:', workerErr);
+        try {
+          mainEngine = await BloodQuakeWasm.load('./bloodquake.wasm');
+          const initRes = mainEngine.init(null);
+          initStatus = initRes.status;
+          initMaps = initRes.maps;
+          blitPixels(initRes.pixels);
+          elFps.title = 'Main-thread Wasm fallback';
+        } catch (err) {
+          setNotice(`Failed to load ./bloodquake.wasm: ${err.message}`);
+          return;
+        }
       }
 
       const gen = ++loadGeneration;
-      // Start immediately in built-in demo map so first frame renders with zero latency
-      const initRes = engine.init(null);
-      populateMapSelect(initRes.maps, initRes.status.map_name);
-      blitPixels(initRes.pixels);
-      updateStatusHud(initRes.status, { fromExplicitLoad: true });
-      setNotice(`Ready in built-in demo map (${initRes.status.map_name}) · Drop pak0.pak to play Quake 1`);
+      lastTs = performance.now();
+      lastHudTs = lastTs;
+      fpsStamp = lastTs;
+      lastPerfTs = lastTs;
+      populateMapSelect(initMaps, initStatus.map_name);
+      updateStatusHud(initStatus, { fromExplicitLoad: true });
+      const modeTag = workerClient ? 'Worker' : 'Main-Thread';
+      setNotice(`Ready in built-in demo map (${initStatus.map_name}, ${modeTag}) · Drop pak0.pak to play Quake 1`);
       refreshAudioUi();
 
       requestAnimationFrame(tickLoop);
@@ -1214,7 +1448,7 @@
             buf.length >= 12 &&
             buf[0] === 0x50 && buf[1] === 0x41 && buf[2] === 0x43 && buf[3] === 0x4b
           ) {
-            loadPakData(buf, 'pak0.pak');
+            await loadPakData(buf, 'pak0.pak', gen);
           }
         }
       } catch (_) {
