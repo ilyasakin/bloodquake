@@ -120,6 +120,25 @@ pub struct HudState {
     pub message_timer: f64 = 0.0
 }
 
+/// 3D visual combat & world effect kinds rendered deterministically in Z-buffered 3D space.
+pub const FX_SPARK: u8 = 1
+pub const FX_BLOOD: u8 = 2
+pub const FX_EXPLOSION: u8 = 3
+pub const FX_TELEPORT: u8 = 4
+pub const FX_LIGHTNING: u8 = 5
+pub const FX_MUZZLE: u8 = 6
+
+/// Transient 3D particle, explosion, muzzle glow, or lightning beam effect in world space.
+pub struct RenderEffect {
+    pub kind: u8
+    pub origin: Vec3
+    pub target: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub age: f64 = 0.0
+    pub duration: f64 = 0.35
+    pub radius: f64 = 24.0
+    pub seed: u32 = 0
+}
+
 /// Complete scene snapshot rendered by `render_frame`.
 pub struct RenderScene {
     pub cam_pos: Vec3
@@ -129,6 +148,7 @@ pub struct RenderScene {
     pub underwater_contents: i32 = -1
     pub submodels: Vec<RenderSubmodel> = []
     pub entities: Vec<RenderEntity> = []
+    pub effects: Vec<RenderEffect> = []
     pub view_weapon: RenderViewWeapon = RenderViewWeapon {}
     pub hud: HudState = HudState {}
 }
@@ -482,9 +502,15 @@ pub fn render_frame(
         }
     }
 
-    // 8. World-space 3D .mdl entities (enemies, pickups, rockets)
+    // 8. World-space 3D .mdl entities (enemies, pickups, torches, rockets)
     for ent in scene.entities {
-        render_world_entity(models, ent, cam, mut scratch, mut fb)
+        let dlight = compute_entity_dlight_boost(ent.origin, cam.pos, scene.view_weapon.muzzle_flash, scene.effects)
+        render_world_entity(models, ent, cam, dlight, mut scratch, mut fb)
+    }
+
+    // 8b. Z-buffered 3D combat & world effects (sparks, blood, explosions, teleport splash, lightning)
+    if !scene.effects.is_empty() {
+        render_effects(scene.effects, cam, scratch, mut fb)
     }
 
     // 9. First-person view weapon (.mdl in camera space, depth-isolated above world)
@@ -498,10 +524,11 @@ pub fn render_frame(
         apply_underwater_warp(scene.underwater_contents, safe_time, mut scratch, mut fb)
     }
 
-    // 11. Pain / pickup viewport flash tint (plus subtle crimson tint while dead)
+    // 11. Pain / pickup / powerup viewport color shifts (WinQuake view.c V_CalcBlend)
     let eff_pain = if !scene.hud.alive { max_f64(scene.hud.pain_flash, 0.35) } else { scene.hud.pain_flash }
-    if eff_pain > 0.01 || scene.hud.pickup_flash > 0.01 {
-        apply_screen_flash(eff_pain, scene.hud.pickup_flash, mut fb)
+    let has_powerup_tint = (scene.hud.items_mask & (ITEM_QUAD | ITEM_SUIT | ITEM_INVIS | ITEM_INVULN)) != 0
+    if eff_pain > 0.01 || scene.hud.pickup_flash > 0.01 || has_powerup_tint {
+        apply_viewport_blends(eff_pain, scene.hud.pickup_flash, scene.hud.items_mask, mut fb)
     }
 
     // 12. Subtle crosshair & transient HUD message / level label
@@ -1925,10 +1952,75 @@ priv fn raster_tri_flat(
     }
 }
 
+/// Resolves a logical Quake MDL frame index into the concrete subframe index in `mdl.frames`,
+/// handling both single frames (`len == 1`) and animated frame groups (`len > 1`, e.g. `flame.mdl`,
+/// `flame2.mdl`, `w_spike.mdl`) cycling at Quake's 10 Hz (`0.1s`) rate with deterministic phase.
+pub fn resolve_mdl_frame_index(mdl: MdlModel, logical_frame: u64, time: f64, phase: f64) -> u64 {
+    if mdl.frames.is_empty() {
+        return 0
+    }
+    let ng = mdl.frame_group_start.len()
+    if ng > 0 && ng == mdl.frame_group_len.len() {
+        let grp = logical_frame % ng
+        let start = mdl.frame_group_start[grp]
+        let glen = mdl.frame_group_len[grp]
+        if glen > 1 {
+            let safe_t = if time == time { time } else { 0.0 }
+            let safe_p = if phase == phase { phase } else { 0.0 }
+            let sub = mod_pos_i64(floor_i64((safe_t + safe_p) * 10.0), glen.to_i64())
+            let idx = start + sub
+            if idx < mdl.frames.len() {
+                return idx
+            }
+        }
+        if start < mdl.frames.len() {
+            return start
+        }
+    }
+    logical_frame % mdl.frames.len()
+}
+
+priv fn compute_entity_dlight_boost(
+    ent_origin: Vec3,
+    cam_pos: Vec3,
+    player_muzzle_flash: bool,
+    effects: Vec<RenderEffect>
+) -> f64 {
+    let boost: f64 = 0.0
+    if player_muzzle_flash {
+        let dist = ent_origin.dist(cam_pos)
+        if dist < 240.0 {
+            let b = (1.0 - dist / 240.0) * 18.0
+            if b > boost {
+                boost = b
+            }
+        }
+    }
+    for fx in effects {
+        if fx.kind == FX_EXPLOSION || fx.kind == FX_MUZZLE || fx.kind == FX_LIGHTNING {
+            let dur = max_f64(fx.duration, 0.01)
+            let life = clamp_f64(1.0 - fx.age / dur, 0.0, 1.0)
+            if life <= 0.0 {
+                continue
+            }
+            let max_r = max_f64(fx.radius * 5.0, 180.0)
+            let dist = ent_origin.dist(fx.origin)
+            if dist < max_r {
+                let b = (1.0 - dist / max_r) * life * 22.0
+                if b > boost {
+                    boost = b
+                }
+            }
+        }
+    }
+    boost
+}
+
 priv fn render_world_entity(
     models: Vec<MdlModel>,
     ent: RenderEntity,
     cam: CameraCtx,
+    dlight_boost: f64,
     mut scratch: RenderScratch,
     mut fb: Framebuffer
 ) -> () {
@@ -1942,7 +2034,8 @@ priv fn render_world_entity(
         return
     }
 
-    let frame_idx = ent.frame % mdl.frames.len()
+    let phase = ent.origin.x * 0.03 + ent.origin.y * 0.07
+    let frame_idx = resolve_mdl_frame_index(mdl, ent.frame, cam.time, phase)
     let skin_idx = ent.skin % mdl.skins.len()
     let frame = mdl.frames[frame_idx]
     let skin = mdl.skins[skin_idx]
@@ -1976,15 +2069,19 @@ priv fn render_world_entity(
         return
     }
 
-    // Entity local axes (Quake MDL: +X forward, +Y left, +Z up)
+    // Entity local axes (WinQuake r_alias.c: +X forward, +Y left = -right, +Z up)
     let eb = angles_to_basis(ent.yaw, ent.pitch, 0.0)
     let ex = eb.forward
-    let ey = eb.right.neg() // left = -right
+    let ey = eb.right.neg()
     let ez = eb.up
 
-    // Directional light vector in world space
+    // Directional light vector in world space + dynamic light boost
     let light_dir = vec3(0.45, 0.35, 0.82)
-    let base_cm: f64 = if ent.fullbright { 8.0 } else { 30.0 }
+    let base_cm: f64 = if ent.fullbright {
+        4.0
+    } else {
+        max_f64(28.0 - dlight_boost, 4.0)
+    }
 
     scratch.mdl_cam.clear()
     for v in frame.verts {
@@ -1999,9 +2096,9 @@ priv fn render_world_entity(
         let n_world = ex.scale(n_local.x).add(ey.scale(n_local.y)).add(ez.scale(n_local.z))
         let ndotl = n_world.dot(light_dir)
         let shade_cm = if ent.fullbright {
-            clamp_f64(8.0 - ndotl * 6.0, 0.0, 20.0)
+            clamp_f64(4.0 - ndotl * 4.0, 0.0, 12.0)
         } else {
-            clamp_f64(base_cm - ndotl * 18.0, 6.0, 54.0)
+            clamp_f64(base_cm - ndotl * 18.0, 2.0, 52.0)
         }
         scratch.mdl_cam.push(ClipVert { cx, cy, cz, s: 0.0, t: 0.0, shade: shade_cm })
     }
@@ -2023,7 +2120,7 @@ priv fn render_view_weapon(
     if mdl.frames.is_empty() || mdl.tris.is_empty() || mdl.skins.is_empty() {
         return
     }
-    let frame_idx = vw.frame % mdl.frames.len()
+    let frame_idx = resolve_mdl_frame_index(mdl, vw.frame, time, 0.0)
     let skin_idx = vw.skin % mdl.skins.len()
     let frame = mdl.frames[frame_idx]
     let skin = mdl.skins[skin_idx]
@@ -2035,36 +2132,54 @@ priv fn render_view_weapon(
 
     // View weapon lives in camera-local Quake coordinates: +X forward, +Y left, +Z up.
     // Depth bias `2.0` puts viewmodel strictly in front of all world geometry (world inv_z <= 0.5)
-    // while preserving exact self-occlusion between weapon triangles!
+    // while preserving exact self-occlusion between weapon triangles.
     let kick_c = det_cos(vw.kick_pitch)
     let kick_s = det_sin(vw.kick_pitch)
     let idle_bob = det_sin(time * 3.0) * 0.18
-    let base_cm: f64 = if vw.muzzle_flash { 6.0 } else { 24.0 }
+    let fwd_bob = vw.bob_y * 0.35
+    let base_cm: f64 = if vw.muzzle_flash { 2.0 } else { 22.0 }
     let light_dir = vec3(-0.3, 0.4, 0.86)
 
     scratch.mdl_cam.clear()
     for v in frame.verts {
-        let lx = v.pos.x
+        let lx = v.pos.x + fwd_bob
         let ly = v.pos.y
         let lz = v.pos.z
-        // Apply slight recoil pitch rotation around camera right axis
+        // Apply recoil pitch rotation around camera right axis
         let rx = lx * kick_c - lz * kick_s
         let rz = lx * kick_s + lz * kick_c
-        let cx = -ly + vw.bob_x * 0.15
-        let cy = rz + 1.6 + vw.bob_y * 0.15 + idle_bob
+        let cx = -ly + vw.bob_x * 0.16
+        let cy = rz + 1.8 + vw.bob_y * 0.18 + idle_bob
         let cz = rx
 
         let n = mdl_normal(v.normal_idx)
         let ndotl = n.dot(light_dir)
         let shade_cm = if vw.muzzle_flash {
-            clamp_f64(6.0 - ndotl * 6.0, 0.0, 16.0)
+            clamp_f64(2.0 - ndotl * 4.0, 0.0, 10.0)
         } else {
-            clamp_f64(base_cm - ndotl * 14.0, 4.0, 48.0)
+            clamp_f64(base_cm - ndotl * 14.0, 4.0, 46.0)
         }
         scratch.mdl_cam.push(ClipVert { cx, cy, cz, s: 0.0, t: 0.0, shade: shade_cm })
     }
 
     raster_mdl_tris(mdl, skin, sw, sh, VIEWMODEL_NEAR_Z, 2.0, mut scratch, mut fb)
+
+    // Subtle warm Quake EF_MUZZLEFLASH glow around the barrel tip (never obscuring the crosshair target)
+    if vw.muzzle_flash && frame.bbox_max.x > 6.0 {
+        let mx = frame.bbox_max.x + fwd_bob
+        let my = 0.5 * (frame.bbox_min.y + frame.bbox_max.y)
+        let mz = frame.bbox_max.z - 2.0
+        let rx = mx * kick_c - mz * kick_s
+        let rz = mx * kick_s + mz * kick_c
+        let cx = -my + vw.bob_x * 0.16
+        let cy = rz + 1.8 + vw.bob_y * 0.18 + idle_bob
+        let cz = max_f64(rx, 4.0)
+        let inv_z = 1.0 / cz
+        let sx = HALF_W + cx * PROJ_X * inv_z
+        let sy = HALF_H - cy * PROJ_Y * inv_z
+        draw_screen_glow_disc(sx, sy, 12.0, 255, 188, 72, 92, mut fb)
+        draw_screen_glow_disc(sx, sy, 5.5, 255, 240, 176, 118, mut fb)
+    }
 }
 
 priv fn raster_mdl_tris(
@@ -2323,39 +2438,523 @@ priv fn raster_tri_mdl(
     }
 }
 
-/// Fallback billboard/diamond marker when an entity has no `.mdl` assigned.
+/// Fallback 3D shaded box when an entity has no `.mdl` assigned.
 priv fn render_fallback_entity(
     ent: RenderEntity,
     cam: CameraCtx,
     mut scratch: RenderScratch,
     mut fb: Framebuffer
 ) -> () {
+    let scale = if ent.scale > 0.01 { ent.scale } else { 1.0 }
+    let hx = 10.0 * scale
+    let hy = 10.0 * scale
+    let hz = if ent.fallback_kind == 3 { 16.0 * scale } else { 10.0 * scale }
     let d = ent.origin.sub(cam.pos)
-    let cz = d.dot(cam.fwd)
-    if cz < NEAR_Z { return }
-    let cx = d.dot(cam.right)
-    let cy = d.dot(cam.up)
-    let inv_z = 1.0 / cz
-    let sx = HALF_W + cx * PROJ_X * inv_z
-    let sy = HALF_H - cy * PROJ_Y * inv_z
-    let rad = clamp_f64(14.0 * ent.scale * PROJ_Y * inv_z, 2.0, 40.0)
-    if sx + rad < 0.0 || sx - rad >= SCREEN_W.to_f64() || sy + rad < 0.0 || sy - rad >= VIEW_H.to_f64() {
+    let cz_c = d.dot(cam.fwd)
+    if cz_c + 36.0 * scale < NEAR_Z {
         return
     }
     let (r, g, b) = fallback_entity_color(ent.fallback_kind)
-    let top = ScreenVert { sx, sy: clamp_f64(sy - rad, 0.0, VIEW_H.to_f64()), inv_z, u_oz: 0.0, v_oz: 0.0, shade: 0.0 }
-    let bot = ScreenVert { sx, sy: clamp_f64(sy + rad, 0.0, VIEW_H.to_f64()), inv_z, u_oz: 0.0, v_oz: 0.0, shade: 0.0 }
-    let lft = ScreenVert { sx: clamp_f64(sx - rad * 0.7, 0.0, SCREEN_W.to_f64()), sy: clamp_f64(sy, 0.0, VIEW_H.to_f64()), inv_z, u_oz: 0.0, v_oz: 0.0, shade: 0.0 }
-    let rgt = ScreenVert { sx: clamp_f64(sx + rad * 0.7, 0.0, SCREEN_W.to_f64()), sy: clamp_f64(sy, 0.0, VIEW_H.to_f64()), inv_z, u_oz: 0.0, v_oz: 0.0, shade: 0.0 }
-    raster_tri_flat(top, lft, rgt, r, g, b, mut scratch, mut fb)
-    raster_tri_flat(bot, rgt, lft, r / 2 + 20, g / 2 + 20, b / 2 + 20, mut scratch, mut fb)
+    let eb = angles_to_basis(ent.yaw, ent.pitch, 0.0)
+    let ex = eb.forward
+    let ey = eb.right.neg()
+    let ez = eb.up
+
+    // 8 box corners in camera space stored in scratch.mdl_cam
+    scratch.mdl_cam.clear()
+    for iz in 0..2 {
+        let lz = if iz == 0 { -hz } else { hz }
+        for iy in 0..2 {
+            let ly = if iy == 0 { -hy } else { hy }
+            for ix in 0..2 {
+                let lx = if ix == 0 { -hx } else { hx }
+                let wp = ent.origin.add(ex.scale(lx)).add(ey.scale(ly)).add(ez.scale(lz))
+                let rel = wp.sub(cam.pos)
+                scratch.mdl_cam.push(ClipVert {
+                    cx: rel.dot(cam.right)
+                    cy: rel.dot(cam.up)
+                    cz: rel.dot(cam.fwd)
+                    s: 0.0
+                    t: 0.0
+                    shade: 0.0
+                })
+            }
+        }
+    }
+    // Corner indices: 0=(-,-,-), 1=(+,-,-), 2=(-,+,-), 3=(+,+,-), 4=(-,-,+), 5=(+,-,+), 6=(-,+,+), 7=(+,+,+)
+    let r_top = clamp_u8_i64(r.to_i64() + 28)
+    let g_top = clamp_u8_i64(g.to_i64() + 28)
+    let b_top = clamp_u8_i64(b.to_i64() + 28)
+    let r_side = clamp_u8_i64((r.to_i64() * 200) >> 8)
+    let g_side = clamp_u8_i64((g.to_i64() * 200) >> 8)
+    let b_side = clamp_u8_i64((b.to_i64() * 200) >> 8)
+    let r_dark = clamp_u8_i64((r.to_i64() * 145) >> 8)
+    let g_dark = clamp_u8_i64((g.to_i64() * 145) >> 8)
+    let b_dark = clamp_u8_i64((b.to_i64() * 145) >> 8)
+
+    raster_clipped_flat_quad(4, 5, 7, 6, r_top, g_top, b_top, mut scratch, mut fb)   // +Z top
+    raster_clipped_flat_quad(0, 2, 3, 1, r_dark, g_dark, b_dark, mut scratch, mut fb) // -Z bot
+    raster_clipped_flat_quad(1, 3, 7, 5, r, g, b, mut scratch, mut fb)               // +X front
+    raster_clipped_flat_quad(2, 0, 4, 6, r_dark, g_dark, b_dark, mut scratch, mut fb) // -X back
+    raster_clipped_flat_quad(2, 6, 7, 3, r_side, g_side, b_side, mut scratch, mut fb) // +Y left
+    raster_clipped_flat_quad(0, 1, 5, 4, r_side, g_side, b_side, mut scratch, mut fb) // -Y right
+}
+
+priv fn raster_clipped_flat_quad(
+    i0: u64,
+    i1: u64,
+    i2: u64,
+    i3: u64,
+    r: u8,
+    g: u8,
+    b: u8,
+    mut scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    scratch.clip_a.clear()
+    scratch.clip_a.push(scratch.mdl_cam[i0])
+    scratch.clip_a.push(scratch.mdl_cam[i1])
+    scratch.clip_a.push(scratch.mdl_cam[i2])
+    scratch.clip_a.push(scratch.mdl_cam[i3])
+    clip_poly_near(scratch.clip_a, NEAR_Z, mut scratch.clip_b)
+    if scratch.clip_b.len() < 3 { return }
+    clip_poly_plane(scratch.clip_b, 0, mut scratch.clip_a)
+    if scratch.clip_a.len() < 3 { return }
+    clip_poly_plane(scratch.clip_a, 1, mut scratch.clip_b)
+    if scratch.clip_b.len() < 3 { return }
+    clip_poly_plane(scratch.clip_b, 2, mut scratch.clip_a)
+    if scratch.clip_a.len() < 3 { return }
+    clip_poly_plane(scratch.clip_a, 3, mut scratch.clip_b)
+    let n = scratch.clip_b.len()
+    if n < 3 { return }
+    let p0 = project_mdl_vert(scratch.clip_b[0], 0.0)
+    for k in 1..(n - 1) {
+        let p1 = project_mdl_vert(scratch.clip_b[k], 0.0)
+        let p2 = project_mdl_vert(scratch.clip_b[k + 1], 0.0)
+        raster_tri_flat(p0, p1, p2, r, g, b, mut scratch, mut fb)
+    }
 }
 
 priv fn fallback_entity_color(kind: u8) -> (u8, u8, u8) {
-    if kind == 1 { return (220, 72, 56) } // enemy
+    if kind == 1 { return (212, 72, 56) }  // enemy
     if kind == 2 { return (245, 192, 64) } // rocket/projectile
-    if kind == 3 { return (72, 210, 96) } // health/armor pickup
-    (180, 150, 110)
+    if kind == 3 { return (186, 86, 44) }  // explosive barrel / crate
+    if kind == 4 { return (72, 206, 98) }  // health/armor pickup
+    if kind == 6 { return (252, 184, 52) } // projectile glow
+    (176, 146, 108)
+}
+
+// =========================================================================
+// Deterministic Z-Buffered 3D Combat Effects (Quake r_part.c & Lightning)
+// =========================================================================
+
+@overflow(wrap)
+priv fn fx_hash_u32(x: u32) -> u32 {
+    let h = x ^ (x >> 16)
+    h = h * 2246822519
+    h = h ^ (h >> 13)
+    h = h * 3266489917
+    h ^ (h >> 16)
+}
+
+@overflow(wrap)
+priv fn fx_seed_step(base: u32, idx: u64, stride: u32, extra: u32) -> u32 {
+    base + idx.to_u32() * stride + extra
+}
+
+priv fn fx_rand_signed(seed: u32) -> f64 {
+    let h = fx_hash_u32(seed) & 65535
+    (h.to_f64() / 32767.5) - 1.0
+}
+
+priv fn fx_rand_unit(seed: u32) -> f64 {
+    let h = fx_hash_u32(seed) & 65535
+    h.to_f64() / 65535.0
+}
+
+priv fn blend_pixel_alpha(
+    x: u64,
+    y: u64,
+    r: u8,
+    g: u8,
+    b: u8,
+    alpha_256: i64,
+    mut fb: Framebuffer
+) -> () {
+    if x >= SCREEN_W || y >= VIEW_H || alpha_256 <= 0 {
+        return
+    }
+    let p = (y * SCREEN_W + x) * 4
+    if alpha_256 >= 256 {
+        fb.rgba[p] = r
+        fb.rgba[p + 1] = g
+        fb.rgba[p + 2] = b
+        return
+    }
+    let inv = 256 - alpha_256
+    fb.rgba[p] = clamp_u8_i64((fb.rgba[p].to_i64() * inv + r.to_i64() * alpha_256) >> 8)
+    fb.rgba[p + 1] = clamp_u8_i64((fb.rgba[p + 1].to_i64() * inv + g.to_i64() * alpha_256) >> 8)
+    fb.rgba[p + 2] = clamp_u8_i64((fb.rgba[p + 2].to_i64() * inv + b.to_i64() * alpha_256) >> 8)
+}
+
+priv fn draw_screen_glow_disc(
+    sx: f64,
+    sy: f64,
+    rad: f64,
+    r: u8,
+    g: u8,
+    b: u8,
+    peak_alpha: i64,
+    mut fb: Framebuffer
+) -> () {
+    if rad < 0.5 || peak_alpha <= 0 {
+        return
+    }
+    let ri = ceil_i64(rad)
+    let cx_i = floor_i64(sx)
+    let cy_i = floor_i64(sy)
+    let x0 = clamp_i64(cx_i - ri, 0, SCREEN_W_I64 - 1)
+    let x1 = clamp_i64(cx_i + ri, 0, SCREEN_W_I64 - 1)
+    let y0 = clamp_i64(cy_i - ri, 0, VIEW_H_I64 - 1)
+    let y1 = clamp_i64(cy_i + ri, 0, VIEW_H_I64 - 1)
+    let rad_sq = rad * rad
+    for py in y0..=y1 {
+        let dy = (py.to_f64() + 0.5) - sy
+        let dy2 = dy * dy
+        for px in x0..=x1 {
+            let dx = (px.to_f64() + 0.5) - sx
+            let d2 = dx * dx + dy2
+            if d2 <= rad_sq {
+                let falloff = 1.0 - d2 / rad_sq
+                let a = floor_i64(falloff * peak_alpha.to_f64())
+                blend_pixel_alpha(px.to_u64(), py.to_u64(), r, g, b, a, mut fb)
+            }
+        }
+    }
+}
+
+priv fn draw_particle_3d(
+    world_pos: Vec3,
+    size_world: f64,
+    r: u8,
+    g: u8,
+    b: u8,
+    alpha_256: i64,
+    circular: bool,
+    cam: CameraCtx,
+    scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    if alpha_256 <= 0 {
+        return
+    }
+    let rel = world_pos.sub(cam.pos)
+    let cz = rel.dot(cam.fwd)
+    if cz < NEAR_Z {
+        return
+    }
+    let cx = rel.dot(cam.right)
+    let cy = rel.dot(cam.up)
+    let inv_z = 1.0 / cz
+    let sx = HALF_W + cx * PROJ_X * inv_z
+    let sy = HALF_H - cy * PROJ_Y * inv_z
+    let max_rad: f64 = if circular { 28.0 } else { 5.0 }
+    let rad = clamp_f64(size_world * PROJ_Y * inv_z, 0.75, max_rad)
+    if sx + rad < 0.0 || sx - rad >= SCREEN_W.to_f64() || sy + rad < 0.0 || sy - rad >= VIEW_H.to_f64() {
+        return
+    }
+
+    let ri = max_i64(floor_i64(rad), 0)
+    let cx_i = floor_i64(sx)
+    let cy_i = floor_i64(sy)
+    let x0 = clamp_i64(cx_i - ri, 0, SCREEN_W_I64 - 1)
+    let x1 = clamp_i64(cx_i + ri, 0, SCREEN_W_I64 - 1)
+    let y0 = clamp_i64(cy_i - ri, 0, VIEW_H_I64 - 1)
+    let y1 = clamp_i64(cy_i + ri, 0, VIEW_H_I64 - 1)
+    let rad_sq = max_f64(rad * rad, 0.5)
+
+    for py in y0..=y1 {
+        let row = py.to_u64() * SCREEN_W
+        let dy = (py.to_f64() + 0.5) - sy
+        let dy2 = dy * dy
+        for px in x0..=x1 {
+            let z_idx = row + px.to_u64()
+            if inv_z < scratch.zbuf[z_idx] {
+                continue
+            }
+            if circular {
+                let dx = (px.to_f64() + 0.5) - sx
+                let d2 = dx * dx + dy2
+                if d2 > rad_sq {
+                    continue
+                }
+                let falloff = 1.0 - d2 / rad_sq
+                let a = floor_i64(falloff * alpha_256.to_f64())
+                blend_pixel_alpha(px.to_u64(), py.to_u64(), r, g, b, a, mut fb)
+            } else {
+                blend_pixel_alpha(px.to_u64(), py.to_u64(), r, g, b, alpha_256, mut fb)
+            }
+        }
+    }
+}
+
+priv fn render_effects(
+    effects: Vec<RenderEffect>,
+    cam: CameraCtx,
+    scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    for fx in effects {
+        if !(fx.age == fx.age) || !(fx.duration == fx.duration) {
+            continue
+        }
+        let dur = max_f64(fx.duration, 0.01)
+        if fx.age < 0.0 || fx.age > dur {
+            continue
+        }
+        let t = clamp_f64(fx.age / dur, 0.0, 1.0)
+        if fx.kind == FX_SPARK {
+            render_fx_spark(fx, t, cam, scratch, mut fb)
+        } else if fx.kind == FX_BLOOD {
+            render_fx_blood(fx, t, cam, scratch, mut fb)
+        } else if fx.kind == FX_EXPLOSION {
+            render_fx_explosion(fx, t, cam, scratch, mut fb)
+        } else if fx.kind == FX_TELEPORT {
+            render_fx_teleport(fx, t, cam, scratch, mut fb)
+        } else if fx.kind == FX_LIGHTNING {
+            render_fx_lightning(fx, t, cam, scratch, mut fb)
+        } else if fx.kind == FX_MUZZLE {
+            render_fx_muzzle(fx, t, cam, scratch, mut fb)
+        }
+    }
+}
+
+priv fn render_fx_spark(
+    fx: RenderEffect,
+    t: f64,
+    cam: CameraCtx,
+    scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    let base_seed = fx.seed ^ 2654435761
+    let alpha = clamp_i64(floor_i64((1.0 - t * 0.85) * 256.0), 32, 256)
+    let grav = -240.0 * fx.age * fx.age
+    let spread = max_f64(fx.radius, 12.0) * 2.2
+    for i in 0..14 {
+        let s = fx_seed_step(base_seed, i, 7919, 0)
+        let vx = fx_rand_signed(s) * spread
+        let vy = fx_rand_signed(fx_seed_step(s, 0, 0, 17)) * spread
+        let vz = (fx_rand_signed(fx_seed_step(s, 0, 0, 31)) * 0.7 + 0.45) * spread
+        let pos = vec3(
+            fx.origin.x + vx * fx.age,
+            fx.origin.y + vy * fx.age,
+            fx.origin.z + vz * fx.age + grav
+        )
+        let (r, g, b): (u8, u8, u8) = if i < 5 && t < 0.45 {
+            (255, 240, 148)
+        } else if i < 10 {
+            (242, 162, 52)
+        } else {
+            (172, 158, 140)
+        }
+        draw_particle_3d(pos, 1.8 * (1.0 - 0.4 * t), r, g, b, alpha, false, cam, scratch, mut fb)
+    }
+}
+
+priv fn render_fx_blood(
+    fx: RenderEffect,
+    t: f64,
+    cam: CameraCtx,
+    scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    let base_seed = fx.seed ^ 374761393
+    let alpha = clamp_i64(floor_i64((1.0 - t * 0.75) * 256.0), 40, 256)
+    let grav = -310.0 * fx.age * fx.age
+    let spread = max_f64(fx.radius, 14.0) * 2.4
+    for i in 0..18 {
+        let s = fx_seed_step(base_seed, i, 6151, 0)
+        let vx = fx_rand_signed(s) * spread
+        let vy = fx_rand_signed(fx_seed_step(s, 0, 0, 13)) * spread
+        let vz = (fx_rand_signed(fx_seed_step(s, 0, 0, 29)) * 0.65 + 0.35) * spread
+        let pos = vec3(
+            fx.origin.x + vx * fx.age,
+            fx.origin.y + vy * fx.age,
+            fx.origin.z + vz * fx.age + grav
+        )
+        let (r, g, b): (u8, u8, u8) = if (i & 3) == 0 {
+            (214, 28, 22)
+        } else if (i & 1) == 0 {
+            (164, 18, 14)
+        } else {
+            (116, 12, 10)
+        }
+        draw_particle_3d(pos, 2.2 * (1.0 - 0.35 * t), r, g, b, alpha, false, cam, scratch, mut fb)
+    }
+}
+
+priv fn render_fx_explosion(
+    fx: RenderEffect,
+    t: f64,
+    cam: CameraCtx,
+    scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    let rad = max_f64(fx.radius, 24.0)
+    // 1. Expanding fiery core & billowing smoke puffs (circular soft Z-buffered discs)
+    let core_rad = rad * (0.35 + 0.75 * t)
+    let core_alpha = clamp_i64(floor_i64((1.0 - t * t) * 245.0), 0, 245)
+    let (cr, cg, cb): (u8, u8, u8) = if t < 0.25 {
+        (255, 246, 178)
+    } else if t < 0.55 {
+        (255, 152, 34)
+    } else if t < 0.80 {
+        (196, 66, 22)
+    } else {
+        (82, 68, 60)
+    }
+    draw_particle_3d(fx.origin, core_rad, cr, cg, cb, core_alpha, true, cam, scratch, mut fb)
+
+    let base_seed = fx.seed ^ 2246822519
+    for k in 0..5 {
+        let s = fx_seed_step(base_seed, k, 92821, 0)
+        let puff_off = rad * (0.18 + 0.52 * t)
+        let pos = vec3(
+            fx.origin.x + fx_rand_signed(s) * puff_off,
+            fx.origin.y + fx_rand_signed(fx_seed_step(s, 0, 0, 11)) * puff_off,
+            fx.origin.z + (fx_rand_signed(fx_seed_step(s, 0, 0, 23)) + 0.25) * puff_off
+        )
+        let puff_r = rad * (0.28 + 0.45 * t)
+        let puff_a = clamp_i64(floor_i64((1.0 - t) * 210.0), 0, 210)
+        let (pr, pg, pb): (u8, u8, u8) = if t < 0.35 {
+            (255, 198, 64)
+        } else if t < 0.70 {
+            (232, 92, 24)
+        } else {
+            (96, 78, 68)
+        }
+        draw_particle_3d(pos, puff_r, pr, pg, pb, puff_a, true, cam, scratch, mut fb)
+    }
+
+    // 2. Classic Quake R_ParticleExplosion radial spark burst (28 deterministic particles)
+    let grav = -220.0 * fx.age * fx.age
+    let p_alpha = clamp_i64(floor_i64((1.0 - t * 0.85) * 256.0), 36, 256)
+    for i in 0..28 {
+        let s = fx_seed_step(base_seed, i, 12289, 500)
+        let speed = (0.45 + fx_rand_unit(fx_seed_step(s, 0, 0, 41)) * 0.95) * rad * 4.5
+        let vx = fx_rand_signed(s) * speed
+        let vy = fx_rand_signed(fx_seed_step(s, 0, 0, 7)) * speed
+        let vz = (fx_rand_signed(fx_seed_step(s, 0, 0, 19)) + 0.2) * speed
+        let pos = vec3(
+            fx.origin.x + vx * fx.age,
+            fx.origin.y + vy * fx.age,
+            fx.origin.z + vz * fx.age + grav
+        )
+        let (r, g, b): (u8, u8, u8) = if (i % 4) == 0 {
+            (255, 242, 146)
+        } else if (i % 4) == 1 {
+            (252, 162, 42)
+        } else if (i % 4) == 2 {
+            (226, 72, 24)
+        } else {
+            (156, 132, 108)
+        }
+        draw_particle_3d(pos, 2.3 * (1.0 - 0.35 * t), r, g, b, p_alpha, false, cam, scratch, mut fb)
+    }
+}
+
+priv fn render_fx_teleport(
+    fx: RenderEffect,
+    t: f64,
+    cam: CameraCtx,
+    scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    let base_seed = fx.seed ^ 3266489917
+    let rad = max_f64(fx.radius, 22.0)
+    let alpha = clamp_i64(floor_i64((1.0 - t * 0.85) * 256.0), 32, 256)
+    for i in 0..24 {
+        let s = fx_seed_step(base_seed, i, 8191, 0)
+        let ang = fx_rand_unit(s) * TAU + t * 4.2
+        let r_xy = rad * (0.25 + fx_rand_unit(fx_seed_step(s, 0, 0, 11)) * 0.95) * (0.4 + 0.8 * t)
+        let z_off = (fx_rand_signed(fx_seed_step(s, 0, 0, 23)) * 26.0) + t * 14.0
+        let pos = vec3(
+            fx.origin.x + det_cos(ang) * r_xy,
+            fx.origin.y + det_sin(ang) * r_xy,
+            fx.origin.z + z_off
+        )
+        let (r, g, b): (u8, u8, u8) = if (i % 3) == 0 {
+            (242, 246, 255)
+        } else if (i % 3) == 1 {
+            (238, 212, 152)
+        } else {
+            (152, 198, 236)
+        }
+        draw_particle_3d(pos, 2.1 * (1.0 - 0.3 * t), r, g, b, alpha, false, cam, scratch, mut fb)
+    }
+}
+
+priv fn render_fx_lightning(
+    fx: RenderEffect,
+    t: f64,
+    cam: CameraCtx,
+    scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    let delta = fx.target.sub(fx.origin)
+    let dist = delta.len()
+    if dist < 2.0 {
+        return
+    }
+    let dir = delta.scale(1.0 / dist)
+    let ref_up = if abs_f64(dir.z) < 0.9 { vec3(0.0, 0.0, 1.0) } else { vec3(1.0, 0.0, 0.0) }
+    let side_a = dir.cross(ref_up).normalize()
+    let side_b = dir.cross(side_a).normalize()
+
+    let segs: u64 = 10
+    let jitter_step = mod_pos_i64(floor_i64(cam.time * 24.0), 65536)
+    let base_seed = fx.seed ^ fx_seed_step(0, jitter_step, 2654435761, 0)
+    let alpha = clamp_i64(floor_i64((1.0 - t * 0.5) * 256.0), 120, 256)
+
+    let prev = fx.origin
+    for i in 1..=segs {
+        let u = i.to_f64() / segs.to_f64()
+        let base_p = fx.origin.lerp(fx.target, u)
+        let cur = if i == segs {
+            fx.target
+        } else {
+            let s = fx_seed_step(base_seed, i, 4999, 0)
+            let amp = min_f64(dist * 0.04, 10.0)
+            let ja = fx_rand_signed(s) * amp
+            let jb = fx_rand_signed(fx_seed_step(s, 0, 0, 19)) * amp
+            base_p.add(side_a.scale(ja)).add(side_b.scale(jb))
+        }
+        // Sample dense Z-buffered electric nodes along each jagged segment (gap-free up to 600u)
+        let seg_len = prev.dist(cur)
+        let steps = clamp_i64(floor_i64(seg_len / 5.0), 5, 14).to_u64()
+        let inv_steps = 1.0 / steps.to_f64()
+        for k in 0..steps {
+            let ku = k.to_f64() * inv_steps
+            let pt = prev.lerp(cur, ku)
+            draw_particle_3d(pt, 4.2, 86, 178, 255, alpha / 2, true, cam, scratch, mut fb)
+            draw_particle_3d(pt, 1.8, 238, 248, 255, alpha, false, cam, scratch, mut fb)
+        }
+        prev = cur
+    }
+    draw_particle_3d(fx.target, 7.0, 168, 224, 255, alpha, true, cam, scratch, mut fb)
+}
+
+priv fn render_fx_muzzle(
+    fx: RenderEffect,
+    t: f64,
+    cam: CameraCtx,
+    scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    let rad = max_f64(fx.radius, 12.0) * (1.0 - 0.55 * t)
+    let alpha = clamp_i64(floor_i64((1.0 - t) * 235.0), 0, 235)
+    draw_particle_3d(fx.origin, rad, 255, 214, 96, alpha, true, cam, scratch, mut fb)
+    draw_particle_3d(fx.origin, rad * 0.45, 255, 250, 220, alpha, true, cam, scratch, mut fb)
 }
 
 /// Authentic Quake underwater viewport sinusoidal distortion + tint.
@@ -2410,20 +3009,57 @@ priv fn apply_underwater_warp(
     }
 }
 
-priv fn apply_screen_flash(pain_flash: f64, pickup_flash: f64, mut fb: Framebuffer) -> () {
+/// Combines authentic WinQuake `view.c` screen color shifts (powerup + bonus + damage) in a single pass.
+priv fn apply_viewport_blends(
+    pain_flash: f64,
+    pickup_flash: f64,
+    items_mask: u32,
+    mut fb: Framebuffer
+) -> () {
+    // 1. Powerup cshift (WinQuake view.c: V_CalcPowerupCshift priority: Quad -> Suit -> Ring -> Pentagram)
+    let (pr, pg, pb, pa): (i64, i64, i64, i64) = if (items_mask & ITEM_QUAD) != 0 {
+        (0, 0, 255, 30)
+    } else if (items_mask & ITEM_SUIT) != 0 {
+        (0, 255, 0, 20)
+    } else if (items_mask & ITEM_INVIS) != 0 {
+        (100, 100, 100, 64)
+    } else if (items_mask & ITEM_INVULN) != 0 {
+        (255, 255, 0, 30)
+    } else {
+        (0, 0, 0, 0)
+    }
+
+    // 2. Pain & pickup flash cshifts
     let pain = clamp_f64(pain_flash, 0.0, 1.0)
     let pickup = clamp_f64(pickup_flash, 0.0, 1.0)
-    let (tr, tg, tb, strength): (i64, i64, i64, i64) = if pain >= pickup {
+    let (fr, fg, fb_c, fa): (i64, i64, i64, i64) = if pain > 0.01 && pain >= pickup {
         (225, 22, 18, clamp_i64(floor_i64(pain * 140.0), 16, 148))
-    } else {
+    } else if pickup > 0.01 {
         (240, 206, 68, clamp_i64(floor_i64(pickup * 104.0), 14, 108))
+    } else {
+        (0, 0, 0, 0)
     }
-    let inv_s = 256 - strength
+
+    if pa == 0 && fa == 0 {
+        return
+    }
+    let inv_p = 256 - pa
+    let inv_f = 256 - fa
     for i in 0..VIEW_PIXELS {
         let p = i * 4
-        let r = (fb.rgba[p].to_i64() * inv_s + tr * strength) >> 8
-        let g = (fb.rgba[p + 1].to_i64() * inv_s + tg * strength) >> 8
-        let b = (fb.rgba[p + 2].to_i64() * inv_s + tb * strength) >> 8
+        let r = fb.rgba[p].to_i64()
+        let g = fb.rgba[p + 1].to_i64()
+        let b = fb.rgba[p + 2].to_i64()
+        if pa > 0 {
+            r = (r * inv_p + pr * pa) >> 8
+            g = (g * inv_p + pg * pa) >> 8
+            b = (b * inv_p + pb * pa) >> 8
+        }
+        if fa > 0 {
+            r = (r * inv_f + fr * fa) >> 8
+            g = (g * inv_f + fg * fa) >> 8
+            b = (b * inv_f + fb_c * fa) >> 8
+        }
         fb.rgba[p] = clamp_u8_i64(r)
         fb.rgba[p + 1] = clamp_u8_i64(g)
         fb.rgba[p + 2] = clamp_u8_i64(b)
@@ -2446,10 +3082,10 @@ priv fn draw_viewport_overlays(hud: HudState, scratch: RenderScratch, mut fb: Fr
     // Active keys & powerups strip at bottom-left just above status bar (Silver/Gold keys + Quad/Pent/Ring/Suit)
     draw_item_icons(hud.items_mask, scratch, mut fb)
 
-    // Compact weapon slot strip [1..5] at bottom-right just above status bar
-    let bx: u64 = 246
+    // Compact weapon slot strip [1..8] at bottom-right just above status bar
+    let bx: u64 = 204
     let by: u64 = VIEW_H - 11
-    for slot in 1..=5 {
+    for slot in 1..=8 {
         let bit: u32 = 1 << slot.to_u32()
         let owned = (hud.owned_weapons & bit) != 0
         let active = hud.active_weapon.to_u64() == slot
@@ -2710,13 +3346,14 @@ priv fn draw_status_bar(hud: HudState, scratch: RenderScratch, mut fb: Framebuff
         draw_qpic_num(hc, health_clamped, 136, VIEW_H_I64, health_clamped <= 25, scratch.base_rgb, mut fb)
 
         // Active ammo icon at (224, 176) + 3-digit value at (248, 176)
+        // Quake 1 slots: 1=Axe, 2=SG, 3=SSG, 4=NG, 5=SNG, 6=GL, 7=RL, 8=LG
         let ammo_icon_idx: i32 = if hud.active_weapon == 2 || hud.active_weapon == 3 {
             hc.ammo[0] // shells
-        } else if hud.active_weapon == 4 {
+        } else if hud.active_weapon == 4 || hud.active_weapon == 5 {
             hc.ammo[1] // nails
-        } else if hud.active_weapon == 5 {
+        } else if hud.active_weapon == 6 || hud.active_weapon == 7 {
             hc.ammo[2] // rockets
-        } else if hud.active_weapon >= 6 {
+        } else if hud.active_weapon >= 8 {
             hc.ammo[3] // cells
         } else {
             -1 // axe uses no ammo
@@ -2780,14 +3417,14 @@ priv fn draw_status_bar(hud: HudState, scratch: RenderScratch, mut fb: Framebuff
     let (hr, hg, hb): (u8, u8, u8) = if disp_hp <= 25 { (238, 66, 52) } else { (240, 214, 142) }
     draw_num_large(138, 188, disp_hp, hr, hg, hb, mut fb)
 
-    // Ammo panel (matching active weapon type)
+    // Ammo panel (matching active weapon type: 2/3=shells, 4/5=nails, 6/7=rockets, 8=cells)
     let ammo_label = if hud.active_weapon == 2 || hud.active_weapon == 3 {
         "SHELLS"
-    } else if hud.active_weapon == 4 {
+    } else if hud.active_weapon == 4 || hud.active_weapon == 5 {
         "NAILS"
-    } else if hud.active_weapon == 5 {
+    } else if hud.active_weapon == 6 || hud.active_weapon == 7 {
         "ROCKETS"
-    } else if hud.active_weapon >= 6 {
+    } else if hud.active_weapon >= 8 {
         "CELLS"
     } else {
         "MELEE"

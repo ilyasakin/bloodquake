@@ -390,7 +390,7 @@
   <div class="controls">
     <div>
       <b>WASD</b> Move/Air-Strafe · <b>Mouse / Arrows</b> 3D Look · <b>Space</b> Jump/Respawn ·
-      <b>Click / Ctrl</b> Fire · <b>E</b> Use · <b>1–5 / Wheel</b> Weapons · <b>R</b> Restart (dead) ·
+      <b>Click / Ctrl</b> Fire · <b>E</b> Use · <b>1–8 / Wheel</b> Weapons · <b>R</b> Restart (dead) ·
       <b>F</b> Fullscreen · <b>Tab / M</b> Next Map · <b>Esc</b> Pause
     </div>
     <div>Drop <code>pak0.pak</code> onto window</div>
@@ -404,9 +404,12 @@
       2: 'SHOTGUN',
       3: 'SUPER SG',
       4: 'NAILGUN',
-      5: 'ROCKET',
+      5: 'SUPER NG',
+      6: 'GRENADE',
+      7: 'ROCKET',
+      8: 'THUNDER',
     };
-    const WEAPON_SLOTS = [1, 2, 3, 4, 5];
+    const WEAPON_SLOTS = [1, 2, 3, 4, 5, 6, 7, 8];
 
     const stage = document.getElementById('stage');
     const canvas = document.getElementById('screen');
@@ -768,6 +771,9 @@
         case 'Digit3': return 3;
         case 'Digit4': return 4;
         case 'Digit5': return 5;
+        case 'Digit6': return 6;
+        case 'Digit7': return 7;
+        case 'Digit8': return 8;
         default: return 0;
       }
     }

@@ -747,3 +747,301 @@ test "extreme pitch (+/- 80 deg) renders cleanly without NaN or cracks" {
     render_frame(bsp, assets, [], RenderScene { cam_pos: vec3(0.0, 0.0, 32.0), cam_yaw: 0.0, cam_pitch: -80.0 * DEG_TO_RAD }, mut scratch, mut fb_down)
     assert fb_up.hash_fnv1a() != fb_down.hash_fnv1a()
 }
+
+priv fn make_test_frame_group_mdl() -> MdlModel {
+    // Mirrors flame2.mdl: logical frame 0 -> GROUP(6) subframes 0..5, logical frame 1 -> GROUP(4) subframes 6..9
+    let base = build_demo_item_mdl(1)
+    let frames: Vec<MdlFrame> = []
+    for i in 0..10 {
+        let dz = (i.to_f64() - 4.0) * 3.0
+        let f0 = base.frames[0]
+        let verts: Vec<MdlVert> = []
+        for v in f0.verts {
+            verts.push(MdlVert { pos: vec3(v.pos.x, v.pos.y, v.pos.z + dz), normal_idx: v.normal_idx })
+        }
+        frames.push(MdlFrame {
+            name: "sub$i"
+            bbox_min: vec3(f0.bbox_min.x, f0.bbox_min.y, f0.bbox_min.z + dz)
+            bbox_max: vec3(f0.bbox_max.x, f0.bbox_max.y, f0.bbox_max.z + dz)
+            verts
+        })
+    }
+    MdlModel {
+        name: "progs/flame2.mdl"
+        skin_width: base.skin_width
+        skin_height: base.skin_height
+        skins: base.skins
+        stverts: base.stverts
+        tris: base.tris
+        frames
+        frame_group_start: [0, 6]
+        frame_group_len: [6, 4]
+        bounding_radius: 32.0
+        flags: 0
+    }
+}
+
+priv fn make_facing_probe_mdl() -> MdlModel {
+    // Bright tip extending exclusively along +X (x in +12..+26, y in -4..+4, z in -24..+12)
+    let verts: Vec<MdlVert> = [
+        MdlVert { pos: vec3(12.0, -4.0, -24.0), normal_idx: 10 }
+        MdlVert { pos: vec3(26.0, -4.0, -24.0), normal_idx: 10 }
+        MdlVert { pos: vec3(26.0, 4.0, -24.0), normal_idx: 10 }
+        MdlVert { pos: vec3(12.0, 4.0, -24.0), normal_idx: 10 }
+        MdlVert { pos: vec3(12.0, -4.0, 12.0), normal_idx: 10 }
+        MdlVert { pos: vec3(26.0, -4.0, 12.0), normal_idx: 10 }
+        MdlVert { pos: vec3(26.0, 4.0, 12.0), normal_idx: 10 }
+        MdlVert { pos: vec3(12.0, 4.0, 12.0), normal_idx: 10 }
+    ]
+    let stverts: Vec<MdlStVert> = Vec.filled<MdlStVert>(8, MdlStVert { onseam: false, s: 4, t: 4 })
+    let tris: Vec<MdlTri> = [
+        MdlTri { faces_front: true, v0: 0, v1: 1, v2: 5 }
+        MdlTri { faces_front: true, v0: 0, v1: 5, v2: 4 }
+        MdlTri { faces_front: true, v0: 2, v1: 3, v2: 7 }
+        MdlTri { faces_front: true, v0: 2, v1: 7, v2: 6 }
+        MdlTri { faces_front: true, v0: 1, v1: 2, v2: 6 }
+        MdlTri { faces_front: true, v0: 1, v1: 6, v2: 5 }
+        MdlTri { faces_front: true, v0: 3, v1: 0, v2: 4 }
+        MdlTri { faces_front: true, v0: 3, v1: 4, v2: 7 }
+    ]
+    let skin = Vec.filled<u8>(16 * 16, 238) // Fullbright bright yellow/white
+    let frame = MdlFrame {
+        name: "stand0"
+        bbox_min: vec3(12.0, -4.0, -24.0)
+        bbox_max: vec3(26.0, 4.0, 12.0)
+        verts
+    }
+    MdlModel {
+        name: "probe"
+        skin_width: 16
+        skin_height: 16
+        skins: [skin]
+        stverts
+        tris
+        frames: [frame]
+        frame_group_start: [0]
+        frame_group_len: [1]
+        bounding_radius: 32.0
+        flags: 0
+    }
+}
+
+test "MDL frame-group indexing cycles flame subframes at 10 Hz" {
+    let mdl = make_test_frame_group_mdl()
+    // Group 0 has 6 subframes (0..5)
+    assert resolve_mdl_frame_index(mdl, 0, 0.0, 0.0) == 0
+    assert resolve_mdl_frame_index(mdl, 0, 0.1, 0.0) == 1
+    assert resolve_mdl_frame_index(mdl, 0, 0.5, 0.0) == 5
+    assert resolve_mdl_frame_index(mdl, 0, 0.6, 0.0) == 0
+    // Group 1 has 4 subframes (6..9)
+    assert resolve_mdl_frame_index(mdl, 1, 0.0, 0.0) == 6
+    assert resolve_mdl_frame_index(mdl, 1, 0.2, 0.0) == 8
+    assert resolve_mdl_frame_index(mdl, 1, 0.4, 0.0) == 6
+
+    // Rendered animated flame changes over time while logical frame stays 0
+    let assets = QuakeAssets.default()
+    let bsp = make_test_quad_bsp(make_checker_tex("wall", TEX_NORMAL, 32, 36), 200.0, false, 0)
+    let models: Vec<MdlModel> = [move mdl]
+    let scratch = RenderScratch.new()
+    let fb0 = Framebuffer.new()
+    let fb1 = Framebuffer.new()
+
+    render_frame(
+        bsp, assets, models,
+        RenderScene {
+            cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, time: 0.0
+            entities: [RenderEntity { model_id: 0, origin: vec3(80.0, 0.0, 0.0), yaw: 0.0, frame: 0, fullbright: true }]
+            hud: HudState { show_crosshair: false }
+        },
+        mut scratch, mut fb0
+    )
+    render_frame(
+        bsp, assets, models,
+        RenderScene {
+            cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, time: 0.3
+            entities: [RenderEntity { model_id: 0, origin: vec3(80.0, 0.0, 0.0), yaw: 0.0, frame: 0, fullbright: true }]
+            hud: HudState { show_crosshair: false }
+        },
+        mut scratch, mut fb1
+    )
+    assert fb0.hash_fnv1a() != fb1.hash_fnv1a()
+}
+
+test "MDL entity yaw orientation matches WinQuake r_alias.c without 90/180 deg error" {
+    let assets = QuakeAssets.default()
+    let bsp = make_test_quad_bsp(make_checker_tex("wall", TEX_NORMAL, 20, 20), 220.0, false, 0)
+    let models: Vec<MdlModel> = [make_facing_probe_mdl()]
+    let scratch = RenderScratch.new()
+    let fb_left = Framebuffer.new()
+    let fb_right = Framebuffer.new()
+
+    // Camera looks +X: +Y is screen-LEFT, -Y is screen-RIGHT.
+    // yaw = +HALF_PI points entity's +X forward along +Y (screen-LEFT).
+    // yaw = -HALF_PI points entity's +X forward along -Y (screen-RIGHT).
+    render_frame(
+        bsp, assets, models,
+        RenderScene {
+            cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+            entities: [RenderEntity { model_id: 0, origin: vec3(80.0, 0.0, 0.0), yaw: HALF_PI, fullbright: true }]
+            hud: HudState { show_crosshair: false }
+        },
+        mut scratch, mut fb_left
+    )
+    render_frame(
+        bsp, assets, models,
+        RenderScene {
+            cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+            entities: [RenderEntity { model_id: 0, origin: vec3(80.0, 0.0, 0.0), yaw: -HALF_PI, fullbright: true }]
+            hud: HudState { show_crosshair: false }
+        },
+        mut scratch, mut fb_right
+    )
+
+    // Probe at x=+19 along +Y projects to sx = 160 - 19/80*160 = 122 (left) vs 198 (right)
+    let (lr, lg, lb) = pixel_rgb(fb_left, 122, 95)
+    let (rr, rg, rb) = pixel_rgb(fb_left, 198, 95)
+    assert lr.to_u64() + lg.to_u64() + lb.to_u64() > rr.to_u64() + rg.to_u64() + rb.to_u64() + 150
+
+    let (lr2, lg2, lb2) = pixel_rgb(fb_right, 122, 95)
+    let (rr2, rg2, rb2) = pixel_rgb(fb_right, 198, 95)
+    assert rr2.to_u64() + rg2.to_u64() + rb2.to_u64() > lr2.to_u64() + lg2.to_u64() + lb2.to_u64() + 150
+}
+
+test "view weapon firing frames, muzzle flash glow, and nearby entity dlight brighten scene" {
+    let assets = QuakeAssets.default()
+    let bsp = make_test_quad_bsp(make_checker_tex("wall", TEX_NORMAL, 40, 44), 220.0, false, 0)
+    let models: Vec<MdlModel> = [build_demo_shotgun_mdl(), build_demo_soldier_mdl()]
+    let scratch = RenderScratch.new()
+    let fb_idle = Framebuffer.new()
+    let fb_fire = Framebuffer.new()
+    let fb_flash = Framebuffer.new()
+
+    let ent = RenderEntity { model_id: 1, origin: vec3(95.0, 28.0, 0.0), yaw: PI, fullbright: false }
+    render_frame(
+        bsp, assets, models,
+        RenderScene {
+            cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+            entities: [RenderEntity { model_id: ent.model_id, origin: ent.origin, yaw: ent.yaw, fullbright: false }]
+            view_weapon: RenderViewWeapon { model_id: 0, frame: 0, muzzle_flash: false }
+            hud: HudState { show_crosshair: false }
+        },
+        mut scratch, mut fb_idle
+    )
+    render_frame(
+        bsp, assets, models,
+        RenderScene {
+            cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+            entities: [RenderEntity { model_id: ent.model_id, origin: ent.origin, yaw: ent.yaw, fullbright: false }]
+            view_weapon: RenderViewWeapon { model_id: 0, frame: 1, kick_pitch: 0.05, muzzle_flash: false }
+            hud: HudState { show_crosshair: false }
+        },
+        mut scratch, mut fb_fire
+    )
+    render_frame(
+        bsp, assets, models,
+        RenderScene {
+            cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+            entities: [RenderEntity { model_id: ent.model_id, origin: ent.origin, yaw: ent.yaw, fullbright: false }]
+            view_weapon: RenderViewWeapon { model_id: 0, frame: 1, kick_pitch: 0.05, muzzle_flash: true }
+            hud: HudState { show_crosshair: false }
+        },
+        mut scratch, mut fb_flash
+    )
+
+    assert fb_idle.hash_fnv1a() != fb_fire.hash_fnv1a()
+    assert fb_fire.hash_fnv1a() != fb_flash.hash_fnv1a()
+
+    // Total viewport brightness must strictly increase during muzzle_flash
+    let sum_fire: u64 = 0
+    let sum_flash: u64 = 0
+    for i in 0..VIEW_PIXELS {
+        let p = i * 4
+        sum_fire += fb_fire.rgba[p].to_u64() + fb_fire.rgba[p + 1].to_u64() + fb_fire.rgba[p + 2].to_u64()
+        sum_flash += fb_flash.rgba[p].to_u64() + fb_flash.rgba[p + 1].to_u64() + fb_flash.rgba[p + 2].to_u64()
+    }
+    assert sum_flash > sum_fire + 5000
+}
+
+test "3D combat effects render deterministically and respect wall Z-buffer occlusion" {
+    let assets = QuakeAssets.default()
+    let bsp_far = make_test_quad_bsp(make_checker_tex("wall", TEX_NORMAL, 36, 40), 180.0, false, 0)
+    let bsp_near = make_test_quad_bsp(make_checker_tex("wall", TEX_NORMAL, 36, 40), 60.0, false, 0)
+    let scratch = RenderScratch.new()
+    let fb_base = Framebuffer.new()
+    let fb_exp = Framebuffer.new()
+    let fb_blood = Framebuffer.new()
+    let fb_bolt = Framebuffer.new()
+    let fb_near_base = Framebuffer.new()
+    let fb_near_occ = Framebuffer.new()
+
+    render_frame(bsp_far, assets, [], RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, hud: HudState { show_crosshair: false } }, mut scratch, mut fb_base)
+    render_frame(
+        bsp_far, assets, [],
+        RenderScene {
+            cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+            effects: [RenderEffect { kind: FX_EXPLOSION, origin: vec3(90.0, 0.0, 0.0), age: 0.08, duration: 0.45, radius: 28.0, seed: 42 }]
+            hud: HudState { show_crosshair: false }
+        },
+        mut scratch, mut fb_exp
+    )
+    render_frame(
+        bsp_far, assets, [],
+        RenderScene {
+            cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+            effects: [RenderEffect { kind: FX_BLOOD, origin: vec3(80.0, 0.0, 0.0), age: 0.06, duration: 0.35, radius: 18.0, seed: 7 }]
+            hud: HudState { show_crosshair: false }
+        },
+        mut scratch, mut fb_blood
+    )
+    render_frame(
+        bsp_far, assets, [],
+        RenderScene {
+            cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, time: 0.25
+            effects: [RenderEffect { kind: FX_LIGHTNING, origin: vec3(40.0, -14.0, -4.0), target: vec3(140.0, 14.0, 4.0), age: 0.02, duration: 0.12, seed: 99 }]
+            hud: HudState { show_crosshair: false }
+        },
+        mut scratch, mut fb_bolt
+    )
+    // Explosion at x=120 behind solid wall at x=60 must be 100% Z-occluded!
+    render_frame(bsp_near, assets, [], RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, hud: HudState { show_crosshair: false } }, mut scratch, mut fb_near_base)
+    render_frame(
+        bsp_near, assets, [],
+        RenderScene {
+            cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+            effects: [RenderEffect { kind: FX_EXPLOSION, origin: vec3(120.0, 0.0, 0.0), age: 0.08, duration: 0.45, radius: 32.0, seed: 42 }]
+            hud: HudState { show_crosshair: false }
+        },
+        mut scratch, mut fb_near_occ
+    )
+
+    assert fb_exp.hash_fnv1a() != fb_base.hash_fnv1a()
+    assert fb_blood.hash_fnv1a() != fb_base.hash_fnv1a()
+    assert fb_bolt.hash_fnv1a() != fb_base.hash_fnv1a()
+    assert fb_near_occ.hash_fnv1a() == fb_near_base.hash_fnv1a()
+}
+
+test "powerup screen tints (Quad/Suit/Invuln) and 8-slot weapon HUD update framebuffer" {
+    let assets = QuakeAssets.default()
+    let bsp = make_test_quad_bsp(make_checker_tex("stone", TEX_NORMAL, 108, 112), 100.0, false, 0)
+    let scratch = RenderScratch.new()
+    let fb_base = Framebuffer.new()
+    let fb_quad = Framebuffer.new()
+    let fb_suit = Framebuffer.new()
+    let fb_slot7 = Framebuffer.new()
+    let fb_slot8 = Framebuffer.new()
+
+    render_frame(bsp, assets, [], RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, hud: HudState { items_mask: 0, active_weapon: 2, owned_weapons: 510, show_crosshair: false } }, mut scratch, mut fb_base)
+    render_frame(bsp, assets, [], RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, hud: HudState { items_mask: ITEM_QUAD, active_weapon: 2, owned_weapons: 510, show_crosshair: false } }, mut scratch, mut fb_quad)
+    render_frame(bsp, assets, [], RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, hud: HudState { items_mask: ITEM_SUIT, active_weapon: 2, owned_weapons: 510, show_crosshair: false } }, mut scratch, mut fb_suit)
+    render_frame(bsp, assets, [], RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, hud: HudState { items_mask: 0, active_weapon: 7, owned_weapons: 510, ammo: 12, show_crosshair: false } }, mut scratch, mut fb_slot7)
+    render_frame(bsp, assets, [], RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, hud: HudState { items_mask: 0, active_weapon: 8, owned_weapons: 510, ammo: 30, show_crosshair: false } }, mut scratch, mut fb_slot8)
+
+    let (r0, g0, b0) = pixel_rgb(fb_base, 120, 60)
+    let (_, _, bq) = pixel_rgb(fb_quad, 120, 60)
+    let (_, gs, _) = pixel_rgb(fb_suit, 120, 60)
+    assert bq > b0 + 8
+    assert gs > g0 + 4
+    assert r0 > 0
+    assert fb_slot7.hash_fnv1a() != fb_slot8.hash_fnv1a()
+    assert fb_slot8.hash_fnv1a() != fb_base.hash_fnv1a()
+}

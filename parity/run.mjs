@@ -27,6 +27,7 @@ import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
+import { SFX_ID, SFX_PATHS, decodeWavPcm, parsePakAudioLumps } from '../web/quake-audio.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, '..');
@@ -481,6 +482,24 @@ function pixelDiffRatio(rgbaA, rgbaB) {
   return diff / pixels;
 }
 
+function regionDiffRatio(rgbaA, rgbaB, x0, y0, x1, y1) {
+  let diff = 0;
+  const total = (x1 - x0) * (y1 - y0);
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const o = (y * SCREEN_W + x) * 4;
+      if (
+        rgbaA[o] !== rgbaB[o] ||
+        rgbaA[o + 1] !== rgbaB[o + 1] ||
+        rgbaA[o + 2] !== rgbaB[o + 2]
+      ) {
+        diff++;
+      }
+    }
+  }
+  return diff / total;
+}
+
 // --- Native CLI runner ---
 
 function runNative(segments, { pakPath = null, mapName = null, dtMs = DEFAULT_DT_MS } = {}) {
@@ -607,7 +626,10 @@ async function createWasmHarness() {
     }
   }
 
-  function runCase(segments, { pakBytes = null, mapName = null, dtMs = DEFAULT_DT_MS, viaHotReload = false } = {}) {
+  function runCase(
+    segments,
+    { pakBytes = null, mapName = null, dtMs = DEFAULT_DT_MS, viaHotReload = false, sampleTicks = null } = {},
+  ) {
     let handle = 0n;
     if (viaHotReload && pakBytes) {
       handle = e.bq_init(0, 0);
@@ -636,9 +658,27 @@ async function createWasmHarness() {
         loadMap(handle, mapName);
       }
 
+      const sampleSet = sampleTicks && sampleTicks.length > 0 ? new Set(sampleTicks) : null;
+      const samples = new Map();
+      const captureSample = (tickNum, sfxSincePrev) => {
+        const rLen = Number(e.bq_render(handle, rgbaPtr, FB_BYTES));
+        if (rLen !== FB_BYTES) throw new Error(`bq_render returned ${rLen}, expected ${FB_BYTES}`);
+        const rgbaSnap = Buffer.from(new Uint8Array(e.memory.buffer, rgbaPtr, FB_BYTES));
+        const { status: stSnap } = readStatusJson(handle);
+        samples.set(tickNum, { tick: tickNum, rgba: rgbaSnap, status: stSnap, sfx: sfxSincePrev });
+      };
+
       const ticks = expandScript(segments);
       let sfxPopped = 0;
-      for (const t of ticks) {
+      const sfxIds = [];
+      let sfxWindow = [];
+
+      if (sampleSet && sampleSet.has(0)) {
+        captureSample(0, []);
+      }
+
+      for (let idx = 0; idx < ticks.length; idx++) {
+        const t = ticks[idx];
         const setRc = Number(
           e.bq_set_input(handle, t.buttons, t.moveFwd, t.moveSide, t.yawMrad, t.pitchMrad, t.weapon),
         );
@@ -648,7 +688,17 @@ async function createWasmHarness() {
         // Drain SFX ring just like Web host does (must not perturb sim determinism)
         while (Number(e.bq_sfx_count(handle)) > 0) {
           const packed = Number(e.bq_sfx_pop(handle)) >>> 0;
-          if (packed !== 0) sfxPopped++;
+          if (packed !== 0) {
+            sfxPopped++;
+            const id = packed & 0xffff;
+            sfxIds.push(id);
+            sfxWindow.push(id);
+          }
+        }
+        const tickNum = idx + 1;
+        if (sampleSet && sampleSet.has(tickNum)) {
+          captureSample(tickNum, sfxWindow);
+          sfxWindow = [];
         }
       }
 
@@ -674,6 +724,8 @@ async function createWasmHarness() {
         mapCount,
         maps,
         sfxPopped,
+        sfxIds,
+        samples,
         health: Number(e.bq_player_health(handle)),
         armor: Number(e.bq_player_armor(handle)),
         ammo: Number(e.bq_player_ammo(handle)),
@@ -842,9 +894,12 @@ async function main() {
   runSuite('Demo Map (built-in, no external PAK)', demoCases, { mapName: 'demo' });
 
   // Helper to run a single parity + gameplay-assertion check in both Native and Wasm
-  function runPlaythroughCheck(label, { pakPath: pPath = null, pakBytes = null, mapName, segments, pngName = null, verify }) {
+  function runPlaythroughCheck(
+    label,
+    { pakPath: pPath = null, pakBytes = null, mapName, segments, pngName = null, sampleTicks = null, samplePngs = null, verify },
+  ) {
     const nRes = runNative(segments, { pakPath: pPath, mapName });
-    const wRes = wasm.runCase(segments, { pakBytes, mapName });
+    const wRes = wasm.runCase(segments, { pakBytes, mapName, sampleTicks });
     const shaEq = nRes.fbSha256 === wRes.fbSha256;
     const statusEq = nRes.statusJson === wRes.statusJson;
     const stats = analyzeFrame(wRes.rgba);
@@ -861,6 +916,14 @@ async function main() {
     if (dumpPngDir && pngName) {
       const pngBuf = encodePngRgba(wRes.rgba, SCREEN_W, SCREEN_H, 2);
       writeFileSync(join(dumpPngDir, pngName), pngBuf);
+    }
+    if (dumpPngDir && samplePngs) {
+      for (const [tickNum, fileName] of Object.entries(samplePngs)) {
+        const snap = wRes.samples.get(Number(tickNum));
+        if (snap) {
+          writeFileSync(join(dumpPngDir, fileName), encodePngRgba(snap.rgba, SCREEN_W, SCREEN_H, 2));
+        }
+      }
     }
 
     if (shaEq && statusEq && !err) {
@@ -1078,6 +1141,385 @@ async function main() {
         }
       },
     });
+
+    console.log('\n--- Quake 1 Reference Fidelity: Monster, Weapon, Torch & Audio Suite ---');
+
+    // 1. Animated wall torches (flame.mdl) animate at 10 Hz while player stands completely still
+    runPlaythroughCheck('anim-torch: start flame.mdl wall torches animate while idle', {
+      pakPath,
+      pakBytes,
+      mapName: 'start',
+      segments: [seg(21, 0, 0, 0, 0, 0, 0)],
+      sampleTicks: [0, 7, 14, 21],
+      samplePngs: { 0: 'start_torches_t0.png', 14: 'start_torches_t14.png' },
+      verify: (st, wRes) => {
+        const s0 = wRes.samples.get(0);
+        const s7 = wRes.samples.get(7);
+        const s14 = wRes.samples.get(14);
+        const s21 = wRes.samples.get(21);
+        const d01 = regionDiffRatio(s0.rgba, s7.rgba, 0, 0, SCREEN_W, 176);
+        const d12 = regionDiffRatio(s7.rgba, s14.rgba, 0, 0, SCREEN_W, 176);
+        const d23 = regionDiffRatio(s14.rgba, s21.rgba, 0, 0, SCREEN_W, 176);
+        if (st.speed !== 0) throw new Error(`expected idle player speed=0, got ${st.speed}`);
+        if (d01 < 0.004 || d12 < 0.004 || d23 < 0.004) {
+          throw new Error(`wall torches did not animate across 10Hz steps: diffs=${(d01 * 100).toFixed(2)}%,${(d12 * 100).toFixed(2)}%,${(d23 * 100).toFixed(2)}%`);
+        }
+      },
+    });
+
+    // 2. Real e1m1 Grunt animation: attack pose (while player stationary!) -> pain + blood -> death collapse
+    const E1M1_FACE_GRUNT = [
+      seg(173, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+      seg(35, 0, 0, 0, 0, 0, 0),
+      seg(1, 0, 0, 0, 1571, 0, 0),
+      seg(160, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+      seg(30, 0, 0, 0, 0, 0, 0),
+      seg(1, 0, 0, 0, -1571, 0, 0),
+      seg(75, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+      seg(12, BTN_RIGHT | BTN_RUN, 0, 0, 0, 0, 0),
+      seg(15, 0, 0, 0, 0, 0, 0),
+    ]; // 502 ticks
+    runPlaythroughCheck('anim-monster: e1m1 Grunt attack -> pain -> death frames', {
+      pakPath,
+      pakBytes,
+      mapName: 'e1m1',
+      segments: [
+        ...E1M1_FACE_GRUNT,
+        seg(54, 0, 0, 0, 0, 0, 0), // t=502..556: player stationary, Grunt animates & fires (SFX_SOLDIER_ATK=20 at t=556)
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 0), // t=558: shotgun hit -> blood spray + SFX_SOLDIER_PAIN=21
+        seg(32, 0, 0, 0, 0, 0, 0), // t=590: Grunt pain frames
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 0), // t=592: killing shot -> SFX_SOLDIER_DEATH=22 + kills=1
+        seg(35, 0, 0, 0, 0, 0, 0), // t=627: Grunt death collapse frames
+      ],
+      sampleTicks: [535, 549, 556, 558, 570, 584, 592, 606, 617, 627],
+      samplePngs: {
+        556: 'e1m1_grunt_attack_pose.png',
+        558: 'e1m1_grunt_hit_blood_muzzle.png',
+        617: 'e1m1_grunt_death_collapse.png',
+      },
+      verify: (st, wRes) => {
+        const sPre = wRes.samples.get(535);
+        const sWind = wRes.samples.get(549);
+        const sAtk = wRes.samples.get(556);
+        const sHit = wRes.samples.get(558);
+        const sPain1 = wRes.samples.get(570);
+        const sPain2 = wRes.samples.get(584);
+        const sKill = wRes.samples.get(592);
+        const sDie1 = wRes.samples.get(606);
+        const sDie2 = wRes.samples.get(617);
+        const sDie3 = wRes.samples.get(627);
+        // Player must be stationary during attack observation so frame diffs prove monster motion/pose!
+        if (sPre.status.speed !== 0 || sAtk.status.speed !== 0) {
+          throw new Error(`player not stationary during Grunt attack check (speed=${sPre.status.speed},${sAtk.status.speed})`);
+        }
+        const atkDiff1 = regionDiffRatio(sPre.rgba, sWind.rgba, 0, 0, SCREEN_W, 176);
+        const atkDiff2 = regionDiffRatio(sWind.rgba, sAtk.rgba, 0, 0, SCREEN_W, 176);
+        if (atkDiff1 < 0.002 || atkDiff2 < 0.002) {
+          throw new Error(`Grunt appeared frozen during attack: diffs=${(atkDiff1 * 100).toFixed(2)}%,${(atkDiff2 * 100).toFixed(2)}%`);
+        }
+        if (!sAtk.sfx.includes(SFX_ID.SOLDIER_ATTACK)) {
+          throw new Error(`expected SFX_SOLDIER_ATTACK (20) on Grunt fire frame, got [${sAtk.sfx.join(',')}]`);
+        }
+        if (!sHit.sfx.includes(SFX_ID.SOLDIER_PAIN)) {
+          throw new Error(`expected SFX_SOLDIER_PAIN (21) on Grunt hit, got [${sHit.sfx.join(',')}]`);
+        }
+        const painDiff = regionDiffRatio(sPain1.rgba, sPain2.rgba, 0, 0, SCREEN_W, 176);
+        if (painDiff < 0.003) {
+          throw new Error(`Grunt pain animation frames did not visibly change (diff=${(painDiff * 100).toFixed(2)}%)`);
+        }
+        if (!sKill.sfx.includes(SFX_ID.SOLDIER_DEATH) || st.kills < 1) {
+          throw new Error(`expected Grunt kill + SFX_SOLDIER_DEATH (22), kills=${st.kills} sfx=[${sKill.sfx.join(',')}]`);
+        }
+        const dieDiff1 = regionDiffRatio(sDie1.rgba, sDie2.rgba, 0, 0, SCREEN_W, 176);
+        const dieDiff2 = regionDiffRatio(sDie2.rgba, sDie3.rgba, 0, 0, SCREEN_W, 176);
+        if (dieDiff1 < 0.003 || dieDiff2 < 0.002) {
+          throw new Error(`Grunt death frames did not visibly collapse: diffs=${(dieDiff1 * 100).toFixed(2)}%,${(dieDiff2 * 100).toFixed(2)}%`);
+        }
+      },
+    });
+
+    // 3. Real e1m2 Ogre animation: chainsaw/grenade attack + bouncing grenade SFX + pain SFX
+    runPlaythroughCheck('anim-monster: e1m2 Ogre bridge attack, bounce & pain', {
+      pakPath,
+      pakBytes,
+      mapName: 'e1m2',
+      segments: [
+        seg(55, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // approach bridge Ogre
+        seg(15, 0, 0, 0, 0, 0, 0), // t=70: Ogre raising chainsaw right in front of player
+        seg(80, 0, 0, 0, 0, 0, 0), // t=150: observe Ogre grenade bounce & attack animation
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 0), // t=152: shoot Ogre -> SFX_OGRE_PAIN (52)
+        seg(14, 0, 0, 0, 0, 0, 0), // t=166: Ogre pain frames
+      ],
+      sampleTicks: [70, 84, 150, 152, 166],
+      samplePngs: { 70: 'e1m2_bridge_ogre.png' },
+      verify: (st, wRes) => {
+        if (!st.alive) throw new Error(`player died during e1m2 Ogre check (hp=${st.health})`);
+        const s70 = wRes.samples.get(70);
+        const s84 = wRes.samples.get(84);
+        const sHit = wRes.samples.get(152);
+        const dAtk = regionDiffRatio(s70.rgba, s84.rgba, 0, 0, SCREEN_W, 176);
+        if (dAtk < 0.05) throw new Error(`Ogre frame did not visibly animate on bridge (diff=${(dAtk * 100).toFixed(2)}%)`);
+        if (!wRes.sfxIds.includes(SFX_ID.GRENADE_BOUNCE)) {
+          throw new Error(`expected Ogre bouncing grenade SFX_GRENADE_BOUNCE (36), got [${wRes.sfxIds.join(',')}]`);
+        }
+        if (!sHit.sfx.includes(SFX_ID.OGRE_PAIN)) {
+          throw new Error(`expected SFX_OGRE_PAIN (52) on Ogre hit, got [${sHit.sfx.join(',')}]`);
+        }
+      },
+    });
+
+    // 4. View weapon animations across Axe (1), Shotgun (2), Super Shotgun (3), Nailgun (4), Grenade Launcher (6), Rocket Launcher (7)
+    runPlaythroughCheck('anim-weapon: Axe (1) & Shotgun (2) 10Hz frames in e1m1', {
+      pakPath,
+      pakBytes,
+      mapName: 'e1m1',
+      segments: [
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 2), // t=2: Shotgun f1 + muzzle flash
+        seg(7, 0, 0, 0, 0, 0, 0), // t=9: Shotgun f2
+        seg(7, 0, 0, 0, 0, 0, 0), // t=16: Shotgun f3
+        seg(25, 0, 0, 0, 0, 0, 1), // t=41: switch to Axe (slot 1) and settle idle
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 0), // t=43: Axe swing f1
+        seg(7, 0, 0, 0, 0, 0, 0), // t=50: Axe swing f2
+        seg(7, 0, 0, 0, 0, 0, 0), // t=57: Axe swing f3 (hit frame)
+        seg(7, 0, 0, 0, 0, 0, 0), // t=64: Axe swing f4
+      ],
+      sampleTicks: [0, 2, 9, 16, 41, 43, 50, 57, 64],
+      samplePngs: { 2: 'e1m1_shotgun_midfire.png', 50: 'e1m1_axe_midswing.png' },
+      verify: (st, wRes) => {
+        const s0 = wRes.samples.get(0);
+        const s2 = wRes.samples.get(2);
+        const s9 = wRes.samples.get(9);
+        const s16 = wRes.samples.get(16);
+        const sgD1 = regionDiffRatio(s0.rgba, s2.rgba, 40, 90, 280, 176);
+        const sgD2 = regionDiffRatio(s2.rgba, s9.rgba, 40, 90, 280, 176);
+        const sgD3 = regionDiffRatio(s9.rgba, s16.rgba, 40, 90, 280, 176);
+        if (sgD1 < 0.05 || sgD2 < 0.05 || sgD3 < 0.02) {
+          throw new Error(`Shotgun view weapon did not animate across 10Hz frames: ${(sgD1 * 100).toFixed(1)}%,${(sgD2 * 100).toFixed(1)}%,${(sgD3 * 100).toFixed(1)}%`);
+        }
+        if (s2.status.shells !== 24 || !s2.sfx.includes(SFX_ID.SHOTGUN)) {
+          throw new Error(`Shotgun fire failed: shells=${s2.status.shells} sfx=[${s2.sfx.join(',')}]`);
+        }
+        const a0 = wRes.samples.get(41);
+        const a1 = wRes.samples.get(43);
+        const a2 = wRes.samples.get(50);
+        const a3 = wRes.samples.get(57);
+        const axD1 = regionDiffRatio(a0.rgba, a1.rgba, 40, 80, 280, 176);
+        const axD2 = regionDiffRatio(a1.rgba, a2.rgba, 40, 80, 280, 176);
+        const axD3 = regionDiffRatio(a2.rgba, a3.rgba, 40, 80, 280, 176);
+        if (axD1 < 0.05 || axD2 < 0.05 || axD3 < 0.05) {
+          throw new Error(`Axe view weapon did not animate across 10Hz swing frames: ${(axD1 * 100).toFixed(1)}%,${(axD2 * 100).toFixed(1)}%,${(axD3 * 100).toFixed(1)}%`);
+        }
+        if (st.weapon !== 1 || !a1.sfx.includes(SFX_ID.AXE_SWING)) {
+          throw new Error(`Axe swing failed: weapon=${st.weapon} sfx=[${a1.sfx.join(',')}]`);
+        }
+      },
+    });
+
+    runPlaythroughCheck('anim-weapon: Super Shotgun (3) pickup + 10Hz recoil in demo', {
+      pakPath: null,
+      pakBytes: null,
+      mapName: 'demo',
+      segments: [
+        seg(8, BTN_RIGHT | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(25, 0, 0, 0, 0, 0, 0),
+        seg(58, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // pick up Double-Barrelled Shotgun at (84, 48, 16)
+        seg(25, 0, 0, 0, 0, 0, 3), // t=116: settle idle with SSG
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 0), // t=118: SSG fire + muzzle flash
+        seg(7, 0, 0, 0, 0, 0, 0), // t=125: SSG recoil f2
+        seg(7, 0, 0, 0, 0, 0, 0), // t=132: SSG recoil f3
+      ],
+      sampleTicks: [116, 118, 125, 132],
+      verify: (st, wRes) => {
+        const s0 = wRes.samples.get(116);
+        const s1 = wRes.samples.get(118);
+        const s2 = wRes.samples.get(125);
+        const s3 = wRes.samples.get(132);
+        if (s0.status.weapon !== 3 || (s0.status.owned_weapons & (1 << 3)) === 0) {
+          throw new Error(`failed to pick up Super Shotgun: wpn=${s0.status.weapon} owned=${s0.status.owned_weapons}`);
+        }
+        if (s0.status.shells - s1.status.shells !== 2 || !s1.sfx.includes(SFX_ID.SUPER_SHOTGUN)) {
+          throw new Error(`SSG did not consume 2 shells / play SFX_SUPER_SHOTGUN: ${s0.status.shells}->${s1.status.shells} sfx=[${s1.sfx.join(',')}]`);
+        }
+        const d1 = regionDiffRatio(s0.rgba, s1.rgba, 40, 85, 280, 176);
+        const d2 = regionDiffRatio(s1.rgba, s2.rgba, 40, 85, 280, 176);
+        const d3 = regionDiffRatio(s2.rgba, s3.rgba, 40, 85, 280, 176);
+        if (d1 < 0.05 || d2 < 0.05 || d3 < 0.02) {
+          throw new Error(`SSG view weapon did not animate cleanly: ${(d1 * 100).toFixed(1)}%,${(d2 * 100).toFixed(1)}%,${(d3 * 100).toFixed(1)}%`);
+        }
+      },
+    });
+
+    runPlaythroughCheck('anim-weapon: Grenade Launcher (6) fire, bounce & explode in e1m3', {
+      pakPath,
+      pakBytes,
+      mapName: 'e1m3',
+      segments: [
+        seg(30, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(25, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 1571, 0, 0), // turn left (+X) down GL hallway
+        seg(90, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // pick up Grenade Launcher (-408, -1800, 88)
+        seg(1, 0, 0, 0, 3142, 0, 0), // turn back west down open hallway
+        seg(25, 0, 0, 0, 0, 0, 6), // t=172: settle idle with GL
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 0), // t=174: fire bouncing grenade + MF
+        seg(7, 0, 0, 0, 0, 0, 0), // t=181: GL recoil f2
+        seg(7, 0, 0, 0, 0, 0, 0), // t=188: GL recoil f3
+        seg(155, 0, 0, 0, 0, 0, 0), // t=343: wait for bouncing grenade 2.5s fuse explosion
+      ],
+      sampleTicks: [172, 174, 181, 188],
+      samplePngs: { 174: 'e1m3_grenade_midfire.png' },
+      verify: (st, wRes) => {
+        const s0 = wRes.samples.get(172);
+        const s1 = wRes.samples.get(174);
+        const s2 = wRes.samples.get(181);
+        const s3 = wRes.samples.get(188);
+        if (s0.status.weapon !== 6 || (s0.status.owned_weapons & (1 << 6)) === 0) {
+          throw new Error(`failed to pick up Grenade Launcher in e1m3: wpn=${s0.status.weapon} owned=${s0.status.owned_weapons}`);
+        }
+        if (s0.status.rockets - s1.status.rockets !== 1 || !s1.sfx.includes(SFX_ID.GRENADE_FIRE)) {
+          throw new Error(`GL fire failed: rockets ${s0.status.rockets}->${s1.status.rockets} sfx=[${s1.sfx.join(',')}]`);
+        }
+        if (!wRes.sfxIds.includes(SFX_ID.GRENADE_BOUNCE) || !wRes.sfxIds.includes(SFX_ID.ROCKET_EXPLODE)) {
+          throw new Error(`expected GL bounce (36) + fuse explode (6), got [${wRes.sfxIds.join(',')}]`);
+        }
+        const d1 = regionDiffRatio(s0.rgba, s1.rgba, 40, 85, 280, 176);
+        const d2 = regionDiffRatio(s1.rgba, s2.rgba, 40, 85, 280, 176);
+        const d3 = regionDiffRatio(s2.rgba, s3.rgba, 40, 85, 280, 176);
+        if (d1 < 0.05 || d2 < 0.05 || d3 < 0.03) {
+          throw new Error(`GL view weapon did not animate cleanly: ${(d1 * 100).toFixed(1)}%,${(d2 * 100).toFixed(1)}%,${(d3 * 100).toFixed(1)}%`);
+        }
+      },
+    });
+
+    runPlaythroughCheck('anim-weapon: Nailgun (4) continuous 10Hz fire + spikes in e1m3', {
+      pakPath,
+      pakBytes,
+      mapName: 'e1m3',
+      segments: [
+        seg(30, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(25, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 1571, 0, 0),
+        seg(90, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(20, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 1571, 0, 0),
+        seg(75, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(20, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 1571, 0, 0),
+        seg(120, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // pick up Nailgun (-712, -1240, 60)
+        seg(25, 0, 0, 0, 0, 0, 4), // t=408: settle idle with Nailgun
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 0), // t=410: nail shot 1
+        seg(7, BTN_FIRE, 0, 0, 0, 0, 0), // t=417: nail shot 2
+        seg(7, BTN_FIRE, 0, 0, 0, 0, 0), // t=424: nail shot 3
+      ],
+      sampleTicks: [408, 410, 417, 424],
+      samplePngs: { 417: 'e1m3_nailgun_midfire.png' },
+      verify: (st, wRes) => {
+        const s0 = wRes.samples.get(408);
+        const s1 = wRes.samples.get(410);
+        const s2 = wRes.samples.get(417);
+        const s3 = wRes.samples.get(424);
+        if (s0.status.weapon !== 4 || (s0.status.owned_weapons & (1 << 4)) === 0) {
+          throw new Error(`failed to pick up Nailgun in e1m3: wpn=${s0.status.weapon} owned=${s0.status.owned_weapons}`);
+        }
+        if (s0.status.nails - st.nails < 2 || !wRes.sfxIds.includes(SFX_ID.NAILGUN)) {
+          throw new Error(`Nailgun fire failed: nails ${s0.status.nails}->${st.nails} sfx=[${wRes.sfxIds.join(',')}]`);
+        }
+        const d1 = regionDiffRatio(s0.rgba, s1.rgba, 40, 85, 280, 176);
+        const d2 = regionDiffRatio(s1.rgba, s2.rgba, 40, 85, 280, 176);
+        const d3 = regionDiffRatio(s2.rgba, s3.rgba, 40, 85, 280, 176);
+        if (d1 < 0.05 || d2 < 0.05 || d3 < 0.05) {
+          throw new Error(`Nailgun view weapon did not animate continuously: ${(d1 * 100).toFixed(1)}%,${(d2 * 100).toFixed(1)}%,${(d3 * 100).toFixed(1)}%`);
+        }
+      },
+    });
+
+    runPlaythroughCheck('anim-weapon: Rocket Launcher (7) fire + explode in e1m5', {
+      pakPath,
+      pakBytes,
+      mapName: 'e1m5',
+      segments: [
+        seg(150, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(20, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 1571, 0, 0),
+        seg(60, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(20, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, -1571, 0, 0),
+        seg(140, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(20, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, -1571, 0, 0),
+        seg(45, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(20, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 1571, 0, 0),
+        seg(70, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // pick up Rocket Launcher (-544, 1368, 128)
+        seg(1, 0, 0, 0, 3142, 0, 7), // turn 180 deg (-Y) down open hall so rocket flies cleanly without point-blank self-kill
+        seg(24, 0, 0, 0, 0, 0, 7), // t=574: settle with RL
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 0), // t=576: fire rocket + MF
+        seg(7, 0, 0, 0, 0, 0, 0), // t=583: RL recoil f2
+        seg(7, 0, 0, 0, 0, 0, 0), // t=590: RL recoil f3
+        seg(45, 0, 0, 0, 0, 0, 0), // t=635: rocket flies down hall, impacts & explodes
+      ],
+      sampleTicks: [574, 576, 583, 590],
+      samplePngs: { 576: 'e1m5_rocket_midfire.png' },
+      verify: (st, wRes) => {
+        const s0 = wRes.samples.get(574);
+        const s1 = wRes.samples.get(576);
+        const s2 = wRes.samples.get(583);
+        const s3 = wRes.samples.get(590);
+        if (!s1.status.alive) {
+          throw new Error(`player died firing Rocket Launcher (hp=${s1.status.health})`);
+        }
+        if (s0.status.weapon !== 7 || (s0.status.owned_weapons & (1 << 7)) === 0) {
+          throw new Error(`failed to pick up Rocket Launcher in e1m5: wpn=${s0.status.weapon} owned=${s0.status.owned_weapons}`);
+        }
+        if (s0.status.rockets - s1.status.rockets !== 1 || !s1.sfx.includes(SFX_ID.ROCKET_FIRE)) {
+          throw new Error(`RL fire failed: rockets ${s0.status.rockets}->${s1.status.rockets} sfx=[${s1.sfx.join(',')}]`);
+        }
+        if (!wRes.sfxIds.includes(SFX_ID.ROCKET_EXPLODE)) {
+          throw new Error(`expected RL explosion SFX (6), got [${wRes.sfxIds.join(',')}]`);
+        }
+        const d1 = regionDiffRatio(s0.rgba, s1.rgba, 40, 85, 280, 176);
+        const d2 = regionDiffRatio(s1.rgba, s2.rgba, 40, 85, 280, 176);
+        const d3 = regionDiffRatio(s2.rgba, s3.rgba, 40, 85, 280, 176);
+        if (d1 < 0.05 || d2 < 0.05 || d3 < 0.05) {
+          throw new Error(`RL view weapon did not animate cleanly: ${(d1 * 100).toFixed(1)}%,${(d2 * 100).toFixed(1)}%,${(d3 * 100).toFixed(1)}%`);
+        }
+      },
+    });
+
+    // 5. Verify web/quake-audio.js maps & cleanly decodes 100% of SFX IDs from real assets/pak0.pak
+    {
+      const pakU8 = new Uint8Array(pakBytes.buffer, pakBytes.byteOffset, pakBytes.byteLength);
+      const { wavs } = parsePakAudioLumps(pakU8);
+      const ids = Object.values(SFX_ID).sort((a, b) => a - b);
+      let decodedPaths = 0;
+      let audioErr = null;
+      try {
+        if (ids.length !== 80 || ids[0] !== 1 || ids[ids.length - 1] !== 80) {
+          throw new Error(`expected 80 contiguous SFX IDs 1..80, got ${ids.length} (${ids[0]}..${ids[ids.length - 1]})`);
+        }
+        for (const id of ids) {
+          const paths = SFX_PATHS[id];
+          if (!paths || paths.length === 0) throw new Error(`missing SFX_PATHS[${id}]`);
+          for (const rel of paths) {
+            const raw = wavs.get(rel.toLowerCase()) || wavs.get(`sound/${rel.toLowerCase()}`);
+            if (!raw) throw new Error(`SFX id=${id} WAV not found in pak0.pak: ${rel}`);
+            const dec = decodeWavPcm(raw);
+            if (!dec || !dec.frames || !dec.sampleRate || !dec.channels || !dec.data || dec.data.length === 0) {
+              throw new Error(`SFX id=${id} WAV failed PCM decode: ${rel}`);
+            }
+            decodedPaths++;
+          }
+        }
+      } catch (err) {
+        audioErr = err.message;
+      }
+      if (!audioErr) {
+        passed++;
+        console.log(`  PASS  audio-pak: 80/80 SFX IDs mapped & ${decodedPaths}/${decodedPaths} PAK WAVs decoded cleanly`);
+      } else {
+        failed++;
+        console.error(`  FAIL  audio-pak: ${audioErr}`);
+      }
+    }
 
     console.log('\n--- All 9 Shareware Maps Boot, Tick, Render & Parity Suite ---');
     const bootSegments = [

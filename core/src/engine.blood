@@ -11,6 +11,7 @@ pub struct EngineStatus {
     pub shells: i32
     pub nails: i32
     pub rockets: i32
+    pub cells: i32
     pub weapon: u8
     pub owned_weapons: u32
     pub kills: u32
@@ -68,14 +69,33 @@ priv fn load_mdl_or(pak: PakArchive, primary: str, alt: str, move fallback: MdlM
     fallback
 }
 
+priv fn load_bsp_box_mdl_or(pak: PakArchive, bsp_path: str, alt_mdl: str, move fallback: MdlModel) -> MdlModel {
+    if pak.get(bsp_path) is .Some(bytes) {
+        let parsed: Option<BspMap> = try {
+            .Some(parse_bsp(bsp_path, bytes.view_of())?)
+        } catch {
+            BspError { .. } => .None
+        }
+        if parsed is .Some(bm) {
+            if bsp_box_to_mdl(bm) is .Some(m) {
+                return m
+            }
+        }
+    }
+    if !alt_mdl.is_empty() {
+        return load_mdl_or(pak, alt_mdl, "", move fallback)
+    }
+    fallback
+}
+
 priv fn load_models_from_pak(pak: PakArchive) -> Vec<MdlModel> {
     let models: Vec<MdlModel> = Vec.with_capacity<MdlModel>(MDL_COUNT)
-    // 0..4: view weapons
+    // 0..4: view weapons (v_axe, v_shot, v_shot2, v_nail, v_rock = Grenade Launcher)
     models.push(load_mdl_or(pak, "progs/v_axe.mdl", "", move build_demo_axe_mdl()))
     models.push(load_mdl_or(pak, "progs/v_shot.mdl", "", move build_demo_shotgun_mdl()))
     models.push(load_mdl_or(pak, "progs/v_shot2.mdl", "progs/v_shot.mdl", move build_demo_shotgun_mdl()))
     models.push(load_mdl_or(pak, "progs/v_nail.mdl", "progs/v_nail2.mdl", move build_demo_shotgun_mdl()))
-    models.push(load_mdl_or(pak, "progs/v_rock2.mdl", "progs/v_rock.mdl", move build_demo_rocket_mdl()))
+    models.push(load_mdl_or(pak, "progs/v_rock.mdl", "progs/v_rock2.mdl", move build_demo_rocket_mdl()))
     // 5..12: monsters
     models.push(load_mdl_or(pak, "progs/soldier.mdl", "", move build_demo_soldier_mdl()))
     models.push(load_mdl_or(pak, "progs/dog.mdl", "progs/soldier.mdl", move build_demo_soldier_mdl()))
@@ -88,14 +108,14 @@ priv fn load_models_from_pak(pak: PakArchive) -> Vec<MdlModel> {
     // 13..14: projectiles
     models.push(load_mdl_or(pak, "progs/missile.mdl", "", move build_demo_item_mdl(3)))
     models.push(load_mdl_or(pak, "progs/spike.mdl", "progs/s_spike.mdl", move build_demo_item_mdl(3)))
-    // 15..21: pickups & world weapons
-    models.push(load_mdl_or(pak, "progs/armor.mdl", "", move build_demo_item_mdl(2)))
-    models.push(load_mdl_or(pak, "progs/medikit.mdl", "", move build_demo_item_mdl(1)))
-    models.push(load_mdl_or(pak, "progs/backpack.mdl", "", move build_demo_item_mdl(3)))
+    // 15..21: pickups & world weapons (fixed fallback kinds + authentic b_*.bsp boxes!)
+    models.push(load_mdl_or(pak, "progs/armor.mdl", "", move build_demo_item_mdl(1)))
+    models.push(load_bsp_box_mdl_or(pak, "maps/b_bh25.bsp", "progs/medkit.mdl", move build_demo_item_mdl(0)))
+    models.push(load_bsp_box_mdl_or(pak, "maps/b_shell0.bsp", "progs/ammo.mdl", move build_demo_item_mdl(2)))
     models.push(load_mdl_or(pak, "progs/g_shot.mdl", "", move build_demo_shotgun_mdl()))
     models.push(load_mdl_or(pak, "progs/g_nail.mdl", "", move build_demo_shotgun_mdl()))
-    models.push(load_mdl_or(pak, "progs/g_rock2.mdl", "progs/g_rock.mdl", move build_demo_rocket_mdl()))
-    models.push(load_mdl_or(pak, "progs/backpack.mdl", "", move build_demo_item_mdl(3)))
+    models.push(load_mdl_or(pak, "progs/g_rock.mdl", "progs/g_rock2.mdl", move build_demo_rocket_mdl()))
+    models.push(load_mdl_or(pak, "progs/backpack.mdl", "", move build_demo_item_mdl(2)))
     // 22..30: keys, powerups, grenade, sigil, boss
     models.push(load_mdl_or(pak, "progs/w_s_key.mdl", "progs/m_s_key.mdl", move build_demo_item_mdl(2)))
     models.push(load_mdl_or(pak, "progs/w_g_key.mdl", "progs/m_g_key.mdl", move build_demo_item_mdl(2)))
@@ -106,6 +126,33 @@ priv fn load_models_from_pak(pak: PakArchive) -> Vec<MdlModel> {
     models.push(load_mdl_or(pak, "progs/grenade.mdl", "progs/missile.mdl", move build_demo_item_mdl(3)))
     models.push(load_mdl_or(pak, "progs/end1.mdl", "", move build_demo_item_mdl(2)))
     models.push(load_mdl_or(pak, "progs/boss.mdl", "progs/shambler.mdl", move build_demo_soldier_mdl()))
+    // 31..36: Super Nailgun, Rocket Launcher, Thunderbolt view & world pickup models
+    models.push(load_mdl_or(pak, "progs/v_nail2.mdl", "progs/v_nail.mdl", move build_demo_shotgun_mdl()))
+    models.push(load_mdl_or(pak, "progs/v_rock2.mdl", "progs/v_rock.mdl", move build_demo_rocket_mdl()))
+    models.push(load_mdl_or(pak, "progs/v_light.mdl", "progs/v_rock2.mdl", move build_demo_rocket_mdl()))
+    models.push(load_mdl_or(pak, "progs/g_nail2.mdl", "progs/g_nail.mdl", move build_demo_shotgun_mdl()))
+    models.push(load_mdl_or(pak, "progs/g_rock2.mdl", "progs/g_rock.mdl", move build_demo_rocket_mdl()))
+    models.push(load_mdl_or(pak, "progs/g_light.mdl", "progs/g_rock2.mdl", move build_demo_rocket_mdl()))
+    // 37..42: super spike, wizard spit, zombie gib, lavaball, animated flames/torches
+    models.push(load_mdl_or(pak, "progs/s_spike.mdl", "progs/spike.mdl", move build_demo_item_mdl(3)))
+    models.push(load_mdl_or(pak, "progs/w_spike.mdl", "progs/spike.mdl", move build_demo_item_mdl(3)))
+    models.push(load_mdl_or(pak, "progs/zom_gib.mdl", "progs/grenade.mdl", move build_demo_item_mdl(3)))
+    models.push(load_mdl_or(pak, "progs/lavaball.mdl", "progs/missile.mdl", move build_demo_item_mdl(3)))
+    models.push(load_mdl_or(pak, "progs/flame.mdl", "progs/flame2.mdl", move build_demo_flame_mdl()))
+    models.push(load_mdl_or(pak, "progs/flame2.mdl", "progs/flame.mdl", move build_demo_flame_mdl()))
+    // 43..52: authentic BSP29 pickup boxes & exploding barrel
+    models.push(load_bsp_box_mdl_or(pak, "maps/b_bh10.bsp", "progs/medkit.mdl", move build_demo_item_mdl(0)))
+    models.push(load_bsp_box_mdl_or(pak, "maps/b_bh100.bsp", "progs/medkit.mdl", move build_demo_item_mdl(0)))
+    models.push(load_bsp_box_mdl_or(pak, "maps/b_shell1.bsp", "progs/ammo.mdl", move build_demo_item_mdl(2)))
+    models.push(load_bsp_box_mdl_or(pak, "maps/b_nail0.bsp", "progs/ammo.mdl", move build_demo_item_mdl(2)))
+    models.push(load_bsp_box_mdl_or(pak, "maps/b_nail1.bsp", "progs/ammo.mdl", move build_demo_item_mdl(2)))
+    models.push(load_bsp_box_mdl_or(pak, "maps/b_rock0.bsp", "progs/ammo.mdl", move build_demo_item_mdl(2)))
+    models.push(load_bsp_box_mdl_or(pak, "maps/b_rock1.bsp", "progs/ammo.mdl", move build_demo_item_mdl(2)))
+    models.push(load_bsp_box_mdl_or(pak, "maps/b_batt0.bsp", "progs/ammo.mdl", move build_demo_item_mdl(2)))
+    models.push(load_bsp_box_mdl_or(pak, "maps/b_batt1.bsp", "progs/ammo.mdl", move build_demo_item_mdl(2)))
+    models.push(load_bsp_box_mdl_or(pak, "maps/b_explob.bsp", "", move build_demo_explobox_mdl()))
+    // 53: Rotfish
+    models.push(load_mdl_or(pak, "progs/fish.mdl", "progs/dog.mdl", move build_demo_soldier_mdl()))
     models
 }
 
@@ -265,7 +312,7 @@ pub fn Engine.set_input(
     eng.input.move_side = move_side
     eng.pending_yaw_mrad += yaw_delta_mrad
     eng.pending_pitch_mrad += pitch_delta_mrad
-    if weapon_slot >= 1 && weapon_slot <= 5 {
+    if weapon_slot >= 1 && weapon_slot <= 8 {
         eng.pending_weapon_slot = weapon_slot
     }
 }
@@ -350,7 +397,7 @@ pub fn Engine.step_ms(mut eng: Engine, dt_ms: u32) -> () {
 
 /// Renders the current GameState into `eng.fb.rgba` (320x200 RGBA8888).
 pub fn Engine.render(mut eng: Engine) -> () {
-    let scene = build_render_scene(eng.bsp, eng.game)
+    let scene = build_render_scene_with_models(eng.bsp, eng.game, eng.models)
     render_frame(eng.bsp, eng.assets, eng.models, scene, mut eng.scratch, mut eng.fb)
 }
 
@@ -394,6 +441,7 @@ pub fn Engine.status(eng: Engine) -> EngineStatus {
         shells: p.shells
         nails: p.nails
         rockets: p.rockets
+        cells: p.cells
         weapon: p.weapon.current
         owned_weapons: p.owned_weapons
         kills: eng.game.kills

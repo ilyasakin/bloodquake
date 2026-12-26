@@ -689,3 +689,237 @@ pub fn build_demo_item_mdl(kind: u8) -> MdlModel {
     frames.push(make_frame_with_offset("idle0", base_verts, vec3(0.0, 0.0, 0.0), 0.0))
     finalize_mdl(name, 32, 32, move skin, move stverts, move tris, move frames, 16.0)
 }
+
+/// Procedural fallback animated flame (`progs/flame.mdl` / `progs/flame2.mdl`),
+/// with 2 frame groups: group 0 = small flame (4 frames), group 1 = large flame (4 frames).
+pub fn build_demo_flame_mdl() -> MdlModel {
+    let base_verts: Vec<MdlVert> = []
+    let stverts: Vec<MdlStVert> = []
+    let tris: Vec<MdlTri> = []
+    // Core flame column + bright tip
+    append_box_mesh(mut base_verts, mut stverts, mut tris, -4.0, -4.0, 0.0, 4.0, 4.0, 12.0, 2, 14, 30, 30)
+    append_box_mesh(mut base_verts, mut stverts, mut tris, -2.5, -2.5, 10.0, 2.5, 2.5, 20.0, 4, 2, 28, 16)
+
+    let large_verts: Vec<MdlVert> = []
+    for v in base_verts {
+        large_verts.push(MdlVert {
+            pos: vec3(v.pos.x * 1.45, v.pos.y * 1.45, v.pos.z * 1.55)
+            normal_idx: v.normal_idx
+        })
+    }
+
+    let frames: Vec<MdlFrame> = []
+    // Group 0: small flame (4 subframes)
+    frames.push(make_frame_with_offset("flame0", base_verts, vec3(0.0, 0.0, 0.0), 0.0))
+    frames.push(make_frame_with_offset("flame1", base_verts, vec3(0.4, -0.3, 1.2), 0.05))
+    frames.push(make_frame_with_offset("flame2", base_verts, vec3(-0.3, 0.4, 0.6), -0.05))
+    frames.push(make_frame_with_offset("flame3", base_verts, vec3(0.2, 0.2, 1.6), 0.03))
+    // Group 1: large flame (4 subframes)
+    frames.push(make_frame_with_offset("flameb0", large_verts, vec3(0.0, 0.0, 0.0), 0.0))
+    frames.push(make_frame_with_offset("flameb1", large_verts, vec3(0.6, -0.5, 2.0), 0.06))
+    frames.push(make_frame_with_offset("flameb2", large_verts, vec3(-0.5, 0.6, 1.0), -0.06))
+    frames.push(make_frame_with_offset("flameb3", large_verts, vec3(0.3, 0.3, 2.4), 0.04))
+
+    // Bright Quake fullbright fire palette indices (yellow/orange/red)
+    let skin = build_solid_skin(32, 32, 251, 240, 232, 246)
+    let skins: Vec<Vec<u8>> = []
+    skins.push(move skin)
+    MdlModel {
+        name: "progs/flame.mdl"
+        skin_width: 32
+        skin_height: 32
+        skins
+        stverts
+        tris
+        frames
+        frame_group_start: [0, 4]
+        frame_group_len: [4, 4]
+        bounding_radius: 24.0
+        flags: 0
+    }
+}
+
+/// Procedural fallback exploding hazard barrel (`maps/b_explob.bsp`, `[1..31] x [1..31] x [1..63]`).
+pub fn build_demo_explobox_mdl() -> MdlModel {
+    let base_verts: Vec<MdlVert> = []
+    let stverts: Vec<MdlStVert> = []
+    let tris: Vec<MdlTri> = []
+    append_box_mesh(mut base_verts, mut stverts, mut tris, 1.0, 1.0, 1.0, 31.0, 31.0, 63.0, 2, 2, 30, 30)
+    let frames: Vec<MdlFrame> = []
+    frames.push(make_frame_with_offset("box0", base_verts, vec3_zero(), 0.0))
+    let skin = build_solid_skin(32, 32, 236, 46, 36, 232)
+    finalize_mdl("maps/b_explob.bsp", 32, 32, move skin, move stverts, move tris, move frames, 38.0)
+}
+
+priv fn closest_mdl_normal_idx(n: Vec3) -> u8 {
+    let best_idx: u8 = 0
+    let best_dot: f64 = -2.0
+    for k in 0..162 {
+        let ku = k.to_u8()
+        let d = mdl_normal(ku).dot(n)
+        if d > best_dot {
+            best_dot = d
+            best_idx = ku
+        }
+    }
+    best_idx
+}
+
+/// Converts a 6-face Quake 1 BSP29 item/explobox (`maps/b_*.bsp`) into a textured `MdlModel`
+/// preserving exact corner-aligned geometry and real `pak0.pak` miptex skin textures.
+pub fn bsp_box_to_mdl(bsp: BspMap) -> Option<MdlModel> {
+    if bsp.models.is_empty() || bsp.faces.is_empty() || bsp.textures.is_empty() {
+        return .None
+    }
+    let m0 = bsp.models[0]
+    let f_start = m0.first_face.to_u64()
+    let f_count_raw = m0.num_faces.to_u64()
+    let f_count = if f_count_raw > 16 { 16 } else { f_count_raw }
+    if f_count == 0 || f_start + f_count > bsp.faces.len() {
+        return .None
+    }
+
+    let tile_w: u64 = 32
+    let tile_h: u64 = 64
+    let skin_w: u64 = f_count * tile_w
+    let skin_h: u64 = tile_h
+    let skin = Vec.filled<u8>(skin_w * skin_h, 0)
+
+    let verts: Vec<MdlVert> = []
+    let stverts: Vec<MdlStVert> = []
+    let tris: Vec<MdlTri> = []
+    let min_x: f64 = 100000.0
+    let min_y: f64 = 100000.0
+    let min_z: f64 = 100000.0
+    let max_x: f64 = -100000.0
+    let max_y: f64 = -100000.0
+    let max_z: f64 = -100000.0
+
+    for fi in 0..f_count {
+        let face = bsp.faces[f_start + fi]
+        let ne = face.num_edges.to_u64()
+        let fe = face.first_edge.to_u64()
+        if ne < 3 || fe + ne > bsp.surfedges.len() {
+            continue
+        }
+        let ti_idx = face.texinfo_idx.to_u64()
+        if ti_idx >= bsp.texinfos.len() {
+            continue
+        }
+        let ti = bsp.texinfos[ti_idx]
+        if ti.miptex < 0 || ti.miptex.to_u64() >= bsp.textures.len() {
+            continue
+        }
+        let tex = bsp.textures[ti.miptex.to_u64()]
+        if tex.width == 0 || tex.height == 0 {
+            continue
+        }
+
+        // Gather polygon vertices
+        let pts: Vec<Vec3> = Vec.with_capacity<Vec3>(ne)
+        let s_vals: Vec<f64> = Vec.with_capacity<f64>(ne)
+        let t_vals: Vec<f64> = Vec.with_capacity<f64>(ne)
+        let min_s: f64 = 1000000.0
+        let max_s: f64 = -1000000.0
+        let min_t: f64 = 1000000.0
+        let max_t: f64 = -1000000.0
+
+        for k in 0..ne {
+            let se = bsp.surfedges[fe + k]
+            let v_idx: u64 = if se >= 0 {
+                let ei = se.to_u64()
+                if ei < bsp.edges.len() { bsp.edges[ei].v0.to_u64() } else { 0 }
+            } else {
+                let ei = (-se).to_u64()
+                if ei < bsp.edges.len() { bsp.edges[ei].v1.to_u64() } else { 0 }
+            }
+            if v_idx >= bsp.vertices.len() {
+                continue
+            }
+            let p = bsp.vertices[v_idx]
+            let sv = p.dot(ti.s_axis) + ti.s_offset
+            let tv = p.dot(ti.t_axis) + ti.t_offset
+            min_s = min_f64(min_s, sv)
+            max_s = max_f64(max_s, sv)
+            min_t = min_f64(min_t, tv)
+            max_t = max_f64(max_t, tv)
+            min_x = min_f64(min_x, p.x)
+            min_y = min_f64(min_y, p.y)
+            min_z = min_f64(min_z, p.z)
+            max_x = max_f64(max_x, p.x)
+            max_y = max_f64(max_y, p.y)
+            max_z = max_f64(max_z, p.z)
+            pts.push(p)
+            s_vals.push(sv)
+            t_vals.push(tv)
+        }
+        if pts.len() < 3 {
+            continue
+        }
+
+        let ds = max_f64(max_s - min_s, 1.0)
+        let dt = max_f64(max_t - min_t, 1.0)
+        let tw_i = tex.width.to_i64()
+        let th_i = tex.height.to_i64()
+        let tw_u = tex.width.to_u64()
+        let tile_x0 = fi * tile_w
+
+        // Sample miptex face into its dedicated 32x64 tile in the skin atlas
+        for py in 0..tile_h {
+            let world_t = min_t + (py.to_f64() + 0.5) * dt / tile_h.to_f64()
+            let ty_i = ((floor_i64(world_t) % th_i) + th_i) % th_i
+            let src_row = tex.mip0_off + ty_i.to_u64() * tw_u
+            let dst_row = py * skin_w + tile_x0
+            for px in 0..tile_w {
+                let world_s = min_s + (px.to_f64() + 0.5) * ds / tile_w.to_f64()
+                let tx_i = ((floor_i64(world_s) % tw_i) + tw_i) % tw_i
+                let src_idx = src_row + tx_i.to_u64()
+                if src_idx < tex.pixels.len() {
+                    skin[dst_row + px] = tex.pixels[src_idx]
+                }
+            }
+        }
+
+        let n = if face.plane_idx.to_u64() < bsp.planes.len() {
+            let pn = bsp.planes[face.plane_idx.to_u64()].normal
+            if face.side != 0 { pn.neg() } else { pn }
+        } else {
+            vec3(0.0, 0.0, 1.0)
+        }
+        let nidx = closest_mdl_normal_idx(n)
+
+        let base = verts.len().to_u16()
+        for k in 0..pts.len() {
+            verts.push(MdlVert { pos: pts[k], normal_idx: nidx })
+            let u_local = clamp_i64(floor_i64((s_vals[k] - min_s) / ds * (tile_w - 1).to_f64() + 0.5), 0, (tile_w - 1).to_i64())
+            let v_local = clamp_i64(floor_i64((t_vals[k] - min_t) / dt * (tile_h - 1).to_f64() + 0.5), 0, (tile_h - 1).to_i64())
+            stverts.push(MdlStVert {
+                onseam: false
+                s: (tile_x0.to_i64() + u_local).to_i32()
+                t: v_local.to_i32()
+            })
+        }
+        for k in 1..(pts.len() - 1) {
+            tris.push(MdlTri {
+                faces_front: true
+                v0: base
+                v1: base + k.to_u16()
+                v2: base + (k + 1).to_u16()
+            })
+        }
+    }
+
+    if verts.is_empty() || tris.is_empty() {
+        return .None
+    }
+
+    let rad = vec3(max_x - min_x, max_y - min_y, max_z - min_z).len() * 0.5
+    let frames: Vec<MdlFrame> = []
+    frames.push(MdlFrame {
+        name: "box0"
+        bbox_min: vec3(min_x, min_y, min_z)
+        bbox_max: vec3(max_x, max_y, max_z)
+        verts
+    })
+    .Some(finalize_mdl(bsp.name, skin_w.to_u32(), skin_h.to_u32(), move skin, move stverts, move tris, move frames, max_f64(rad, 16.0)))
+}

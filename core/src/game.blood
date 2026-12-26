@@ -18,12 +18,15 @@ pub const BTN_TURN_RIGHT: u32 = 512
 pub const BTN_LOOK_UP: u32 = 1024
 pub const BTN_LOOK_DOWN: u32 = 2048
 
-// Weapon slots (1..5; owned_weapons bitmask uses 1 << slot)
+// Weapon slots (1..8; owned_weapons bitmask uses 1 << slot)
 pub const WPN_AXE: u8 = 1
 pub const WPN_SHOTGUN: u8 = 2
 pub const WPN_SUPER_SHOTGUN: u8 = 3
 pub const WPN_NAILGUN: u8 = 4
-pub const WPN_ROCKET_LAUNCHER: u8 = 5
+pub const WPN_SUPER_NAILGUN: u8 = 5
+pub const WPN_GRENADE_LAUNCHER: u8 = 6
+pub const WPN_ROCKET_LAUNCHER: u8 = 7
+pub const WPN_LIGHTNING: u8 = 8
 
 // Items / keys / powerups bitmask (matches HudState.items_mask)
 pub const ITEM_KEY_SILVER: u32 = 1
@@ -79,9 +82,32 @@ pub const MDL_SUIT: i32 = 27
 pub const MDL_GRENADE: i32 = 28
 pub const MDL_SIGIL: i32 = 29
 pub const MDL_BOSS: i32 = 30
-pub const MDL_COUNT: u64 = 31
+pub const MDL_V_NAIL2: i32 = 31
+pub const MDL_V_ROCK2: i32 = 32
+pub const MDL_V_LIGHT: i32 = 33
+pub const MDL_G_NAIL2: i32 = 34
+pub const MDL_G_ROCK2: i32 = 35
+pub const MDL_G_LIGHT: i32 = 36
+pub const MDL_S_SPIKE: i32 = 37
+pub const MDL_W_SPIKE: i32 = 38
+pub const MDL_ZOM_GIB: i32 = 39
+pub const MDL_LAVABALL: i32 = 40
+pub const MDL_FLAME: i32 = 41
+pub const MDL_FLAME2: i32 = 42
+pub const MDL_B_BH10: i32 = 43
+pub const MDL_B_BH100: i32 = 44
+pub const MDL_B_SHELL1: i32 = 45
+pub const MDL_B_NAIL0: i32 = 46
+pub const MDL_B_NAIL1: i32 = 47
+pub const MDL_B_ROCK0: i32 = 48
+pub const MDL_B_ROCK1: i32 = 49
+pub const MDL_B_BATT0: i32 = 50
+pub const MDL_B_BATT1: i32 = 51
+pub const MDL_B_EXPLOB: i32 = 52
+pub const MDL_FISH: i32 = 53
+pub const MDL_COUNT: u64 = 54
 
-// SFX event IDs (1..33, exact mapping to Shareware pak0.pak sound/*.wav)
+// SFX event IDs (1..80, exact mapping to Shareware pak0.pak sound/*.wav)
 pub const SFX_AXE_SWING: u16 = 1
 pub const SFX_SHOTGUN: u16 = 2
 pub const SFX_SUPER_SHOTGUN: u16 = 3
@@ -115,6 +141,53 @@ pub const SFX_SECRET: u16 = 30
 pub const SFX_KEY_PICKUP: u16 = 31
 pub const SFX_DOOR_LOCKED: u16 = 32
 pub const SFX_POWERUP: u16 = 33
+pub const SFX_SUPER_NAIL: u16 = 34
+pub const SFX_GRENADE_FIRE: u16 = 35
+pub const SFX_GRENADE_BOUNCE: u16 = 36
+pub const SFX_LIGHTNING_START: u16 = 37
+pub const SFX_LIGHTNING_HIT: u16 = 38
+pub const SFX_AXE_HIT_WALL: u16 = 39
+pub const SFX_RICOCHET: u16 = 40
+pub const SFX_LAND_HARD: u16 = 41
+pub const SFX_WATER_OUT: u16 = 42
+pub const SFX_WATER_JUMP: u16 = 43
+pub const SFX_LAVA_IN: u16 = 44
+pub const SFX_DROWN: u16 = 45
+pub const SFX_GASP: u16 = 46
+pub const SFX_GIB: u16 = 47
+pub const SFX_DOG_ATK: u16 = 48
+pub const SFX_DOG_PAIN: u16 = 49
+pub const SFX_DOG_DEATH: u16 = 50
+pub const SFX_OGRE_SAW: u16 = 51
+pub const SFX_OGRE_PAIN: u16 = 52
+pub const SFX_OGRE_DEATH: u16 = 53
+pub const SFX_KNIGHT_ATK: u16 = 54
+pub const SFX_KNIGHT_PAIN: u16 = 55
+pub const SFX_KNIGHT_DEATH: u16 = 56
+pub const SFX_ZOMBIE_ATK: u16 = 57
+pub const SFX_ZOMBIE_HIT: u16 = 58
+pub const SFX_ZOMBIE_PAIN: u16 = 59
+pub const SFX_ZOMBIE_FALL: u16 = 60
+pub const SFX_ZOMBIE_GIB: u16 = 61
+pub const SFX_DEMON_JUMP: u16 = 62
+pub const SFX_DEMON_ATK: u16 = 63
+pub const SFX_DEMON_PAIN: u16 = 64
+pub const SFX_DEMON_DEATH: u16 = 65
+pub const SFX_WIZ_SIGHT: u16 = 66
+pub const SFX_WIZ_ATK: u16 = 67
+pub const SFX_WIZ_PAIN: u16 = 68
+pub const SFX_WIZ_DEATH: u16 = 69
+pub const SFX_SHAM_SIGHT: u16 = 70
+pub const SFX_SHAM_MELEE: u16 = 71
+pub const SFX_SHAM_SMACK: u16 = 72
+pub const SFX_SHAM_CHARGE: u16 = 73
+pub const SFX_SHAM_BOOM: u16 = 74
+pub const SFX_SHAM_PAIN: u16 = 75
+pub const SFX_SHAM_DEATH: u16 = 76
+pub const SFX_BOSS_SIGHT: u16 = 77
+pub const SFX_BOSS_THROW: u16 = 78
+pub const SFX_BOSS_PAIN: u16 = 79
+pub const SFX_BOSS_DEATH: u16 = 80
 
 // Authentic Quake 1 movement & physics constants
 pub const SV_GRAVITY: f64 = 800.0
@@ -175,6 +248,10 @@ pub const PICKUP_INVULN: u8 = 16
 pub const PICKUP_INVIS: u8 = 17
 pub const PICKUP_SUIT: u8 = 18
 pub const PICKUP_SIGIL: u8 = 19
+pub const PICKUP_WPN_SNG: u8 = 20
+pub const PICKUP_WPN_GL: u8 = 21
+pub const PICKUP_WPN_LG: u8 = 22
+pub const PICKUP_BACKPACK_ROCKETS: u8 = 23
 
 // Monster kinds
 pub const MON_ARMY: u8 = 1
@@ -194,16 +271,22 @@ pub const AI_CHASE: u8 = 1
 pub const AI_ATTACK: u8 = 2
 pub const AI_PAIN: u8 = 3
 pub const AI_DEAD: u8 = 4
+pub const AI_KNOCKDOWN: u8 = 5
 
 // Projectile kinds
 pub const PROJ_NAIL: u8 = 1
 pub const PROJ_ROCKET: u8 = 2
 pub const PROJ_ENEMY_SPIKE: u8 = 3
 pub const PROJ_ENEMY_GRENADE: u8 = 4
+pub const PROJ_SUPER_NAIL: u8 = 5
+pub const PROJ_GRENADE: u8 = 6
+pub const PROJ_WIZ_SPIKE: u8 = 7
+pub const PROJ_ZOM_GIB: u8 = 8
+pub const PROJ_LAVABALL: u8 = 9
 
 pub const SFX_RING_CAP: u64 = 64
 
-/// Maps an SFX ID (1..29) to its Quake 1 pak0.pak WAV path (relative to `sound/`).
+/// Maps an SFX ID (1..80) to its Quake 1 pak0.pak WAV path (relative to `sound/`).
 pub fn sfx_path(id: u16) -> str {
     if id == SFX_AXE_SWING { "weapons/ax1.wav" }
     else if id == SFX_SHOTGUN { "weapons/guncock.wav" }
@@ -238,6 +321,53 @@ pub fn sfx_path(id: u16) -> str {
     else if id == SFX_KEY_PICKUP { "misc/medkey.wav" }
     else if id == SFX_DOOR_LOCKED { "doors/medtry.wav" }
     else if id == SFX_POWERUP { "items/damage.wav" }
+    else if id == SFX_SUPER_NAIL { "weapons/spike2.wav" }
+    else if id == SFX_GRENADE_FIRE { "weapons/grenade.wav" }
+    else if id == SFX_GRENADE_BOUNCE { "weapons/bounce.wav" }
+    else if id == SFX_LIGHTNING_START { "weapons/lstart.wav" }
+    else if id == SFX_LIGHTNING_HIT { "weapons/lhit.wav" }
+    else if id == SFX_AXE_HIT_WALL { "player/axhit2.wav" }
+    else if id == SFX_RICOCHET { "weapons/ric1.wav" }
+    else if id == SFX_LAND_HARD { "player/land2.wav" }
+    else if id == SFX_WATER_OUT { "misc/outwater.wav" }
+    else if id == SFX_WATER_JUMP { "player/h2ojump.wav" }
+    else if id == SFX_LAVA_IN { "player/inlava.wav" }
+    else if id == SFX_DROWN { "player/drown1.wav" }
+    else if id == SFX_GASP { "player/gasp1.wav" }
+    else if id == SFX_GIB { "player/udeath.wav" }
+    else if id == SFX_DOG_ATK { "dog/dattack1.wav" }
+    else if id == SFX_DOG_PAIN { "dog/dpain1.wav" }
+    else if id == SFX_DOG_DEATH { "dog/ddeath.wav" }
+    else if id == SFX_OGRE_SAW { "ogre/ogsawatk.wav" }
+    else if id == SFX_OGRE_PAIN { "ogre/ogpain1.wav" }
+    else if id == SFX_OGRE_DEATH { "ogre/ogdth.wav" }
+    else if id == SFX_KNIGHT_ATK { "knight/sword1.wav" }
+    else if id == SFX_KNIGHT_PAIN { "knight/khurt.wav" }
+    else if id == SFX_KNIGHT_DEATH { "knight/kdeath.wav" }
+    else if id == SFX_ZOMBIE_ATK { "zombie/z_shot1.wav" }
+    else if id == SFX_ZOMBIE_HIT { "zombie/z_hit.wav" }
+    else if id == SFX_ZOMBIE_PAIN { "zombie/z_pain.wav" }
+    else if id == SFX_ZOMBIE_FALL { "zombie/z_fall.wav" }
+    else if id == SFX_ZOMBIE_GIB { "zombie/z_gib.wav" }
+    else if id == SFX_DEMON_JUMP { "demon/djump.wav" }
+    else if id == SFX_DEMON_ATK { "demon/dhit2.wav" }
+    else if id == SFX_DEMON_PAIN { "demon/dpain1.wav" }
+    else if id == SFX_DEMON_DEATH { "demon/ddeath.wav" }
+    else if id == SFX_WIZ_SIGHT { "wizard/wsight.wav" }
+    else if id == SFX_WIZ_ATK { "wizard/wattack.wav" }
+    else if id == SFX_WIZ_PAIN { "wizard/wpain.wav" }
+    else if id == SFX_WIZ_DEATH { "wizard/wdeath.wav" }
+    else if id == SFX_SHAM_SIGHT { "shambler/ssight.wav" }
+    else if id == SFX_SHAM_MELEE { "shambler/melee1.wav" }
+    else if id == SFX_SHAM_SMACK { "shambler/smack.wav" }
+    else if id == SFX_SHAM_CHARGE { "shambler/sattck1.wav" }
+    else if id == SFX_SHAM_BOOM { "shambler/sboom.wav" }
+    else if id == SFX_SHAM_PAIN { "shambler/shurt2.wav" }
+    else if id == SFX_SHAM_DEATH { "shambler/sdeath.wav" }
+    else if id == SFX_BOSS_SIGHT { "boss1/sight1.wav" }
+    else if id == SFX_BOSS_THROW { "boss1/throw.wav" }
+    else if id == SFX_BOSS_PAIN { "boss1/pain.wav" }
+    else if id == SFX_BOSS_DEATH { "boss1/death.wav" }
     else { "" }
 }
 
@@ -391,6 +521,10 @@ pub struct WeaponState {
     pub cooldown: f64
     pub anim_timer: f64
     pub anim_frame: u64
+    pub anim_end: u64
+    pub anim_loop: bool
+    pub axe_swing: u8
+    pub axe_hit_pending: bool
     pub muzzle_flash: f64
     pub kick_pitch: f64
     pub nail_side: i32
@@ -403,6 +537,10 @@ pub fn WeaponState.new() -> WeaponState {
         cooldown: 0.0
         anim_timer: 0.0
         anim_frame: 0
+        anim_end: 0
+        anim_loop: false
+        axe_swing: 0
+        axe_hit_pending: false
         muzzle_flash: 0.0
         kick_pitch: 0.0
         nail_side: 1
@@ -416,9 +554,14 @@ pub struct Player {
     pub pitch: f64
     pub on_ground: bool
     pub ground_brush_idx: i32
+    pub jump_flag: f64
     pub waterlevel: u8
     pub watertype: i32
     pub eye_contents: i32
+    pub air_finished: f64
+    pub drown_dmg: i32
+    pub drown_timer: f64
+    pub megahealth_timer: f64
     pub view_offset: f64
     pub step_smooth: f64
     pub bob_phase: f64
@@ -527,6 +670,15 @@ pub struct ExploBox {
     pub active: bool
 }
 
+@derive(Copy)
+pub struct WorldProp {
+    pub origin: Vec3
+    pub yaw: f64
+    pub model_id: i32
+    pub frame: u64
+    pub fullbright: bool
+}
+
 pub struct WorldItem {
     pub kind: u8
     pub origin: Vec3
@@ -537,6 +689,7 @@ pub struct WorldItem {
     pub model_id: i32
     pub skin: u64
     pub fallback_kind: u8
+    pub is_bsp_box: bool = false
     pub target: str = ""
     pub killtarget: str = ""
     pub message: str = ""
@@ -557,6 +710,18 @@ pub struct Monster {
     pub attack_cd: f64
     pub anim_time: f64
     pub frame: u64
+    pub anim_start: u64 = 0
+    pub anim_end: u64 = 0
+    pub anim_frame_timer: f64 = 0.0
+    pub anim_loop: bool = true
+    pub attack_sub: u8 = 0
+    pub pain_cd: f64 = 0.0
+    pub muzzle_flash: f64 = 0.0
+    pub spawnflags: i32 = 0
+    pub down_timer: f64 = 0.0
+    pub leap_active: bool = false
+    pub dropped_item: bool = false
+    pub did_fire: u8 = 0
     pub speed: f64
     pub solid: bool
     pub shootable: bool
@@ -589,9 +754,11 @@ pub struct GameState {
     pub path_corners: Vec<PathCorner>
     pub delayed: Vec<DelayedTrigger>
     pub barrels: Vec<ExploBox>
+    pub props: Vec<WorldProp>
     pub items: Vec<WorldItem>
     pub monsters: Vec<Monster>
     pub projectiles: Vec<Projectile>
+    pub effects: Vec<RenderEffect>
     pub sfx: SfxRing
     pub rng: DetRng
     pub time: f64
@@ -613,8 +780,9 @@ pub struct GameState {
 pub fn weapon_ammo_count(player: Player, slot: u8) -> i32 {
     if slot == WPN_AXE { -1 }
     else if slot == WPN_SHOTGUN || slot == WPN_SUPER_SHOTGUN { player.shells }
-    else if slot == WPN_NAILGUN { player.nails }
-    else if slot == WPN_ROCKET_LAUNCHER { player.rockets }
+    else if slot == WPN_NAILGUN || slot == WPN_SUPER_NAILGUN { player.nails }
+    else if slot == WPN_GRENADE_LAUNCHER || slot == WPN_ROCKET_LAUNCHER { player.rockets }
+    else if slot == WPN_LIGHTNING { player.cells }
     else { 0 }
 }
 
@@ -630,15 +798,21 @@ pub fn weapon_model_id(slot: u8) -> i32 {
     else if slot == WPN_SHOTGUN { MDL_V_SHOT }
     else if slot == WPN_SUPER_SHOTGUN { MDL_V_SHOT2 }
     else if slot == WPN_NAILGUN { MDL_V_NAIL }
-    else if slot == WPN_ROCKET_LAUNCHER { MDL_V_ROCK }
+    else if slot == WPN_SUPER_NAILGUN { MDL_V_NAIL2 }
+    else if slot == WPN_GRENADE_LAUNCHER { MDL_V_ROCK }
+    else if slot == WPN_ROCKET_LAUNCHER { MDL_V_ROCK2 }
+    else if slot == WPN_LIGHTNING { MDL_V_LIGHT }
     else { MDL_V_SHOT }
 }
 
 priv fn pick_best_weapon(player: Player) -> u8 {
-    if (player.owned_weapons & (1 << 5)) != 0 && player.rockets > 0 { return WPN_ROCKET_LAUNCHER }
+    if player.waterlevel <= 1 && (player.owned_weapons & (1 << 8)) != 0 && player.cells > 0 { return WPN_LIGHTNING }
+    if (player.owned_weapons & (1 << 5)) != 0 && player.nails >= 2 { return WPN_SUPER_NAILGUN }
+    if (player.owned_weapons & (1 << 3)) != 0 && player.shells >= 2 { return WPN_SUPER_SHOTGUN }
     if (player.owned_weapons & (1 << 4)) != 0 && player.nails > 0 { return WPN_NAILGUN }
-    if (player.owned_weapons & (1 << 3)) != 0 && player.shells > 0 { return WPN_SUPER_SHOTGUN }
     if (player.owned_weapons & (1 << 2)) != 0 && player.shells > 0 { return WPN_SHOTGUN }
+    if (player.owned_weapons & (1 << 7)) != 0 && player.rockets > 0 { return WPN_ROCKET_LAUNCHER }
+    if (player.owned_weapons & (1 << 6)) != 0 && player.rockets > 0 { return WPN_GRENADE_LAUNCHER }
     WPN_AXE
 }
 
@@ -661,9 +835,14 @@ priv fn default_player(origin: Vec3, yaw: f64) -> Player {
         pitch: 0.0
         on_ground: false
         ground_brush_idx: -1
+        jump_flag: 0.0
         waterlevel: 0
         watertype: CONTENTS_EMPTY
         eye_contents: CONTENTS_EMPTY
+        air_finished: 12.0
+        drown_dmg: 2
+        drown_timer: 0.0
+        megahealth_timer: 0.0
         view_offset: PLAYER_VIEW_OFFSET
         step_smooth: 0.0
         bob_phase: 0.0
@@ -691,78 +870,130 @@ priv fn default_player(origin: Vec3, yaw: f64) -> Player {
     }
 }
 
-priv fn make_monster(kind: u8, origin: Vec3, yaw: f64) -> Monster {
+priv fn monster_stand_range(kind: u8, spawnflags: i32) -> (u64, u64) {
+    if kind == MON_ARMY { (0, 7) }
+    else if kind == MON_DOG { (69, 77) }
+    else if kind == MON_OGRE { (0, 8) }
+    else if kind == MON_KNIGHT { (0, 8) }
+    else if kind == MON_ZOMBIE {
+        if (spawnflags & 1) != 0 { (192, 197) } else { (0, 14) }
+    }
+    else if kind == MON_DEMON { (0, 12) }
+    else if kind == MON_WIZARD { (0, 7) }
+    else if kind == MON_SHAMBLER { (0, 16) }
+    else if kind == MON_BOSS { (17, 47) }
+    else { (0, 7) }
+}
+
+priv fn monster_run_range(kind: u8) -> (u64, u64) {
+    if kind == MON_ARMY { (73, 80) }
+    else if kind == MON_DOG { (48, 59) }
+    else if kind == MON_OGRE { (25, 32) }
+    else if kind == MON_KNIGHT { (9, 16) }
+    else if kind == MON_ZOMBIE { (34, 51) }
+    else if kind == MON_DEMON { (21, 26) }
+    else if kind == MON_WIZARD { (15, 28) }
+    else if kind == MON_SHAMBLER { (29, 34) }
+    else if kind == MON_BOSS { (17, 47) }
+    else { (0, 7) }
+}
+
+priv fn set_monster_anim(mut m: Monster, start: u64, end: u64, looping: bool) -> () {
+    m.anim_start = start
+    m.anim_end = end
+    m.frame = start
+    m.anim_frame_timer = 0.0
+    m.anim_loop = looping
+}
+
+priv fn make_monster_opts(kind: u8, origin: Vec3, yaw: f64, spawnflags: i32) -> Monster {
+    let (s0, s1) = monster_stand_range(kind, spawnflags)
     if kind == MON_ARMY {
         Monster {
             kind, origin, vel: vec3_zero(), yaw, radius: 16.0, height: 56.0,
-            hp: 30, max_hp: 30, state: AI_IDLE, state_timer: 0.0, attack_cd: 0.8,
-            anim_time: 0.0, frame: 0, speed: 110.0, solid: true, shootable: true,
+            hp: 30, max_hp: 30, state: AI_IDLE, state_timer: 0.0, attack_cd: 0.5,
+            anim_time: 0.0, frame: s0, anim_start: s0, anim_end: s1, anim_loop: true,
+            spawnflags, speed: 109.0, solid: true, shootable: true,
             active: true, model_id: MDL_SOLDIER, strafe_dir: 1.0
         }
     } else if kind == MON_DOG {
         Monster {
-            kind, origin, vel: vec3_zero(), yaw, radius: 24.0, height: 36.0,
-            hp: 25, max_hp: 25, state: AI_IDLE, state_timer: 0.0, attack_cd: 0.5,
-            anim_time: 0.0, frame: 0, speed: 195.0, solid: true, shootable: true,
+            kind, origin, vel: vec3_zero(), yaw, radius: 24.0, height: 40.0,
+            hp: 25, max_hp: 25, state: AI_IDLE, state_timer: 0.0, attack_cd: 0.3,
+            anim_time: 0.0, frame: s0, anim_start: s0, anim_end: s1, anim_loop: true,
+            spawnflags, speed: 280.0, solid: true, shootable: true,
             active: true, model_id: MDL_DOG, strafe_dir: 1.0
         }
     } else if kind == MON_OGRE {
         Monster {
             kind, origin, vel: vec3_zero(), yaw, radius: 28.0, height: 64.0,
-            hp: 200, max_hp: 200, state: AI_IDLE, state_timer: 0.0, attack_cd: 1.2,
-            anim_time: 0.0, frame: 0, speed: 115.0, solid: true, shootable: true,
+            hp: 200, max_hp: 200, state: AI_IDLE, state_timer: 0.0, attack_cd: 0.8,
+            anim_time: 0.0, frame: s0, anim_start: s0, anim_end: s1, anim_loop: true,
+            spawnflags, speed: 135.0, solid: true, shootable: true,
             active: true, model_id: MDL_OGRE, strafe_dir: -1.0
         }
     } else if kind == MON_KNIGHT {
         Monster {
             kind, origin, vel: vec3_zero(), yaw, radius: 16.0, height: 56.0,
-            hp: 75, max_hp: 75, state: AI_IDLE, state_timer: 0.0, attack_cd: 0.7,
-            anim_time: 0.0, frame: 0, speed: 155.0, solid: true, shootable: true,
+            hp: 75, max_hp: 75, state: AI_IDLE, state_timer: 0.0, attack_cd: 0.4,
+            anim_time: 0.0, frame: s0, anim_start: s0, anim_end: s1, anim_loop: true,
+            spawnflags, speed: 140.0, solid: true, shootable: true,
             active: true, model_id: MDL_KNIGHT, strafe_dir: 1.0
         }
     } else if kind == MON_ZOMBIE {
+        let is_cruc = (spawnflags & 1) != 0
         Monster {
             kind, origin, vel: vec3_zero(), yaw, radius: 16.0, height: 56.0,
-            hp: 60, max_hp: 60, state: AI_IDLE, state_timer: 0.0, attack_cd: 1.4,
-            anim_time: 0.0, frame: 0, speed: 75.0, solid: true, shootable: true,
+            hp: 60, max_hp: 60, state: AI_IDLE, state_timer: 0.0, attack_cd: 1.0,
+            anim_time: 0.0, frame: s0, anim_start: s0, anim_end: s1, anim_loop: true,
+            spawnflags, speed: if is_cruc { 0.0 } else { 32.0 }, solid: !is_cruc, shootable: !is_cruc,
             active: true, model_id: MDL_ZOMBIE, strafe_dir: 1.0
         }
     } else if kind == MON_DEMON {
         Monster {
             kind, origin, vel: vec3_zero(), yaw, radius: 28.0, height: 64.0,
-            hp: 300, max_hp: 300, state: AI_IDLE, state_timer: 0.0, attack_cd: 0.8,
-            anim_time: 0.0, frame: 0, speed: 200.0, solid: true, shootable: true,
+            hp: 300, max_hp: 300, state: AI_IDLE, state_timer: 0.0, attack_cd: 0.5,
+            anim_time: 0.0, frame: s0, anim_start: s0, anim_end: s1, anim_loop: true,
+            spawnflags, speed: 230.0, solid: true, shootable: true,
             active: true, model_id: MDL_DEMON, strafe_dir: -1.0
         }
     } else if kind == MON_WIZARD {
         Monster {
             kind, origin, vel: vec3_zero(), yaw, radius: 16.0, height: 56.0,
-            hp: 80, max_hp: 80, state: AI_IDLE, state_timer: 0.0, attack_cd: 1.1,
-            anim_time: 0.0, frame: 0, speed: 140.0, solid: true, shootable: true,
+            hp: 80, max_hp: 80, state: AI_IDLE, state_timer: 0.0, attack_cd: 0.8,
+            anim_time: 0.0, frame: s0, anim_start: s0, anim_end: s1, anim_loop: true,
+            spawnflags, speed: 160.0, solid: true, shootable: true,
             active: true, model_id: MDL_WIZARD, strafe_dir: 1.0
         }
     } else if kind == MON_FISH {
         Monster {
             kind: MON_FISH, origin, vel: vec3_zero(), yaw, radius: 16.0, height: 32.0,
-            hp: 25, max_hp: 25, state: AI_IDLE, state_timer: 0.0, attack_cd: 0.7,
-            anim_time: 0.0, frame: 0, speed: 120.0, solid: true, shootable: true,
-            active: true, model_id: MDL_DOG, strafe_dir: 1.0
+            hp: 25, max_hp: 25, state: AI_IDLE, state_timer: 0.0, attack_cd: 0.5,
+            anim_time: 0.0, frame: s0, anim_start: s0, anim_end: s1, anim_loop: true,
+            spawnflags, speed: 120.0, solid: true, shootable: true,
+            active: true, model_id: MDL_FISH, strafe_dir: 1.0
         }
     } else if kind == MON_BOSS {
         Monster {
             kind: MON_BOSS, origin, vel: vec3_zero(), yaw, radius: 64.0, height: 128.0,
-            hp: 1000, max_hp: 1000, state: AI_IDLE, state_timer: 0.0, attack_cd: 1.5,
-            anim_time: 0.0, frame: 0, speed: 0.0, solid: true, shootable: true,
+            hp: 1000, max_hp: 1000, state: AI_IDLE, state_timer: 0.0, attack_cd: 1.2,
+            anim_time: 0.0, frame: s0, anim_start: s0, anim_end: s1, anim_loop: true,
+            spawnflags, speed: 0.0, solid: true, shootable: true,
             active: true, model_id: MDL_BOSS, strafe_dir: 1.0
         }
     } else {
         Monster {
             kind: MON_SHAMBLER, origin, vel: vec3_zero(), yaw, radius: 32.0, height: 80.0,
-            hp: 600, max_hp: 600, state: AI_IDLE, state_timer: 0.0, attack_cd: 1.3,
-            anim_time: 0.0, frame: 0, speed: 135.0, solid: true, shootable: true,
+            hp: 600, max_hp: 600, state: AI_IDLE, state_timer: 0.0, attack_cd: 0.8,
+            anim_time: 0.0, frame: s0, anim_start: s0, anim_end: s1, anim_loop: true,
+            spawnflags, speed: 200.0, solid: true, shootable: true,
             active: true, model_id: MDL_SHAMBLER, strafe_dir: 1.0
         }
     }
+}
+
+priv fn make_monster(kind: u8, origin: Vec3, yaw: f64) -> Monster {
+    make_monster_opts(kind, origin, yaw, 0)
 }
 
 priv fn drop_to_floor_brushes(bsp: BspMap, brushes: Vec<BrushEntity>, pos: Vec3, hull_idx: u64) -> Vec3 {
@@ -912,6 +1143,7 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
     let counters: Vec<TriggerCounter> = []
     let path_corners: Vec<PathCorner> = []
     let barrels: Vec<ExploBox> = []
+    let props: Vec<WorldProp> = []
     let items: Vec<WorldItem> = []
     let monsters: Vec<Monster> = []
     let total_monsters: u32 = 0
@@ -990,6 +1222,39 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
                 origin: ent.origin
                 hp: 20
                 active: true
+            })
+            continue
+        }
+
+        if cls == "light_torch_small_walltorch" {
+            props.push(WorldProp {
+                origin: ent.origin
+                yaw: 0.0
+                model_id: MDL_FLAME
+                frame: 0
+                fullbright: true
+            })
+            continue
+        }
+
+        if cls == "light_flame_large_yellow" {
+            props.push(WorldProp {
+                origin: ent.origin
+                yaw: 0.0
+                model_id: MDL_FLAME2
+                frame: 1
+                fullbright: true
+            })
+            continue
+        }
+
+        if cls == "light_flame_small_yellow" || cls == "light_flame_small_white" {
+            props.push(WorldProp {
+                origin: ent.origin
+                yaw: 0.0
+                model_id: MDL_FLAME2
+                frame: 0
+                fullbright: true
             })
             continue
         }
@@ -1582,84 +1847,107 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
             }
         }
 
-        // Pickups (preserving target/killtarget/message/delay for SUB_UseTargets on pickup!)
-        let item_pos = vec3(ent.origin.x, ent.origin.y, ent.origin.z + 12.0)
+        // Pickups (authentic b_*.bsp boxes sit corner-aligned at map origin; .mdl items sit at map origin with built-in Z offset)
+        let item_pos = ent.origin
         let item_yaw = wrap_angle(ent.angle * DEG_TO_RAD)
         if cls == "item_health" {
-            let amt = if (ent.spawnflags & 2) != 0 { 100 } else if (ent.spawnflags & 1) != 0 { 15 } else { 25 }
-            items.push(WorldItem { kind: PICKUP_HEALTH, origin: item_pos, yaw: item_yaw, active: true, amount: amt, spawnflags: ent.spawnflags, model_id: MDL_HEALTH, skin: 0, fallback_kind: 1, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            let is_mega = (ent.spawnflags & 2) != 0
+            let is_rot = (ent.spawnflags & 1) != 0
+            let amt = if is_mega { 100 } else if is_rot { 15 } else { 25 }
+            let h_mdl = if is_mega { MDL_B_BH100 } else if is_rot { MDL_B_BH10 } else { MDL_HEALTH }
+            items.push(WorldItem { kind: PICKUP_HEALTH, origin: item_pos, yaw: item_yaw, active: true, amount: amt, spawnflags: ent.spawnflags, model_id: h_mdl, skin: 0, fallback_kind: 1, is_bsp_box: true, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_armor1" {
-            items.push(WorldItem { kind: PICKUP_ARMOR1, origin: item_pos, yaw: item_yaw, active: true, amount: 100, spawnflags: ent.spawnflags, model_id: MDL_ARMOR, skin: 0, fallback_kind: 2, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            items.push(WorldItem { kind: PICKUP_ARMOR1, origin: item_pos, yaw: item_yaw, active: true, amount: 100, spawnflags: ent.spawnflags, model_id: MDL_ARMOR, skin: 0, fallback_kind: 2, is_bsp_box: false, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_armor2" {
-            items.push(WorldItem { kind: PICKUP_ARMOR2, origin: item_pos, yaw: item_yaw, active: true, amount: 150, spawnflags: ent.spawnflags, model_id: MDL_ARMOR, skin: 1, fallback_kind: 2, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            items.push(WorldItem { kind: PICKUP_ARMOR2, origin: item_pos, yaw: item_yaw, active: true, amount: 150, spawnflags: ent.spawnflags, model_id: MDL_ARMOR, skin: 1, fallback_kind: 2, is_bsp_box: false, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_armorinv" {
-            items.push(WorldItem { kind: PICKUP_ARMOR_INV, origin: item_pos, yaw: item_yaw, active: true, amount: 200, spawnflags: ent.spawnflags, model_id: MDL_ARMOR, skin: 2, fallback_kind: 2, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            items.push(WorldItem { kind: PICKUP_ARMOR_INV, origin: item_pos, yaw: item_yaw, active: true, amount: 200, spawnflags: ent.spawnflags, model_id: MDL_ARMOR, skin: 2, fallback_kind: 2, is_bsp_box: false, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_shells" {
-            let amt = if (ent.spawnflags & 1) != 0 { 40 } else { 20 }
-            items.push(WorldItem { kind: PICKUP_SHELLS, origin: item_pos, yaw: item_yaw, active: true, amount: amt, spawnflags: ent.spawnflags, model_id: MDL_AMMO, skin: 0, fallback_kind: 3, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            let big = (ent.spawnflags & 1) != 0
+            let amt = if big { 40 } else { 20 }
+            let m_id = if big { MDL_B_SHELL1 } else { MDL_AMMO }
+            items.push(WorldItem { kind: PICKUP_SHELLS, origin: item_pos, yaw: item_yaw, active: true, amount: amt, spawnflags: ent.spawnflags, model_id: m_id, skin: 0, fallback_kind: 3, is_bsp_box: true, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_spikes" {
-            let amt = if (ent.spawnflags & 1) != 0 { 50 } else { 25 }
-            items.push(WorldItem { kind: PICKUP_SPIKES, origin: item_pos, yaw: item_yaw, active: true, amount: amt, spawnflags: ent.spawnflags, model_id: MDL_AMMO, skin: 0, fallback_kind: 3, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            let big = (ent.spawnflags & 1) != 0
+            let amt = if big { 50 } else { 25 }
+            let m_id = if big { MDL_B_NAIL1 } else { MDL_B_NAIL0 }
+            items.push(WorldItem { kind: PICKUP_SPIKES, origin: item_pos, yaw: item_yaw, active: true, amount: amt, spawnflags: ent.spawnflags, model_id: m_id, skin: 0, fallback_kind: 3, is_bsp_box: true, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_rockets" {
-            let amt = if (ent.spawnflags & 1) != 0 { 10 } else { 5 }
-            items.push(WorldItem { kind: PICKUP_ROCKETS, origin: item_pos, yaw: item_yaw, active: true, amount: amt, spawnflags: ent.spawnflags, model_id: MDL_AMMO, skin: 0, fallback_kind: 3, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            let big = (ent.spawnflags & 1) != 0
+            let amt = if big { 10 } else { 5 }
+            let m_id = if big { MDL_B_ROCK1 } else { MDL_B_ROCK0 }
+            items.push(WorldItem { kind: PICKUP_ROCKETS, origin: item_pos, yaw: item_yaw, active: true, amount: amt, spawnflags: ent.spawnflags, model_id: m_id, skin: 0, fallback_kind: 3, is_bsp_box: true, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_cells" {
-            let amt = if (ent.spawnflags & 1) != 0 { 12 } else { 6 }
-            items.push(WorldItem { kind: PICKUP_CELLS, origin: item_pos, yaw: item_yaw, active: true, amount: amt, spawnflags: ent.spawnflags, model_id: MDL_AMMO, skin: 0, fallback_kind: 3, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            let big = (ent.spawnflags & 1) != 0
+            let amt = if big { 12 } else { 6 }
+            let m_id = if big { MDL_B_BATT1 } else { MDL_B_BATT0 }
+            items.push(WorldItem { kind: PICKUP_CELLS, origin: item_pos, yaw: item_yaw, active: true, amount: amt, spawnflags: ent.spawnflags, model_id: m_id, skin: 0, fallback_kind: 3, is_bsp_box: true, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "weapon_supershotgun" {
-            items.push(WorldItem { kind: PICKUP_WPN_SSG, origin: item_pos, yaw: item_yaw, active: true, amount: 5, spawnflags: ent.spawnflags, model_id: MDL_G_SHOT, skin: 0, fallback_kind: 4, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            items.push(WorldItem { kind: PICKUP_WPN_SSG, origin: item_pos, yaw: item_yaw, active: true, amount: 5, spawnflags: ent.spawnflags, model_id: MDL_G_SHOT, skin: 0, fallback_kind: 4, is_bsp_box: false, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
-        if cls == "weapon_nailgun" || cls == "weapon_supernailgun" {
-            items.push(WorldItem { kind: PICKUP_WPN_NG, origin: item_pos, yaw: item_yaw, active: true, amount: 30, spawnflags: ent.spawnflags, model_id: MDL_G_NAIL, skin: 0, fallback_kind: 4, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+        if cls == "weapon_nailgun" {
+            items.push(WorldItem { kind: PICKUP_WPN_NG, origin: item_pos, yaw: item_yaw, active: true, amount: 30, spawnflags: ent.spawnflags, model_id: MDL_G_NAIL, skin: 0, fallback_kind: 4, is_bsp_box: false, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
-        if cls == "weapon_rocketlauncher" || cls == "weapon_grenadelauncher" {
-            items.push(WorldItem { kind: PICKUP_WPN_RL, origin: item_pos, yaw: item_yaw, active: true, amount: 5, spawnflags: ent.spawnflags, model_id: MDL_G_ROCK, skin: 0, fallback_kind: 4, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+        if cls == "weapon_supernailgun" {
+            items.push(WorldItem { kind: PICKUP_WPN_SNG, origin: item_pos, yaw: item_yaw, active: true, amount: 30, spawnflags: ent.spawnflags, model_id: MDL_G_NAIL2, skin: 0, fallback_kind: 4, is_bsp_box: false, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            continue
+        }
+        if cls == "weapon_grenadelauncher" {
+            items.push(WorldItem { kind: PICKUP_WPN_GL, origin: item_pos, yaw: item_yaw, active: true, amount: 5, spawnflags: ent.spawnflags, model_id: MDL_G_ROCK, skin: 0, fallback_kind: 4, is_bsp_box: false, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            continue
+        }
+        if cls == "weapon_rocketlauncher" {
+            items.push(WorldItem { kind: PICKUP_WPN_RL, origin: item_pos, yaw: item_yaw, active: true, amount: 5, spawnflags: ent.spawnflags, model_id: MDL_G_ROCK2, skin: 0, fallback_kind: 4, is_bsp_box: false, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            continue
+        }
+        if cls == "weapon_lightning" {
+            items.push(WorldItem { kind: PICKUP_WPN_LG, origin: item_pos, yaw: item_yaw, active: true, amount: 15, spawnflags: ent.spawnflags, model_id: MDL_G_LIGHT, skin: 0, fallback_kind: 4, is_bsp_box: false, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_key1" {
-            items.push(WorldItem { kind: PICKUP_KEY1, origin: item_pos, yaw: item_yaw, active: true, amount: 1, spawnflags: ent.spawnflags, model_id: MDL_KEY_SILVER, skin: 0, fallback_kind: 5, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            items.push(WorldItem { kind: PICKUP_KEY1, origin: item_pos, yaw: item_yaw, active: true, amount: 1, spawnflags: ent.spawnflags, model_id: MDL_KEY_SILVER, skin: 0, fallback_kind: 5, is_bsp_box: false, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_key2" {
-            items.push(WorldItem { kind: PICKUP_KEY2, origin: item_pos, yaw: item_yaw, active: true, amount: 1, spawnflags: ent.spawnflags, model_id: MDL_KEY_GOLD, skin: 0, fallback_kind: 5, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            items.push(WorldItem { kind: PICKUP_KEY2, origin: item_pos, yaw: item_yaw, active: true, amount: 1, spawnflags: ent.spawnflags, model_id: MDL_KEY_GOLD, skin: 0, fallback_kind: 5, is_bsp_box: false, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_artifact_super_damage" {
-            items.push(WorldItem { kind: PICKUP_QUAD, origin: item_pos, yaw: item_yaw, active: true, amount: 30, spawnflags: ent.spawnflags, model_id: MDL_QUAD, skin: 0, fallback_kind: 5, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            items.push(WorldItem { kind: PICKUP_QUAD, origin: item_pos, yaw: item_yaw, active: true, amount: 30, spawnflags: ent.spawnflags, model_id: MDL_QUAD, skin: 0, fallback_kind: 5, is_bsp_box: false, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_artifact_invulnerability" {
-            items.push(WorldItem { kind: PICKUP_INVULN, origin: item_pos, yaw: item_yaw, active: true, amount: 30, spawnflags: ent.spawnflags, model_id: MDL_INVULN, skin: 0, fallback_kind: 5, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            items.push(WorldItem { kind: PICKUP_INVULN, origin: item_pos, yaw: item_yaw, active: true, amount: 30, spawnflags: ent.spawnflags, model_id: MDL_INVULN, skin: 0, fallback_kind: 5, is_bsp_box: false, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_artifact_invisibility" {
-            items.push(WorldItem { kind: PICKUP_INVIS, origin: item_pos, yaw: item_yaw, active: true, amount: 30, spawnflags: ent.spawnflags, model_id: MDL_INVIS, skin: 0, fallback_kind: 5, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            items.push(WorldItem { kind: PICKUP_INVIS, origin: item_pos, yaw: item_yaw, active: true, amount: 30, spawnflags: ent.spawnflags, model_id: MDL_INVIS, skin: 0, fallback_kind: 5, is_bsp_box: false, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_artifact_envirosuit" {
-            items.push(WorldItem { kind: PICKUP_SUIT, origin: item_pos, yaw: item_yaw, active: true, amount: 30, spawnflags: ent.spawnflags, model_id: MDL_SUIT, skin: 0, fallback_kind: 5, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            items.push(WorldItem { kind: PICKUP_SUIT, origin: item_pos, yaw: item_yaw, active: true, amount: 30, spawnflags: ent.spawnflags, model_id: MDL_SUIT, skin: 0, fallback_kind: 5, is_bsp_box: false, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
         if cls == "item_sigil" {
-            items.push(WorldItem { kind: PICKUP_SIGIL, origin: item_pos, yaw: item_yaw, active: true, amount: 1, spawnflags: ent.spawnflags, model_id: MDL_SIGIL, skin: 0, fallback_kind: 5, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
+            items.push(WorldItem { kind: PICKUP_SIGIL, origin: item_pos, yaw: item_yaw, active: true, amount: 1, spawnflags: ent.spawnflags, model_id: MDL_SIGIL, skin: 0, fallback_kind: 5, is_bsp_box: false, target: ent.target.clone(), killtarget: ent.killtarget.clone(), message: ent.message.clone(), delay: ent.delay })
             continue
         }
 
@@ -1688,8 +1976,11 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
             0
         }
         if mon_kind != 0 {
-            monsters.push(make_monster(mon_kind, ent.origin, wrap_angle(ent.angle * DEG_TO_RAD)))
-            total_monsters += 1
+            let is_crucified = mon_kind == MON_ZOMBIE && (ent.spawnflags & 1) != 0
+            monsters.push(make_monster_opts(mon_kind, ent.origin, wrap_angle(ent.angle * DEG_TO_RAD), ent.spawnflags))
+            if !is_crucified {
+                total_monsters += 1
+            }
         }
     }
 
@@ -1698,7 +1989,8 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
 
     for i in 0..monsters.len() {
         let mk = monsters[i].kind
-        if mk != MON_WIZARD && mk != MON_FISH && mk != MON_BOSS {
+        let is_cruc = mk == MON_ZOMBIE && (monsters[i].spawnflags & 1) != 0
+        if mk != MON_WIZARD && mk != MON_FISH && mk != MON_BOSS && !is_cruc {
             monsters[i].origin = drop_to_floor_brushes(bsp, brushes, monsters[i].origin, 1)
         }
     }
@@ -1716,9 +2008,11 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
         path_corners
         delayed: []
         barrels
+        props
         items
         monsters
         projectiles: []
+        effects: []
         sfx: SfxRing.new()
         rng: DetRng.new()
         time: 0.0
@@ -1954,6 +2248,59 @@ priv fn step_slide_move(bsp: BspMap, brushes: Vec<BrushEntity>, start_pos: Vec3,
     (down_pos, down_vel, 0.0)
 }
 
+priv fn spawn_effect(mut game: GameState, kind: u8, origin: Vec3, target: Vec3, duration: f64, radius: f64) -> () {
+    let seed = game.rng.next_u32()
+    if game.effects.len() >= 64 {
+        // Evict oldest active effect slot deterministically
+        let oldest_idx: u64 = 0
+        let max_frac: f64 = -1.0
+        for i in 0..game.effects.len() {
+            let f = if game.effects[i].duration > 0.001 {
+                game.effects[i].age / game.effects[i].duration
+            } else {
+                2.0
+            }
+            if f > max_frac {
+                max_frac = f
+                oldest_idx = i
+            }
+        }
+        game.effects[oldest_idx] = RenderEffect { kind, origin, target, age: 0.0, duration, radius, seed }
+        return
+    }
+    game.effects.push(RenderEffect { kind, origin, target, age: 0.0, duration, radius, seed })
+}
+
+priv fn step_effects(mut game: GameState, dt: f64) -> () {
+    if game.effects.is_empty() {
+        return
+    }
+    let any_dead = false
+    for fx in mut game.effects {
+        fx.age += dt
+        if fx.age >= fx.duration {
+            any_dead = true
+        }
+    }
+    if any_dead {
+        let kept: Vec<RenderEffect> = []
+        for fx in game.effects {
+            if fx.age < fx.duration {
+                kept.push(RenderEffect {
+                    kind: fx.kind
+                    origin: fx.origin
+                    target: fx.target
+                    age: fx.age
+                    duration: fx.duration
+                    radius: fx.radius
+                    seed: fx.seed
+                })
+            }
+        }
+        game.effects = kept
+    }
+}
+
 priv fn is_liquid(c: i32) -> bool {
     c == CONTENTS_WATER || c == CONTENTS_SLIME || c == CONTENTS_LAVA
 }
@@ -1980,32 +2327,58 @@ priv fn check_water_state(bsp: BspMap, mut player: Player, mut sfx: SfxRing) -> 
     }
 
     if old_wl == 0 && player.waterlevel > 0 {
-        sfx.push(SFX_WATER_IN, 210, 0)
+        if player.watertype == CONTENTS_LAVA {
+            sfx.push(SFX_LAVA_IN, 225, 0)
+        } else {
+            sfx.push(SFX_WATER_IN, 210, 0)
+        }
+    } else if old_wl > 0 && player.waterlevel == 0 {
+        sfx.push(SFX_WATER_OUT, 200, 0)
+    }
+
+    // Surfacing from underwater plays gasp if player was low on breath
+    if old_wl >= 3 && player.waterlevel < 3 {
+        if player.air_finished < 9.0 {
+            sfx.push(SFX_GASP, 220, 0)
+        }
+        player.air_finished = 12.0
+        player.drown_dmg = 2
+        player.drown_timer = 0.0
     }
 }
 
-priv fn check_ground(bsp: BspMap, brushes: Vec<BrushEntity>, mut player: Player, mut sfx: SfxRing) -> () {
-    let was_on_ground = player.on_ground
-    let pre_vz = player.vel.z
-    if player.vel.z > 180.0 {
-        player.on_ground = false
-        player.ground_brush_idx = -1
+priv fn check_ground(bsp: BspMap, brushes: Vec<BrushEntity>, mut game: GameState) -> () {
+    let was_on_ground = game.player.on_ground
+    let pre_vz = game.player.vel.z
+    if game.player.vel.z > 180.0 {
+        game.player.on_ground = false
+        game.player.ground_brush_idx = -1
         return
     }
-    let end = vec3(player.origin.x, player.origin.y, player.origin.z - 2.0)
-    let (tr, brush_idx) = trace_world_and_brushes(bsp, brushes, 1, player.origin, end)
+    let end = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z - 2.0)
+    let (tr, brush_idx) = trace_world_and_brushes(bsp, brushes, 1, game.player.origin, end)
     if tr.fraction < 1.0 && !tr.allsolid && tr.plane.normal.z >= 0.7 {
-        player.on_ground = true
-        player.ground_brush_idx = brush_idx
-        if player.vel.z < 0.0 {
-            player.vel = vec3(player.vel.x, player.vel.y, 0.0)
+        game.player.on_ground = true
+        game.player.ground_brush_idx = brush_idx
+        let fall_vel = min_f64(game.player.jump_flag, pre_vz)
+        if game.player.vel.z < 0.0 {
+            game.player.vel = vec3(game.player.vel.x, game.player.vel.y, 0.0)
         }
-        if !was_on_ground && pre_vz < -220.0 {
-            sfx.push(SFX_LAND, 180, 0)
+        // Authentic Quake 1 client.qc PlayerPostThink landing feedback & fall damage
+        if !was_on_ground && fall_vel < -300.0 {
+            if game.player.watertype == CONTENTS_WATER {
+                game.sfx.push(SFX_WATER_JUMP, 200, 0)
+            } else if fall_vel < -650.0 {
+                game.sfx.push(SFX_LAND_HARD, 235, 0)
+                damage_player(mut game, 5)
+            } else {
+                game.sfx.push(SFX_LAND, 195, 0)
+            }
         }
+        game.player.jump_flag = 0.0
     } else {
-        player.on_ground = false
-        player.ground_brush_idx = -1
+        game.player.on_ground = false
+        game.player.ground_brush_idx = -1
     }
 }
 
@@ -2220,6 +2593,7 @@ priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, 
             let (hi_tr, _) = trace_world_and_brushes(bsp, game.brushes, 0, hi_start, hi_end)
             if low_tr.fraction < 1.0 && hi_tr.fraction >= 1.0 {
                 game.player.vel = vec3(flat_fwd.x * 160.0, flat_fwd.y * 160.0, 240.0)
+                game.sfx.push(SFX_WATER_JUMP, 200, 0)
             }
         }
 
@@ -2228,6 +2602,7 @@ priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, 
         game.player.vel = nvel
         game.player.on_ground = false
         game.player.ground_brush_idx = -1
+        game.player.jump_flag = 0.0
     } else {
         // Ground or Air Quake movement
         let wishvel = flat_fwd.scale(fmove * SV_MAXSPEED).add_scaled(flat_right, smove * SV_MAXSPEED)
@@ -2264,38 +2639,77 @@ priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, 
             if wishspeed > 0.001 {
                 game.player.vel = apply_quake_air_accelerate(game.player.vel, wishdir, wishspeed, SV_AIRACCELERATE, dt)
             }
+            // Track falling velocity before slide_move clips Z against the floor
+            if game.player.vel.z < game.player.jump_flag {
+                game.player.jump_flag = game.player.vel.z
+            }
             // Half-step gravity (Quake SV_AddGravity symmetry)
             game.player.vel = vec3(game.player.vel.x, game.player.vel.y, game.player.vel.z - SV_GRAVITY * dt * 0.5)
             let (npos, nvel, step_dz) = step_slide_move(bsp, game.brushes, game.player.origin, game.player.vel, dt)
             game.player.origin = npos
             game.player.vel = vec3(nvel.x, nvel.y, nvel.z - SV_GRAVITY * dt * 0.5)
+            if game.player.vel.z < game.player.jump_flag {
+                game.player.jump_flag = game.player.vel.z
+            }
             if step_dz > 0.5 {
                 game.player.step_smooth = min_f64(game.player.step_smooth + step_dz, STEP_SIZE)
             }
         }
 
         if !jumped_this_tick {
-            check_ground(bsp, game.brushes, mut game.player, mut game.sfx)
+            check_ground(bsp, game.brushes, mut game)
         }
     }
 
-    // 4. Liquid hazard damage (lava / slime; Biosuit protects against slime and reduces lava)
-    if game.player.watertype == CONTENTS_LAVA {
+    // 4. Liquid hazard damage (authentic client.qc WaterMove: lava 10*wl/0.2s, slime 4*wl/1.0s, drowning >12s)
+    let wl = game.player.waterlevel.to_i32()
+    if game.player.watertype == CONTENTS_LAVA && wl > 0 {
         game.player.hazard_timer += dt
-        if game.player.hazard_timer >= 0.5 {
+        let interval = if game.player.suit_timer > 0.0 { 1.0 } else { 0.2 }
+        if game.player.hazard_timer >= interval {
             game.player.hazard_timer = 0.0
             game.sfx.push(SFX_LAVA_BURN, 230, 0)
-            let lava_dmg = if game.player.suit_timer > 0.0 { 5 } else { 15 }
-            damage_player(mut game, lava_dmg)
+            damage_player(mut game, 10 * wl)
         }
-    } else if game.player.watertype == CONTENTS_SLIME && game.player.suit_timer <= 0.0 {
+    } else if game.player.watertype == CONTENTS_SLIME && wl > 0 && game.player.suit_timer <= 0.0 {
         game.player.hazard_timer += dt
         if game.player.hazard_timer >= 1.0 {
             game.player.hazard_timer = 0.0
-            damage_player(mut game, 4)
+            damage_player(mut game, 4 * wl)
         }
     } else {
         game.player.hazard_timer = 0.0
+    }
+
+    // Underwater drowning (waterlevel == 3 for > 12s without Biosuit)
+    if game.player.waterlevel >= 3 {
+        if game.player.suit_timer > 0.0 {
+            game.player.air_finished = 12.0
+            game.player.drown_dmg = 2
+            game.player.drown_timer = 0.0
+        } else {
+            game.player.air_finished = max_f64(game.player.air_finished - dt, 0.0)
+            if game.player.air_finished <= 0.0 {
+                game.player.drown_timer += dt
+                if game.player.drown_timer >= 1.0 {
+                    game.player.drown_timer = 0.0
+                    game.sfx.push(SFX_DROWN, 225, 0)
+                    damage_player(mut game, game.player.drown_dmg)
+                    if game.player.drown_dmg < 10 {
+                        game.player.drown_dmg += 2
+                    }
+                }
+            }
+        }
+    }
+
+    // Megahealth rot above 100 HP (items.qc item_megahealth_rot: -1 HP/s after 5s)
+    if game.player.health > 100 {
+        game.player.megahealth_timer -= dt
+        if game.player.megahealth_timer <= 0.0 {
+            game.player.health -= 1
+            game.player.megahealth_timer = 1.0
+        }
     }
 
     // 5. View & weapon bobbing
@@ -3061,7 +3475,8 @@ priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64
                 let tgt = game.brushes[i].target.clone()
                 for d in game.tele_dests {
                     if d.targetname == tgt {
-                        game.player.origin = vec3(d.origin.x, d.origin.y, d.origin.z + 27.0)
+                        let dest_pos = vec3(d.origin.x, d.origin.y, d.origin.z + 27.0)
+                        game.player.origin = dest_pos
                         game.player.yaw = d.yaw
                         game.player.pitch = 0.0
                         let fwd = vec3(det_cos(d.yaw), det_sin(d.yaw), 0.0)
@@ -3070,6 +3485,7 @@ priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64
                         game.player.ground_brush_idx = -1
                         game.player.pickup_flash = 0.65
                         game.sfx.push(SFX_TELEPORT, 245, 0)
+                        spawn_effect(mut game, FX_TELEPORT, dest_pos.add_scaled(fwd, 32.0), vec3_zero(), 0.45, 34.0)
                         break
                     }
                 }
@@ -3142,6 +3558,11 @@ priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64
     }
 }
 
+priv fn armor_eff_value(armor_type: u8, armor_val: i32) -> f64 {
+    let ratio = if armor_type == 3 { 0.8 } else if armor_type == 2 { 0.6 } else if armor_type == 1 { 0.3 } else { 0.0 }
+    ratio * armor_val.to_f64()
+}
+
 priv fn step_pickups(mut game: GameState) -> () {
     if !game.player.alive {
         return
@@ -3158,10 +3579,15 @@ priv fn step_pickups(mut game: GameState) -> () {
         let it_kind = game.items[i].kind
         let it_amt = game.items[i].amount
         let it_sf = game.items[i].spawnflags
-        let dx = it_origin.x - px
-        let dy = it_origin.y - py
-        let dz = it_origin.z - pz
-        if dx * dx + dy * dy > 36.0 * 36.0 || abs_f64(dz) > 48.0 {
+        let is_box = game.items[i].is_bsp_box
+        let cx = if is_box { it_origin.x + 16.0 } else { it_origin.x }
+        let cy = if is_box { it_origin.y + 16.0 } else { it_origin.y }
+        let cz = if is_box { it_origin.z + 16.0 } else { it_origin.z }
+        let touch_r = if is_box { 40.0 } else { 36.0 }
+        let dx = cx - px
+        let dy = cy - py
+        let dz = cz - pz
+        if dx * dx + dy * dy > touch_r * touch_r || abs_f64(dz) > 52.0 {
             continue
         }
 
@@ -3170,15 +3596,20 @@ priv fn step_pickups(mut game: GameState) -> () {
         let msg = ""
 
         if it_kind == PICKUP_HEALTH {
-            let max_h = if (it_sf & 2) != 0 { 200 } else { 100 }
+            let is_mega = (it_sf & 2) != 0
+            let max_h = if is_mega { 250 } else { 100 }
             if game.player.health < max_h {
                 game.player.health = if game.player.health + it_amt > max_h { max_h } else { game.player.health + it_amt }
+                if is_mega {
+                    game.player.megahealth_timer = 5.0
+                }
                 picked = true
                 sfx_id = SFX_HEALTH
-                msg = if (it_sf & 2) != 0 { "Picked up Megahealth!" } else { "Picked up health" }
+                msg = if is_mega { "Picked up Megahealth!" } else { "Picked up health" }
             }
         } else if it_kind == PICKUP_ARMOR1 {
-            if game.player.armor < 100 || game.player.armor_type < 1 {
+            // Authentic Quake 1 items.qc: only pick up if new_type * new_val > cur_type * cur_val
+            if armor_eff_value(game.player.armor_type, game.player.armor) < armor_eff_value(1, 100) {
                 game.player.armor = 100
                 game.player.armor_type = 1
                 picked = true
@@ -3186,7 +3617,7 @@ priv fn step_pickups(mut game: GameState) -> () {
                 msg = "You got armor"
             }
         } else if it_kind == PICKUP_ARMOR2 {
-            if game.player.armor < 150 || game.player.armor_type < 2 {
+            if armor_eff_value(game.player.armor_type, game.player.armor) < armor_eff_value(2, 150) {
                 game.player.armor = 150
                 game.player.armor_type = 2
                 picked = true
@@ -3194,7 +3625,7 @@ priv fn step_pickups(mut game: GameState) -> () {
                 msg = "You got yellow armor"
             }
         } else if it_kind == PICKUP_ARMOR_INV {
-            if game.player.armor < 200 || game.player.armor_type < 3 {
+            if armor_eff_value(game.player.armor_type, game.player.armor) < armor_eff_value(3, 200) {
                 game.player.armor = 200
                 game.player.armor_type = 3
                 picked = true
@@ -3230,7 +3661,11 @@ priv fn step_pickups(mut game: GameState) -> () {
             if !had || game.player.shells < 100 {
                 game.player.owned_weapons = game.player.owned_weapons | (1 << 3)
                 game.player.shells = if game.player.shells + it_amt > 100 { 100 } else { game.player.shells + it_amt }
-                if !had { game.player.weapon.current = WPN_SUPER_SHOTGUN }
+                if !had {
+                    game.player.weapon.current = WPN_SUPER_SHOTGUN
+                    game.player.weapon.anim_frame = 0
+                    game.player.weapon.anim_timer = 0.0
+                }
                 picked = true
                 msg = "You got the Double-Barrelled Shotgun"
             }
@@ -3239,18 +3674,65 @@ priv fn step_pickups(mut game: GameState) -> () {
             if !had || game.player.nails < 200 {
                 game.player.owned_weapons = game.player.owned_weapons | (1 << 4)
                 game.player.nails = if game.player.nails + it_amt > 200 { 200 } else { game.player.nails + it_amt }
-                if !had { game.player.weapon.current = WPN_NAILGUN }
+                if !had {
+                    game.player.weapon.current = WPN_NAILGUN
+                    game.player.weapon.anim_frame = 0
+                    game.player.weapon.anim_timer = 0.0
+                }
                 picked = true
                 msg = "You got the Nailgun"
             }
-        } else if it_kind == PICKUP_WPN_RL {
+        } else if it_kind == PICKUP_WPN_SNG {
             let had = (game.player.owned_weapons & (1 << 5)) != 0
-            if !had || game.player.rockets < 100 {
+            if !had || game.player.nails < 200 {
                 game.player.owned_weapons = game.player.owned_weapons | (1 << 5)
+                game.player.nails = if game.player.nails + it_amt > 200 { 200 } else { game.player.nails + it_amt }
+                if !had {
+                    game.player.weapon.current = WPN_SUPER_NAILGUN
+                    game.player.weapon.anim_frame = 0
+                    game.player.weapon.anim_timer = 0.0
+                }
+                picked = true
+                msg = "You got the Super Nailgun"
+            }
+        } else if it_kind == PICKUP_WPN_GL {
+            let had = (game.player.owned_weapons & (1 << 6)) != 0
+            if !had || game.player.rockets < 100 {
+                game.player.owned_weapons = game.player.owned_weapons | (1 << 6)
                 game.player.rockets = if game.player.rockets + it_amt > 100 { 100 } else { game.player.rockets + it_amt }
-                if !had { game.player.weapon.current = WPN_ROCKET_LAUNCHER }
+                if !had {
+                    game.player.weapon.current = WPN_GRENADE_LAUNCHER
+                    game.player.weapon.anim_frame = 0
+                    game.player.weapon.anim_timer = 0.0
+                }
+                picked = true
+                msg = "You got the Grenade Launcher"
+            }
+        } else if it_kind == PICKUP_WPN_RL {
+            let had = (game.player.owned_weapons & (1 << 7)) != 0
+            if !had || game.player.rockets < 100 {
+                game.player.owned_weapons = game.player.owned_weapons | (1 << 7)
+                game.player.rockets = if game.player.rockets + it_amt > 100 { 100 } else { game.player.rockets + it_amt }
+                if !had {
+                    game.player.weapon.current = WPN_ROCKET_LAUNCHER
+                    game.player.weapon.anim_frame = 0
+                    game.player.weapon.anim_timer = 0.0
+                }
                 picked = true
                 msg = "You got the Rocket Launcher"
+            }
+        } else if it_kind == PICKUP_WPN_LG {
+            let had = (game.player.owned_weapons & (1 << 8)) != 0
+            if !had || game.player.cells < 100 {
+                game.player.owned_weapons = game.player.owned_weapons | (1 << 8)
+                game.player.cells = if game.player.cells + it_amt > 100 { 100 } else { game.player.cells + it_amt }
+                if !had {
+                    game.player.weapon.current = WPN_LIGHTNING
+                    game.player.weapon.anim_frame = 0
+                    game.player.weapon.anim_timer = 0.0
+                }
+                picked = true
+                msg = "You got the Thunderbolt"
             }
         } else if it_kind == PICKUP_KEY1 {
             game.player.items_mask = game.player.items_mask | ITEM_KEY_SILVER
@@ -3265,7 +3747,11 @@ priv fn step_pickups(mut game: GameState) -> () {
         } else if it_kind == PICKUP_BACKPACK {
             game.player.shells = if game.player.shells + it_amt > 100 { 100 } else { game.player.shells + it_amt }
             picked = true
-            msg = "Picked up backpack"
+            msg = "You get 5 shells"
+        } else if it_kind == PICKUP_BACKPACK_ROCKETS {
+            game.player.rockets = if game.player.rockets + it_amt > 100 { 100 } else { game.player.rockets + it_amt }
+            picked = true
+            msg = "You get 2 rockets"
         } else if it_kind == PICKUP_QUAD {
             game.player.quad_timer = 30.0
             game.player.items_mask = game.player.items_mask | ITEM_QUAD
@@ -3320,54 +3806,248 @@ priv fn monster_sight_sfx(kind: u8) -> u16 {
     else if kind == MON_OGRE { SFX_OGRE_SIGHT }
     else if kind == MON_KNIGHT { SFX_KNIGHT_SIGHT }
     else if kind == MON_ZOMBIE { SFX_ZOMBIE_IDLE }
-    else { SFX_DEMON_SIGHT }
+    else if kind == MON_DEMON { SFX_DEMON_SIGHT }
+    else if kind == MON_WIZARD { SFX_WIZ_SIGHT }
+    else if kind == MON_SHAMBLER { SFX_SHAM_SIGHT }
+    else if kind == MON_BOSS { SFX_BOSS_SIGHT }
+    else { SFX_DOG_SIGHT }
 }
 
-pub fn damage_monster(mut game: GameState, idx: u64, dmg: i32, knockback: Vec3) -> () {
-    if idx >= game.monsters.len() || dmg <= 0 {
+priv fn monster_pain_sfx(kind: u8) -> u16 {
+    if kind == MON_ARMY { SFX_SOLDIER_PAIN }
+    else if kind == MON_DOG { SFX_DOG_PAIN }
+    else if kind == MON_OGRE { SFX_OGRE_PAIN }
+    else if kind == MON_KNIGHT { SFX_KNIGHT_PAIN }
+    else if kind == MON_ZOMBIE { SFX_ZOMBIE_PAIN }
+    else if kind == MON_DEMON { SFX_DEMON_PAIN }
+    else if kind == MON_WIZARD { SFX_WIZ_PAIN }
+    else if kind == MON_SHAMBLER { SFX_SHAM_PAIN }
+    else if kind == MON_BOSS { SFX_BOSS_PAIN }
+    else { SFX_DOG_PAIN }
+}
+
+priv fn monster_death_sfx(kind: u8) -> u16 {
+    if kind == MON_ARMY { SFX_SOLDIER_DEATH }
+    else if kind == MON_DOG { SFX_DOG_DEATH }
+    else if kind == MON_OGRE { SFX_OGRE_DEATH }
+    else if kind == MON_KNIGHT { SFX_KNIGHT_DEATH }
+    else if kind == MON_ZOMBIE { SFX_ZOMBIE_GIB }
+    else if kind == MON_DEMON { SFX_DEMON_DEATH }
+    else if kind == MON_WIZARD { SFX_WIZ_DEATH }
+    else if kind == MON_SHAMBLER { SFX_SHAM_DEATH }
+    else if kind == MON_BOSS { SFX_BOSS_DEATH }
+    else { SFX_DOG_DEATH }
+}
+
+priv fn enter_monster_pain(mut game: GameState, idx: u64, dmg: i32) -> () {
+    let mk = game.monsters[idx].kind
+    if mk == MON_ARMY {
+        let r = game.rng.next_f64()
+        if r < 0.2 {
+            set_monster_anim(mut game.monsters[idx], 40, 45, false)
+            game.monsters[idx].pain_cd = 0.6
+        } else if r < 0.6 {
+            set_monster_anim(mut game.monsters[idx], 46, 59, false)
+            game.monsters[idx].pain_cd = 1.1
+        } else {
+            set_monster_anim(mut game.monsters[idx], 60, 72, false)
+            game.monsters[idx].pain_cd = 1.1
+        }
+    } else if mk == MON_DOG {
+        if game.rng.next_f64() < 0.5 {
+            set_monster_anim(mut game.monsters[idx], 26, 31, false)
+        } else {
+            set_monster_anim(mut game.monsters[idx], 32, 47, false)
+        }
+        game.monsters[idx].pain_cd = 0.6
+    } else if mk == MON_OGRE {
+        let r = game.rng.next_f64()
+        if r < 0.35 {
+            set_monster_anim(mut game.monsters[idx], 67, 71, false)
+            game.monsters[idx].pain_cd = 1.0
+        } else if r < 0.65 {
+            set_monster_anim(mut game.monsters[idx], 72, 74, false)
+            game.monsters[idx].pain_cd = 1.0
+        } else {
+            set_monster_anim(mut game.monsters[idx], 75, 80, false)
+            game.monsters[idx].pain_cd = 1.2
+        }
+    } else if mk == MON_KNIGHT {
+        if game.rng.next_f64() < 0.85 {
+            set_monster_anim(mut game.monsters[idx], 28, 30, false)
+        } else {
+            set_monster_anim(mut game.monsters[idx], 31, 41, false)
+        }
+        game.monsters[idx].pain_cd = 1.0
+    } else if mk == MON_ZOMBIE {
+        set_monster_anim(mut game.monsters[idx], 91, 102, false)
+        game.monsters[idx].pain_cd = 1.0
+    } else if mk == MON_DEMON {
+        set_monster_anim(mut game.monsters[idx], 39, 44, false)
+        game.monsters[idx].pain_cd = 1.0
+    } else if mk == MON_WIZARD {
+        set_monster_anim(mut game.monsters[idx], 42, 45, false)
+        game.monsters[idx].pain_cd = 0.8
+    } else if mk == MON_SHAMBLER {
+        if game.rng.next_f64() * 400.0 > dmg.to_f64() {
+            return
+        }
+        set_monster_anim(mut game.monsters[idx], 77, 82, false)
+        game.monsters[idx].pain_cd = 2.0
+    } else if mk == MON_BOSS {
+        set_monster_anim(mut game.monsters[idx], 80, 89, false)
+        game.monsters[idx].pain_cd = 2.0
+    } else {
+        set_monster_anim(mut game.monsters[idx], 26, 31, false)
+        game.monsters[idx].pain_cd = 0.6
+    }
+    game.monsters[idx].state = AI_PAIN
+    game.monsters[idx].leap_active = false
+}
+
+priv fn enter_monster_death(mut game: GameState, idx: u64) -> () {
+    let mk = game.monsters[idx].kind
+    let alt = game.rng.next_f64() < 0.5
+    if mk == MON_ARMY {
+        if alt { set_monster_anim(mut game.monsters[idx], 8, 17, false) }
+        else { set_monster_anim(mut game.monsters[idx], 18, 28, false) }
+    } else if mk == MON_DOG {
+        if alt { set_monster_anim(mut game.monsters[idx], 8, 16, false) }
+        else { set_monster_anim(mut game.monsters[idx], 17, 25, false) }
+    } else if mk == MON_OGRE {
+        if alt { set_monster_anim(mut game.monsters[idx], 112, 125, false) }
+        else { set_monster_anim(mut game.monsters[idx], 126, 135, false) }
+    } else if mk == MON_KNIGHT {
+        if alt { set_monster_anim(mut game.monsters[idx], 76, 85, false) }
+        else { set_monster_anim(mut game.monsters[idx], 86, 96, false) }
+    } else if mk == MON_DEMON {
+        set_monster_anim(mut game.monsters[idx], 45, 53, false)
+    } else if mk == MON_WIZARD {
+        set_monster_anim(mut game.monsters[idx], 46, 53, false)
+    } else if mk == MON_SHAMBLER {
+        set_monster_anim(mut game.monsters[idx], 83, 93, false)
+    } else if mk == MON_BOSS {
+        set_monster_anim(mut game.monsters[idx], 48, 56, false)
+    } else {
+        set_monster_anim(mut game.monsters[idx], 8, 16, false)
+    }
+}
+
+priv fn damage_monster_ex(mut game: GameState, idx: u64, raw_dmg: i32, knockback: Vec3, is_explosive: bool) -> () {
+    if idx >= game.monsters.len() || raw_dmg <= 0 {
         return
     }
     if !game.monsters[idx].active || !game.monsters[idx].shootable || game.monsters[idx].hp <= 0 {
         return
     }
-    game.monsters[idx].hp -= dmg
-    game.monsters[idx].vel = game.monsters[idx].vel.add(knockback)
+    let m_kind = game.monsters[idx].kind
+    // Authentic Quake 1 combat.qc: Shambler takes 50% damage from rockets/grenades/explosions
+    let dmg = if m_kind == MON_SHAMBLER && is_explosive {
+        let half = raw_dmg / 2
+        if half < 1 { 1 } else { half }
+    } else {
+        raw_dmg
+    }
     let m_origin = game.monsters[idx].origin
     let m_yaw = game.monsters[idx].yaw
-    let m_kind = game.monsters[idx].kind
     let basis = angles_to_basis(game.player.yaw, 0.0, 0.0)
+    spawn_effect(mut game, FX_BLOOD, vec3(m_origin.x, m_origin.y, m_origin.z + 12.0), vec3_zero(), 0.35, 16.0)
+
+    // Authentic Quake 1 zombie.qc: Zombie only dies permanently from single hit/explosion >= 60 dmg;
+    // otherwise enters paine knockdown (lies down 5s, rises with full 60 HP)!
+    if m_kind == MON_ZOMBIE {
+        if dmg >= 60 {
+            game.monsters[idx].hp = 0
+            game.monsters[idx].state = AI_DEAD
+            game.monsters[idx].solid = false
+            game.monsters[idx].shootable = false
+            game.monsters[idx].active = false
+            game.kills += 1
+            game.sfx.push_3d(SFX_ZOMBIE_GIB, m_origin, game.player.origin, basis.right, 240)
+            spawn_effect(mut game, FX_BLOOD, vec3(m_origin.x, m_origin.y, m_origin.z + 12.0), vec3_zero(), 0.5, 28.0)
+            return
+        }
+        game.monsters[idx].hp -= dmg
+        game.monsters[idx].vel = game.monsters[idx].vel.add(knockback)
+        if game.monsters[idx].hp <= 0 || dmg >= 25 {
+            game.monsters[idx].hp = 60
+            game.monsters[idx].state = AI_KNOCKDOWN
+            game.monsters[idx].down_timer = 0.0
+            game.monsters[idx].solid = false
+            game.monsters[idx].shootable = false
+            set_monster_anim(mut game.monsters[idx], 162, 191, false)
+            game.sfx.push_3d(SFX_ZOMBIE_PAIN, m_origin, game.player.origin, basis.right, 215)
+        } else if game.monsters[idx].state == AI_IDLE {
+            let (r0, r1) = monster_run_range(MON_ZOMBIE)
+            game.monsters[idx].state = AI_CHASE
+            set_monster_anim(mut game.monsters[idx], r0, r1, true)
+            game.sfx.push_3d(SFX_ZOMBIE_PAIN, m_origin, game.player.origin, basis.right, 200)
+        } else if game.monsters[idx].pain_cd <= 0.0 {
+            enter_monster_pain(mut game, idx, dmg)
+            game.sfx.push_3d(SFX_ZOMBIE_PAIN, m_origin, game.player.origin, basis.right, 200)
+        }
+        return
+    }
+
+    game.monsters[idx].hp -= dmg
+    game.monsters[idx].vel = game.monsters[idx].vel.add(knockback)
     if game.monsters[idx].hp <= 0 {
         game.monsters[idx].hp = 0
         game.monsters[idx].state = AI_DEAD
-        game.monsters[idx].state_timer = 0.6
-        game.monsters[idx].anim_time = 0.0
         game.monsters[idx].solid = false
         game.monsters[idx].shootable = false
+        game.monsters[idx].leap_active = false
+        game.monsters[idx].muzzle_flash = 0.0
         game.kills += 1
-        game.sfx.push_3d(SFX_SOLDIER_DEATH, m_origin, game.player.origin, basis.right, 230)
-        // Grunt drops shell backpack
-        if m_kind == MON_ARMY {
-            game.items.push(WorldItem {
-                kind: PICKUP_BACKPACK
-                origin: vec3(m_origin.x, m_origin.y, m_origin.z - 8.0)
-                yaw: m_yaw
-                active: true
-                amount: 5
-                spawnflags: 0
-                model_id: MDL_BACKPACK
-                skin: 0
-                fallback_kind: 3
-            })
+        enter_monster_death(mut game, idx)
+        game.sfx.push_3d(monster_death_sfx(m_kind), m_origin, game.player.origin, basis.right, 235)
+        // Grunt drops 5-shell backpack; Ogre drops 2-rocket backpack
+        if !game.monsters[idx].dropped_item {
+            if m_kind == MON_ARMY {
+                game.monsters[idx].dropped_item = true
+                game.items.push(WorldItem {
+                    kind: PICKUP_BACKPACK
+                    origin: vec3(m_origin.x, m_origin.y, m_origin.z - 8.0)
+                    yaw: m_yaw
+                    active: true
+                    amount: 5
+                    spawnflags: 0
+                    model_id: MDL_BACKPACK
+                    skin: 0
+                    fallback_kind: 3
+                    is_bsp_box: false
+                })
+            } else if m_kind == MON_OGRE {
+                game.monsters[idx].dropped_item = true
+                game.items.push(WorldItem {
+                    kind: PICKUP_BACKPACK_ROCKETS
+                    origin: vec3(m_origin.x, m_origin.y, m_origin.z - 8.0)
+                    yaw: m_yaw
+                    active: true
+                    amount: 2
+                    spawnflags: 0
+                    model_id: MDL_BACKPACK
+                    skin: 0
+                    fallback_kind: 3
+                    is_bsp_box: false
+                })
+            }
         }
     } else {
         if game.monsters[idx].state == AI_IDLE {
+            let (r0, r1) = monster_run_range(m_kind)
             game.monsters[idx].state = AI_CHASE
-        } else {
-            game.monsters[idx].state = AI_PAIN
-            game.monsters[idx].state_timer = 0.25
+            set_monster_anim(mut game.monsters[idx], r0, r1, true)
+            game.sfx.push_3d(monster_pain_sfx(m_kind), m_origin, game.player.origin, basis.right, 210)
+        } else if game.monsters[idx].pain_cd <= 0.0 {
+            enter_monster_pain(mut game, idx, dmg)
+            game.sfx.push_3d(monster_pain_sfx(m_kind), m_origin, game.player.origin, basis.right, 210)
         }
-        game.sfx.push_3d(SFX_SOLDIER_PAIN, m_origin, game.player.origin, basis.right, 210)
     }
+}
+
+pub fn damage_monster(mut game: GameState, idx: u64, dmg: i32, knockback: Vec3) -> () {
+    damage_monster_ex(mut game, idx, dmg, knockback, false)
 }
 
 priv fn damage_barrel(bsp: BspMap, mut game: GameState, idx: u64, dmg: i32, depth: u32) -> () {
@@ -3378,7 +4058,7 @@ priv fn damage_barrel(bsp: BspMap, mut game: GameState, idx: u64, dmg: i32, dept
     if game.barrels[idx].hp <= 0 {
         game.barrels[idx].hp = 0
         game.barrels[idx].active = false
-        let center = vec3(game.barrels[idx].origin.x, game.barrels[idx].origin.y, game.barrels[idx].origin.z + 32.0)
+        let center = vec3(game.barrels[idx].origin.x + 16.0, game.barrels[idx].origin.y + 16.0, game.barrels[idx].origin.z + 32.0)
         if depth < 4 {
             explode_at_depth(bsp, mut game, center, 160, 160.0, -1, depth + 1)
         }
@@ -3386,11 +4066,21 @@ priv fn damage_barrel(bsp: BspMap, mut game: GameState, idx: u64, dmg: i32, dept
 }
 
 /// Performs a 3D hitscan ray against world, solid brushes, shootable triggers, barrels, and monsters.
-priv fn fire_hitscan(bsp: BspMap, mut game: GameState, origin: Vec3, dir: Vec3, max_dist: f64, dmg: i32, knock: f64) -> bool {
+/// Returns `(hit_any, hit_wall_only, impact_pos)`.
+priv fn fire_hitscan_ex(
+    bsp: BspMap,
+    mut game: GameState,
+    origin: Vec3,
+    dir: Vec3,
+    max_dist: f64,
+    dmg: i32,
+    knock: f64,
+    spawn_sparks: bool
+) -> (bool, bool, Vec3) {
     let end = origin.add_scaled(dir, max_dist)
     let (tr, brush_idx) = trace_world_and_brushes(bsp, game.brushes, 0, origin, end)
     if tr.allsolid || tr.startsolid {
-        return true
+        return (true, true, origin)
     }
     let wall_blocked = tr.fraction < 1.0
     let best_dist = max_dist * tr.fraction
@@ -3409,18 +4099,18 @@ priv fn fire_hitscan(bsp: BspMap, mut game: GameState, origin: Vec3, dir: Vec3, 
         }
     }
 
-    // Check destructible barrels (misc_explobox) strictly before any wall/brush hit
+    // Check destructible barrels (misc_explobox; corner-aligned [0..32] + small pad) strictly before wall/brush hit
     let hit_barrel: i64 = -1
     for i in 0..game.barrels.len() {
         if !game.barrels[i].active {
             continue
         }
         let bo = game.barrels[i].origin
-        let b_aabb = aabb(vec3(bo.x - 16.0, bo.y - 16.0, bo.z), vec3(bo.x + 16.0, bo.y + 16.0, bo.z + 64.0))
+        let b_aabb = aabb(vec3(bo.x - 4.0, bo.y - 4.0, bo.z), vec3(bo.x + 32.0, bo.y + 32.0, bo.z + 64.0))
         let t = ray_aabb_hit(origin, dir, best_dist, b_aabb)
         if t >= 0.0 && (!wall_blocked || t < best_dist) {
             let hit_pt = origin.add_scaled(dir, t)
-            let b_center = vec3(bo.x, bo.y, clamp_f64(hit_pt.z, bo.z + 4.0, bo.z + 60.0))
+            let b_center = vec3(bo.x + 16.0, bo.y + 16.0, clamp_f64(hit_pt.z, bo.z + 4.0, bo.z + 60.0))
             if has_los(bsp, game.brushes, hit_pt, b_center) {
                 best_dist = t
                 hit_barrel = i.to_i64()
@@ -3454,27 +4144,36 @@ priv fn fire_hitscan(bsp: BspMap, mut game: GameState, origin: Vec3, dir: Vec3, 
     }
 
     if hit_mon >= 0 {
+        let hit_pt = origin.add_scaled(dir, best_dist)
         damage_monster(mut game, hit_mon.to_u64(), dmg, dir.scale(knock))
-        return true
+        return (true, false, hit_pt)
     }
 
     if hit_barrel >= 0 {
+        let hit_pt = origin.add_scaled(dir, best_dist)
         damage_barrel(bsp, mut game, hit_barrel.to_u64(), dmg, 0)
-        return true
+        return (true, false, hit_pt)
     }
 
     if hit_trig >= 0 {
         let _ = damage_brush(mut game, hit_trig.to_u64(), dmg)
-        return true
+        return (true, false, origin.add_scaled(dir, trig_dist))
     }
 
     // Check if we shot a solid func_button, shootable func_door, or func_door_secret!
     if brush_idx >= 0 && brush_idx.to_u64() < game.brushes.len() {
         if damage_brush(mut game, brush_idx.to_u64(), dmg) {
-            return true
+            return (true, false, tr.endpos)
         }
     }
-    wall_blocked
+    if wall_blocked {
+        let spark_pt = tr.endpos.add_scaled(tr.plane.normal, 1.0)
+        if spawn_sparks {
+            spawn_effect(mut game, FX_SPARK, spark_pt, vec3_zero(), 0.25, 10.0)
+        }
+        return (true, true, spark_pt)
+    }
+    (false, false, end)
 }
 
 priv fn alert_nearby_monsters(bsp: BspMap, mut game: GameState, range: f64) -> () {
@@ -3485,12 +4184,17 @@ priv fn alert_nearby_monsters(bsp: BspMap, mut game: GameState, range: f64) -> (
         if !game.monsters[i].active || game.monsters[i].state != AI_IDLE || game.monsters[i].hp <= 0 {
             continue
         }
+        let mk = game.monsters[i].kind
+        if mk == MON_ZOMBIE && (game.monsters[i].spawnflags & 1) != 0 {
+            continue
+        }
         let m_origin = game.monsters[i].origin
         if m_origin.dist_sq(game.player.origin) <= r2 {
             let eye_m = monster_eye_pos(game.monsters[i])
             if has_los(bsp, game.brushes, eye_m, eye_p) {
+                let (r0, r1) = monster_run_range(mk)
                 game.monsters[i].state = AI_CHASE
-                let mk = game.monsters[i].kind
+                set_monster_anim(mut game.monsters[i], r0, r1, true)
                 game.sfx.push_3d(monster_sight_sfx(mk), m_origin, game.player.origin, basis.right, 200)
             }
         }
@@ -3502,20 +4206,23 @@ priv fn step_weapons(bsp: BspMap, mut game: GameState, inp: PlayerInput, dt: f64
         return
     }
 
-    // Weapon selection (1..5)
-    if inp.weapon_slot >= 1 && inp.weapon_slot <= 5 {
+    // Weapon selection (1..8)
+    if inp.weapon_slot >= 1 && inp.weapon_slot <= 8 {
         let bit: u32 = 1 << inp.weapon_slot.to_u32()
         if (game.player.owned_weapons & bit) != 0 && weapon_has_ammo(game.player, inp.weapon_slot) {
             if inp.weapon_slot != game.player.weapon.current {
                 game.player.weapon.current = inp.weapon_slot
                 game.player.weapon.cooldown = 0.15
                 game.player.weapon.anim_frame = 0
+                game.player.weapon.anim_end = 0
                 game.player.weapon.anim_timer = 0.0
+                game.player.weapon.anim_loop = false
+                game.player.weapon.axe_hit_pending = false
             }
         }
     }
 
-    // Decay timers & recoil kick
+    // Decay cooldown, muzzle flash, recoil kick
     if game.player.weapon.cooldown > 0.0 {
         game.player.weapon.cooldown = max_f64(game.player.weapon.cooldown - dt, 0.0)
     }
@@ -3525,12 +4232,42 @@ priv fn step_weapons(bsp: BspMap, mut game: GameState, inp: PlayerInput, dt: f64
     if game.player.weapon.kick_pitch > 0.0 {
         game.player.weapon.kick_pitch = max_f64(game.player.weapon.kick_pitch - dt * 0.4, 0.0)
     }
-    if game.player.weapon.anim_timer > 0.0 {
-        game.player.weapon.anim_timer = max_f64(game.player.weapon.anim_timer - dt, 0.0)
-        let f = (game.player.weapon.anim_timer * 15.0).to_u64()
-        game.player.weapon.anim_frame = if f > 5 { 5 } else { f }
-    } else {
-        game.player.weapon.anim_frame = 0
+
+    // Authentic Quake 1 10 Hz (0.1s/frame) FORWARD view weapon animation state machine
+    let basis = angles_to_basis(game.player.yaw, game.player.pitch, 0.0)
+    let eye = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z + game.player.view_offset)
+    let quad_mult: i32 = if game.player.quad_timer > 0.0 { 4 } else { 1 }
+
+    if game.player.weapon.anim_frame > 0 {
+        game.player.weapon.anim_timer += dt
+        while game.player.weapon.anim_timer >= 0.1 {
+            game.player.weapon.anim_timer -= 0.1
+            game.player.weapon.anim_frame += 1
+            // Axe lands its melee strike on exact QuakeC hit frame (frame 3 for Swing A, frame 7 for Swing B)
+            if game.player.weapon.current == WPN_AXE && game.player.weapon.axe_hit_pending {
+                let af = game.player.weapon.anim_frame
+                if af == 3 || af == 7 {
+                    game.player.weapon.axe_hit_pending = false
+                    let (_, hit_wall, _) = fire_hitscan_ex(bsp, mut game, eye, basis.forward, 64.0, 20 * quad_mult, 120.0, true)
+                    if hit_wall {
+                        game.sfx.push(SFX_AXE_HIT_WALL, 220, 0)
+                    }
+                }
+            }
+            if game.player.weapon.anim_frame > game.player.weapon.anim_end {
+                let still_firing = (inp.buttons & BTN_FIRE) != 0 && weapon_has_ammo(game.player, game.player.weapon.current)
+                if game.player.weapon.anim_loop && still_firing {
+                    game.player.weapon.anim_frame = 1
+                } else {
+                    game.player.weapon.anim_frame = 0
+                    game.player.weapon.anim_end = 0
+                    game.player.weapon.anim_timer = 0.0
+                    game.player.weapon.anim_loop = false
+                    game.player.weapon.axe_hit_pending = false
+                    break
+                }
+            }
+        }
     }
 
     if (inp.buttons & BTN_FIRE) == 0 || game.player.weapon.cooldown > 0.0 {
@@ -3540,52 +4277,85 @@ priv fn step_weapons(bsp: BspMap, mut game: GameState, inp: PlayerInput, dt: f64
     let w = game.player.weapon.current
     if !weapon_has_ammo(game.player, w) {
         game.player.weapon.current = pick_best_weapon(game.player)
+        game.player.weapon.anim_frame = 0
+        game.player.weapon.anim_timer = 0.0
+        game.player.weapon.anim_loop = false
         return
     }
 
-    let basis = angles_to_basis(game.player.yaw, game.player.pitch, 0.0)
-    let eye = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z + game.player.view_offset)
-    let quad_mult: i32 = if game.player.quad_timer > 0.0 { 4 } else { 1 }
-
     if w == WPN_AXE {
         game.player.weapon.cooldown = 0.5
-        game.player.weapon.anim_timer = 0.35
-        game.player.weapon.anim_frame = 1
+        game.player.weapon.anim_timer = 0.0
+        game.player.weapon.anim_loop = false
+        game.player.weapon.axe_hit_pending = true
+        if game.player.weapon.axe_swing == 0 {
+            game.player.weapon.anim_frame = 1
+            game.player.weapon.anim_end = 4
+            game.player.weapon.axe_swing = 1
+        } else {
+            game.player.weapon.anim_frame = 5
+            game.player.weapon.anim_end = 8
+            game.player.weapon.axe_swing = 0
+        }
         game.sfx.push(SFX_AXE_SWING, 220, 0)
-        let _ = fire_hitscan(bsp, mut game, eye, basis.forward, 64.0, 20 * quad_mult, 120.0)
         return
     }
 
     if w == WPN_SHOTGUN {
         game.player.shells -= 1
         game.player.weapon.cooldown = 0.5
-        game.player.weapon.anim_timer = 0.4
-        game.player.weapon.muzzle_flash = 0.08
+        game.player.weapon.anim_frame = 1
+        game.player.weapon.anim_end = 6
+        game.player.weapon.anim_timer = 0.0
+        game.player.weapon.anim_loop = false
+        game.player.weapon.muzzle_flash = 0.1
         game.player.weapon.kick_pitch = 0.035
         game.sfx.push(SFX_SHOTGUN, 235, 0)
-        for _ in 0..6 {
+        for pi in 0..6 {
             let sr = game.rng.next_signed_f64() * 0.04
             let su = game.rng.next_signed_f64() * 0.04
             let dir = basis.forward.add_scaled(basis.right, sr).add_scaled(basis.up, su).normalize()
-            let _ = fire_hitscan(bsp, mut game, eye, dir, 2048.0, 4 * quad_mult, 40.0)
+            let _ = fire_hitscan_ex(bsp, mut game, eye, dir, 2048.0, 4 * quad_mult, 40.0, pi < 2)
         }
         alert_nearby_monsters(bsp, mut game, 900.0)
         return
     }
 
     if w == WPN_SUPER_SHOTGUN {
-        let cost = if game.player.shells >= 2 { 2 } else { 1 }
-        game.player.shells -= cost
+        // Authentic Quake 1 weapons.qc: if only 1 shell left, falls back to single Shotgun blast
+        if game.player.shells < 2 {
+            game.player.shells -= 1
+            game.player.weapon.cooldown = 0.5
+            game.player.weapon.anim_frame = 1
+            game.player.weapon.anim_end = 6
+            game.player.weapon.anim_timer = 0.0
+            game.player.weapon.anim_loop = false
+            game.player.weapon.muzzle_flash = 0.1
+            game.player.weapon.kick_pitch = 0.035
+            game.sfx.push(SFX_SHOTGUN, 235, 0)
+            for pi in 0..6 {
+                let sr = game.rng.next_signed_f64() * 0.04
+                let su = game.rng.next_signed_f64() * 0.04
+                let dir = basis.forward.add_scaled(basis.right, sr).add_scaled(basis.up, su).normalize()
+                let _ = fire_hitscan_ex(bsp, mut game, eye, dir, 2048.0, 4 * quad_mult, 40.0, pi < 2)
+            }
+            alert_nearby_monsters(bsp, mut game, 900.0)
+            return
+        }
+        game.player.shells -= 2
         game.player.weapon.cooldown = 0.7
-        game.player.weapon.anim_timer = 0.5
-        game.player.weapon.muzzle_flash = 0.1
-        game.player.weapon.kick_pitch = 0.06
+        game.player.weapon.anim_frame = 1
+        game.player.weapon.anim_end = 6
+        game.player.weapon.anim_timer = 0.0
+        game.player.weapon.anim_loop = false
+        game.player.weapon.muzzle_flash = 0.12
+        game.player.weapon.kick_pitch = 0.065
         game.sfx.push(SFX_SUPER_SHOTGUN, 245, 0)
-        for _ in 0..14 {
+        for pi in 0..14 {
             let sr = game.rng.next_signed_f64() * 0.14
             let su = game.rng.next_signed_f64() * 0.08
             let dir = basis.forward.add_scaled(basis.right, sr).add_scaled(basis.up, su).normalize()
-            let _ = fire_hitscan(bsp, mut game, eye, dir, 2048.0, 4 * quad_mult, 45.0)
+            let _ = fire_hitscan_ex(bsp, mut game, eye, dir, 2048.0, 4 * quad_mult, 45.0, pi < 3)
         }
         alert_nearby_monsters(bsp, mut game, 1024.0)
         return
@@ -3594,8 +4364,13 @@ priv fn step_weapons(bsp: BspMap, mut game: GameState, inp: PlayerInput, dt: f64
     if w == WPN_NAILGUN {
         game.player.nails -= 1
         game.player.weapon.cooldown = 0.1
-        game.player.weapon.anim_timer = 0.1
-        game.player.weapon.muzzle_flash = 0.05
+        if game.player.weapon.anim_frame == 0 {
+            game.player.weapon.anim_frame = 1
+            game.player.weapon.anim_timer = 0.0
+        }
+        game.player.weapon.anim_end = 8
+        game.player.weapon.anim_loop = true
+        game.player.weapon.muzzle_flash = 0.08
         game.player.weapon.kick_pitch = 0.015
         game.player.weapon.nail_side = -game.player.weapon.nail_side
         game.sfx.push(SFX_NAILGUN, 210, 0)
@@ -3620,30 +4395,137 @@ priv fn step_weapons(bsp: BspMap, mut game: GameState, inp: PlayerInput, dt: f64
         return
     }
 
-    // WPN_ROCKET_LAUNCHER
-    game.player.rockets -= 1
-    game.player.weapon.cooldown = 0.8
-    game.player.weapon.anim_timer = 0.55
-    game.player.weapon.muzzle_flash = 0.12
-    game.player.weapon.kick_pitch = 0.075
-    game.sfx.push(SFX_ROCKET, 245, 0)
-    let desired_muzzle = eye.add_scaled(basis.forward, 14.0).add_scaled(basis.up, -4.0)
-    let (muz_tr, _) = trace_world_and_brushes(bsp, game.brushes, 0, eye, desired_muzzle)
-    let muzzle = if muz_tr.allsolid || muz_tr.startsolid { eye } else { muz_tr.endpos }
-    game.projectiles.push(Projectile {
-        kind: PROJ_ROCKET
-        origin: muzzle
-        vel: basis.forward.scale(1000.0)
-        yaw: game.player.yaw
-        pitch: game.player.pitch
-        dmg: 100 * quad_mult
-        splash_dmg: 120 * quad_mult
-        splash_radius: 120.0
-        owner_is_player: true
-        active: true
-        ttl: 5.0
-        model_id: MDL_MISSILE
-    })
+    if w == WPN_SUPER_NAILGUN {
+        let is_super = game.player.nails >= 2
+        let cost = if is_super { 2 } else { 1 }
+        game.player.nails -= cost
+        game.player.weapon.cooldown = 0.1
+        if game.player.weapon.anim_frame == 0 {
+            game.player.weapon.anim_frame = 1
+            game.player.weapon.anim_timer = 0.0
+        }
+        game.player.weapon.anim_end = 8
+        game.player.weapon.anim_loop = true
+        game.player.weapon.muzzle_flash = 0.08
+        game.player.weapon.kick_pitch = 0.02
+        game.sfx.push(if is_super { SFX_SUPER_NAIL } else { SFX_NAILGUN }, 220, 0)
+        let desired_muzzle = eye.add_scaled(basis.forward, 12.0)
+        let (muz_tr, _) = trace_world_and_brushes(bsp, game.brushes, 0, eye, desired_muzzle)
+        let muzzle = if muz_tr.allsolid || muz_tr.startsolid { eye } else { muz_tr.endpos }
+        game.projectiles.push(Projectile {
+            kind: if is_super { PROJ_SUPER_NAIL } else { PROJ_NAIL }
+            origin: muzzle
+            vel: basis.forward.scale(1000.0)
+            yaw: game.player.yaw
+            pitch: game.player.pitch
+            dmg: (if is_super { 18 } else { 9 }) * quad_mult
+            splash_dmg: 0
+            splash_radius: 0.0
+            owner_is_player: true
+            active: true
+            ttl: 3.0
+            model_id: if is_super { MDL_S_SPIKE } else { MDL_SPIKE }
+        })
+        alert_nearby_monsters(bsp, mut game, 900.0)
+        return
+    }
+
+    if w == WPN_GRENADE_LAUNCHER {
+        game.player.rockets -= 1
+        game.player.weapon.cooldown = 0.6
+        game.player.weapon.anim_frame = 1
+        game.player.weapon.anim_end = 6
+        game.player.weapon.anim_timer = 0.0
+        game.player.weapon.anim_loop = false
+        game.player.weapon.muzzle_flash = 0.1
+        game.player.weapon.kick_pitch = 0.04
+        game.sfx.push(SFX_GRENADE_FIRE, 235, 0)
+        let desired_muzzle = eye.add_scaled(basis.forward, 14.0).add_scaled(basis.up, -4.0)
+        let (muz_tr, _) = trace_world_and_brushes(bsp, game.brushes, 0, eye, desired_muzzle)
+        let muzzle = if muz_tr.allsolid || muz_tr.startsolid { eye } else { muz_tr.endpos }
+        let gvel = basis.forward.scale(600.0)
+            .add(vec3(0.0, 0.0, 200.0))
+            .add_scaled(basis.right, game.rng.next_signed_f64() * 10.0)
+            .add_scaled(basis.up, game.rng.next_signed_f64() * 10.0)
+        game.projectiles.push(Projectile {
+            kind: PROJ_GRENADE
+            origin: muzzle
+            vel: gvel
+            yaw: game.player.yaw
+            pitch: det_atan2(gvel.z, gvel.len_xy())
+            dmg: 120 * quad_mult
+            splash_dmg: 120 * quad_mult
+            splash_radius: 160.0
+            owner_is_player: true
+            active: true
+            ttl: 2.5
+            model_id: MDL_GRENADE
+        })
+        alert_nearby_monsters(bsp, mut game, 1024.0)
+        return
+    }
+
+    if w == WPN_ROCKET_LAUNCHER {
+        game.player.rockets -= 1
+        game.player.weapon.cooldown = 0.8
+        game.player.weapon.anim_frame = 1
+        game.player.weapon.anim_end = 6
+        game.player.weapon.anim_timer = 0.0
+        game.player.weapon.anim_loop = false
+        game.player.weapon.muzzle_flash = 0.12
+        game.player.weapon.kick_pitch = 0.07
+        game.sfx.push(SFX_ROCKET, 245, 0)
+        let desired_muzzle = eye.add_scaled(basis.forward, 14.0).add_scaled(basis.up, -4.0)
+        let (muz_tr, _) = trace_world_and_brushes(bsp, game.brushes, 0, eye, desired_muzzle)
+        let muzzle = if muz_tr.allsolid || muz_tr.startsolid { eye } else { muz_tr.endpos }
+        let direct_dmg = (100 + game.rng.next_range(0, 20)) * quad_mult
+        game.projectiles.push(Projectile {
+            kind: PROJ_ROCKET
+            origin: muzzle
+            vel: basis.forward.scale(1000.0)
+            yaw: game.player.yaw
+            pitch: game.player.pitch
+            dmg: direct_dmg
+            splash_dmg: 120 * quad_mult
+            splash_radius: 160.0
+            owner_is_player: true
+            active: true
+            ttl: 5.0
+            model_id: MDL_MISSILE
+        })
+        alert_nearby_monsters(bsp, mut game, 1024.0)
+        return
+    }
+
+    // WPN_LIGHTNING (Thunderbolt: 600u continuous beam, 30 dmg/0.1s; underwater discharges 35*cells!)
+    let was_idle = game.player.weapon.anim_frame == 0
+    if game.player.waterlevel > 1 {
+        let cells_used = game.player.cells
+        game.player.cells = 0
+        game.player.weapon.cooldown = 0.2
+        game.sfx.push(SFX_EXPLODE, 250, 0)
+        let dis_dmg = 35 * cells_used * quad_mult
+        let dis_rad = min_f64((35 * cells_used).to_f64(), 600.0)
+        explode_at(bsp, mut game, eye, dis_dmg, dis_rad, -1)
+        damage_player(mut game, dis_dmg)
+        return
+    }
+    game.player.cells -= 1
+    game.player.weapon.cooldown = 0.1
+    if was_idle {
+        game.player.weapon.anim_frame = 1
+        game.player.weapon.anim_timer = 0.0
+        game.sfx.push(SFX_LIGHTNING_START, 235, 0)
+    } else {
+        game.sfx.push(SFX_LIGHTNING_HIT, 220, 0)
+    }
+    game.player.weapon.anim_end = 4
+    game.player.weapon.anim_loop = true
+    game.player.weapon.muzzle_flash = 0.1
+    game.player.weapon.kick_pitch = 0.015
+    let beam_start = eye.add_scaled(basis.forward, 12.0).add_scaled(basis.up, -4.0)
+    let (_, _, hit_pt) = fire_hitscan_ex(bsp, mut game, eye, basis.forward, 600.0, 30 * quad_mult, 40.0, true)
+    spawn_effect(mut game, FX_LIGHTNING, beam_start, hit_pt, 0.12, 8.0)
     alert_nearby_monsters(bsp, mut game, 1024.0)
 }
 
@@ -3651,8 +4533,9 @@ priv fn step_weapons(bsp: BspMap, mut game: GameState, inp: PlayerInput, dt: f64
 priv fn explode_at_depth(bsp: BspMap, mut game: GameState, center: Vec3, max_dmg: i32, radius: f64, direct_mon: i64, depth: u32) -> () {
     let basis = angles_to_basis(game.player.yaw, 0.0, 0.0)
     game.sfx.push_3d(SFX_EXPLODE, center, game.player.origin, basis.right, 250)
+    spawn_effect(mut game, FX_EXPLOSION, center, vec3_zero(), 0.45, clamp_f64(radius * 0.4, 24.0, 72.0))
 
-    // Splash on monsters (blocked by solid walls / closed doors via can_damage)
+    // Splash on monsters (blocked by solid walls / closed doors via can_damage; Shambler takes 50% explosive dmg)
     for i in 0..game.monsters.len() {
         if i.to_i64() == direct_mon {
             continue
@@ -3667,7 +4550,7 @@ priv fn explode_at_depth(bsp: BspMap, mut game: GameState, center: Vec3, max_dmg
             let scale = 1.0 - (dist / radius)
             let sdmg = (max_dmg.to_f64() * scale).to_i32()
             let dir = if dist > 0.1 { diff.scale(1.0 / dist) } else { vec3(0.0, 0.0, 1.0) }
-            damage_monster(mut game, i, sdmg, dir.scale(sdmg.to_f64() * 8.0))
+            damage_monster_ex(mut game, i, sdmg, dir.scale(sdmg.to_f64() * 8.0), true)
         }
     }
 
@@ -3676,7 +4559,7 @@ priv fn explode_at_depth(bsp: BspMap, mut game: GameState, center: Vec3, max_dmg
         if !game.barrels[i].active {
             continue
         }
-        let bc = vec3(game.barrels[i].origin.x, game.barrels[i].origin.y, game.barrels[i].origin.z + 32.0)
+        let bc = vec3(game.barrels[i].origin.x + 16.0, game.barrels[i].origin.y + 16.0, game.barrels[i].origin.z + 32.0)
         let dist = bc.sub(center).len()
         if dist < radius && can_damage(bsp, game.brushes, center, bc) {
             let scale = 1.0 - (dist / radius)
@@ -3694,7 +4577,6 @@ priv fn explode_at_depth(bsp: BspMap, mut game: GameState, center: Vec3, max_dmg
             let scale = 1.0 - (dist / radius)
             let raw_dmg = max_dmg.to_f64() * scale
             let dir = if dist > 0.1 { diff.scale(1.0 / dist) } else { vec3(0.0, 0.0, 1.0) }
-            // Quake rocket-jump impulse
             let impulse = raw_dmg * 6.5
             game.player.vel = game.player.vel.add_scaled(dir, impulse)
             if dir.z > 0.2 {
@@ -3714,17 +4596,30 @@ pub fn explode_at(bsp: BspMap, mut game: GameState, center: Vec3, max_dmg: i32, 
 }
 
 priv fn step_projectiles(bsp: BspMap, mut game: GameState, dt: f64) -> () {
+    let basis = angles_to_basis(game.player.yaw, 0.0, 0.0)
     let n = game.projectiles.len()
     for i in 0..n {
         if !game.projectiles[i].active {
             continue
         }
+        let p_kind = game.projectiles[i].kind
+        let is_bouncer = p_kind == PROJ_GRENADE || p_kind == PROJ_ENEMY_GRENADE
+        let has_gravity = is_bouncer || p_kind == PROJ_ZOM_GIB || p_kind == PROJ_LAVABALL
+        let is_explosive = p_kind == PROJ_ROCKET || is_bouncer || p_kind == PROJ_LAVABALL
+
         game.projectiles[i].ttl -= dt
         if game.projectiles[i].ttl <= 0.0 {
             game.projectiles[i].active = false
+            // Grenades detonate on fuse expiry (2.5s)!
+            if is_bouncer && game.projectiles[i].splash_radius > 0.0 {
+                let ep = vec3(game.projectiles[i].origin.x, game.projectiles[i].origin.y, game.projectiles[i].origin.z + 4.0)
+                let sd = game.projectiles[i].splash_dmg
+                let sr = game.projectiles[i].splash_radius
+                explode_at(bsp, mut game, ep, sd, sr, -1)
+            }
             continue
         }
-        if game.projectiles[i].kind == PROJ_ENEMY_GRENADE {
+        if has_gravity {
             let pv = game.projectiles[i].vel
             game.projectiles[i].vel = vec3(pv.x, pv.y, pv.z - SV_GRAVITY * dt)
         }
@@ -3780,7 +4675,7 @@ priv fn step_projectiles(bsp: BspMap, mut game: GameState, dt: f64) -> () {
                 }
             }
             if hit_mon >= 0 {
-                damage_monster(mut game, hit_mon.to_u64(), p_dmg, p_vel.normalize().scale(180.0))
+                damage_monster_ex(mut game, hit_mon.to_u64(), p_dmg, p_vel.normalize().scale(180.0), is_explosive)
                 direct_mon = hit_mon
                 explode_pos = p_origin.add_scaled(seg_dir, best_t)
                 exploded = true
@@ -3792,11 +4687,11 @@ priv fn step_projectiles(bsp: BspMap, mut game: GameState, dt: f64) -> () {
                         continue
                     }
                     let bo = game.barrels[j].origin
-                    let b_aabb = aabb(vec3(bo.x - 18.0, bo.y - 18.0, bo.z - 4.0), vec3(bo.x + 18.0, bo.y + 18.0, bo.z + 68.0))
+                    let b_aabb = aabb(vec3(bo.x - 4.0, bo.y - 4.0, bo.z - 4.0), vec3(bo.x + 32.0, bo.y + 32.0, bo.z + 68.0))
                     let t = ray_aabb_hit(p_origin, seg_dir, best_t, b_aabb)
                     if t >= 0.0 && (!wall_hit || t < seg_len) && t <= best_t {
                         let pt = p_origin.add_scaled(seg_dir, t)
-                        let bc = vec3(bo.x, bo.y, clamp_f64(pt.z, bo.z + 4.0, bo.z + 60.0))
+                        let bc = vec3(bo.x + 16.0, bo.y + 16.0, clamp_f64(pt.z, bo.z + 4.0, bo.z + 60.0))
                         if has_los(bsp, game.brushes, pt, bc) {
                             best_t = t
                             hit_bar = j.to_i64()
@@ -3832,6 +4727,9 @@ priv fn step_projectiles(bsp: BspMap, mut game: GameState, dt: f64) -> () {
                 let pt = p_origin.add_scaled(seg_dir, t)
                 let pc = vec3(po.x, po.y, clamp_f64(pt.z, po.z - 20.0, po.z + 28.0))
                 if has_los(bsp, game.brushes, pt, pc) {
+                    if p_kind == PROJ_ZOM_GIB {
+                        game.sfx.push(SFX_ZOMBIE_HIT, 215, 0)
+                    }
                     damage_player(mut game, p_dmg)
                     explode_pos = pt
                     exploded = true
@@ -3840,11 +4738,40 @@ priv fn step_projectiles(bsp: BspMap, mut game: GameState, dt: f64) -> () {
         }
 
         if !exploded && wall_hit {
+            if is_bouncer {
+                // Authentic Quake 1 MOVETYPE_BOUNCE (`overbounce = 1.5`, `weapons/bounce.wav`)
+                let bounced = clip_velocity(p_vel, tr.plane.normal, 1.5)
+                let spd = bounced.len()
+                if spd > 40.0 {
+                    game.sfx.push_3d(SFX_GRENADE_BOUNCE, hit_pos, game.player.origin, basis.right, 200)
+                }
+                let next_vel = if tr.plane.normal.z > 0.7 && bounced.z < 60.0 {
+                    if bounced.len_xy() < 25.0 {
+                        vec3_zero()
+                    } else {
+                        vec3(bounced.x * 0.55, bounced.y * 0.55, 0.0)
+                    }
+                } else {
+                    bounced
+                }
+                game.projectiles[i].origin = hit_pos.add_scaled(tr.plane.normal, 1.0)
+                game.projectiles[i].vel = next_vel
+                if next_vel.len() > 5.0 {
+                    game.projectiles[i].yaw = det_atan2(next_vel.y, next_vel.x)
+                    game.projectiles[i].pitch = det_atan2(next_vel.z, next_vel.len_xy())
+                }
+                continue
+            }
             if p_owner && brush_idx >= 0 && brush_idx.to_u64() < game.brushes.len() {
                 let _ = damage_brush(mut game, brush_idx.to_u64(), p_dmg)
             }
-            // Pull explosion slightly off the wall plane so splash CanDamage traces start in open air
             explode_pos = hit_pos.add_scaled(tr.plane.normal, 0.5)
+            if p_splash_r <= 0.0 {
+                spawn_effect(mut game, FX_SPARK, explode_pos, vec3_zero(), 0.25, 10.0)
+                if (p_kind == PROJ_NAIL || p_kind == PROJ_SUPER_NAIL || p_kind == PROJ_ENEMY_SPIKE) && game.rng.next_f64() < 0.3 {
+                    game.sfx.push_3d(SFX_RICOCHET, explode_pos, game.player.origin, basis.right, 165)
+                }
+            }
             exploded = true
         }
 
@@ -3855,6 +4782,10 @@ priv fn step_projectiles(bsp: BspMap, mut game: GameState, dt: f64) -> () {
             }
         } else {
             game.projectiles[i].origin = next
+            if has_gravity && p_vel.len() > 5.0 {
+                game.projectiles[i].yaw = det_atan2(p_vel.y, p_vel.x)
+                game.projectiles[i].pitch = det_atan2(p_vel.z, p_vel.len_xy())
+            }
         }
     }
 
@@ -3883,6 +4814,335 @@ priv fn step_projectiles(bsp: BspMap, mut game: GameState, dt: f64) -> () {
     }
 }
 
+priv fn start_monster_attack(mut game: GameState, idx: u64, dist: f64, in_melee_z: bool) -> () {
+    let mk = game.monsters[idx].kind
+    let m_org = game.monsters[idx].origin
+    let basis = angles_to_basis(game.player.yaw, 0.0, 0.0)
+    game.monsters[idx].state = AI_ATTACK
+    game.monsters[idx].did_fire = 0
+    game.monsters[idx].leap_active = false
+
+    if mk == MON_ARMY {
+        game.monsters[idx].attack_sub = 0
+        set_monster_anim(mut game.monsters[idx], 81, 89, false)
+    } else if mk == MON_DOG {
+        if dist <= 96.0 && in_melee_z {
+            game.monsters[idx].attack_sub = 0
+            set_monster_anim(mut game.monsters[idx], 0, 7, false)
+            game.sfx.push_3d(SFX_DOG_ATK, m_org, game.player.origin, basis.right, 215)
+        } else {
+            game.monsters[idx].attack_sub = 1
+            set_monster_anim(mut game.monsters[idx], 60, 68, false)
+        }
+    } else if mk == MON_OGRE {
+        if dist <= 100.0 && in_melee_z {
+            let sub: u8 = if game.rng.next_f64() < 0.5 { 1 } else { 2 }
+            game.monsters[idx].attack_sub = sub
+            if sub == 1 {
+                set_monster_anim(mut game.monsters[idx], 33, 46, false)
+            } else {
+                set_monster_anim(mut game.monsters[idx], 47, 60, false)
+            }
+            game.sfx.push_3d(SFX_OGRE_SAW, m_org, game.player.origin, basis.right, 220)
+        } else {
+            game.monsters[idx].attack_sub = 0
+            set_monster_anim(mut game.monsters[idx], 61, 66, false)
+        }
+    } else if mk == MON_KNIGHT {
+        if dist <= 68.0 {
+            game.monsters[idx].attack_sub = 0
+            set_monster_anim(mut game.monsters[idx], 42, 52, false)
+        } else {
+            game.monsters[idx].attack_sub = 1
+            set_monster_anim(mut game.monsters[idx], 17, 27, false)
+        }
+        game.sfx.push_3d(SFX_KNIGHT_ATK, m_org, game.player.origin, basis.right, 215)
+    } else if mk == MON_ZOMBIE {
+        let r = game.rng.next_f64()
+        if r < 0.34 {
+            game.monsters[idx].attack_sub = 0
+            set_monster_anim(mut game.monsters[idx], 52, 64, false)
+        } else if r < 0.67 {
+            game.monsters[idx].attack_sub = 1
+            set_monster_anim(mut game.monsters[idx], 65, 78, false)
+        } else {
+            game.monsters[idx].attack_sub = 2
+            set_monster_anim(mut game.monsters[idx], 79, 90, false)
+        }
+    } else if mk == MON_DEMON {
+        if dist <= 96.0 && in_melee_z {
+            game.monsters[idx].attack_sub = 0
+            set_monster_anim(mut game.monsters[idx], 54, 68, false)
+        } else {
+            game.monsters[idx].attack_sub = 1
+            set_monster_anim(mut game.monsters[idx], 27, 38, false)
+        }
+    } else if mk == MON_WIZARD {
+        game.monsters[idx].attack_sub = 0
+        set_monster_anim(mut game.monsters[idx], 29, 41, false)
+    } else if mk == MON_SHAMBLER {
+        if dist <= 96.0 && in_melee_z {
+            let r = game.rng.next_f64()
+            if r < 0.35 {
+                game.monsters[idx].attack_sub = 1
+                set_monster_anim(mut game.monsters[idx], 35, 46, false)
+                game.sfx.push_3d(SFX_SHAM_MELEE, m_org, game.player.origin, basis.right, 230)
+            } else if r < 0.68 {
+                game.monsters[idx].attack_sub = 2
+                set_monster_anim(mut game.monsters[idx], 47, 55, false)
+                game.sfx.push_3d(SFX_SHAM_MELEE, m_org, game.player.origin, basis.right, 230)
+            } else {
+                game.monsters[idx].attack_sub = 3
+                set_monster_anim(mut game.monsters[idx], 56, 64, false)
+                game.sfx.push_3d(SFX_SHAM_MELEE, m_org, game.player.origin, basis.right, 230)
+            }
+        } else {
+            game.monsters[idx].attack_sub = 0
+            set_monster_anim(mut game.monsters[idx], 65, 76, false)
+            game.sfx.push_3d(SFX_SHAM_CHARGE, m_org, game.player.origin, basis.right, 235)
+        }
+    } else if mk == MON_BOSS {
+        game.monsters[idx].attack_sub = 0
+        set_monster_anim(mut game.monsters[idx], 57, 79, false)
+    } else {
+        game.monsters[idx].attack_sub = 0
+        set_monster_anim(mut game.monsters[idx], 0, 7, false)
+    }
+}
+
+priv fn spawn_enemy_projectile(
+    bsp: BspMap,
+    mut game: GameState,
+    m_eye: Vec3,
+    p_eye: Vec3,
+    kind: u8,
+    speed: f64,
+    up_boost: f64,
+    dmg: i32,
+    splash_dmg: i32,
+    splash_radius: f64,
+    ttl: f64,
+    model_id: i32
+) -> bool {
+    let dir = p_eye.sub(m_eye).normalize()
+    let desired_muzzle = m_eye.add_scaled(dir, 14.0)
+    let (muz_tr, _) = trace_world_and_brushes(bsp, game.brushes, 0, m_eye, desired_muzzle)
+    if muz_tr.allsolid || muz_tr.startsolid || muz_tr.fraction < 1.0 {
+        return false
+    }
+    let pvel = vec3(dir.x * speed, dir.y * speed, dir.z * speed + up_boost)
+    game.projectiles.push(Projectile {
+        kind
+        origin: desired_muzzle
+        vel: pvel
+        yaw: det_atan2(pvel.y, pvel.x)
+        pitch: det_atan2(pvel.z, pvel.len_xy())
+        dmg
+        splash_dmg
+        splash_radius
+        owner_is_player: false
+        active: true
+        ttl
+        model_id
+    })
+    true
+}
+
+priv fn max_i32(a: i32, b: i32) -> i32 {
+    if a > b { a } else { b }
+}
+
+priv fn trigger_monster_attack_frame(bsp: BspMap, mut game: GameState, idx: u64, frame: u64) -> () {
+    let mk = game.monsters[idx].kind
+    let m_origin = game.monsters[idx].origin
+    let m_eye = monster_eye_pos(game.monsters[idx])
+    let p_eye = player_eye_pos(game.player)
+    let to_p = game.player.origin.sub(m_origin)
+    let dist = to_p.len()
+    let basis = angles_to_basis(game.player.yaw, 0.0, 0.0)
+    let los = game.player.alive && has_los(bsp, game.brushes, m_eye, p_eye)
+
+    if mk == MON_ARMY {
+        // Authentic soldier.qc: shoot5 (frame 85) fires 4 pellets x 4 dmg with spread 0.1 + EF_MUZZLEFLASH
+        if frame == 85 && los && dist < 850.0 {
+            game.monsters[idx].muzzle_flash = 0.12
+            game.sfx.push_3d(SFX_SOLDIER_ATK, m_origin, game.player.origin, basis.right, 220)
+            let p_target = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z + 16.0)
+            let aim_dir = p_target.sub(m_eye).normalize()
+            spawn_effect(mut game, FX_MUZZLE, m_eye.add_scaled(aim_dir, 14.0), vec3_zero(), 0.08, 12.0)
+            let m_right = vec3(det_sin(game.monsters[idx].yaw), -det_cos(game.monsters[idx].yaw), 0.0)
+            let m_up = vec3(0.0, 0.0, 1.0)
+            let total_dmg: i32 = 0
+            for _ in 0..4 {
+                let sr = game.rng.next_signed_f64() * 0.1
+                let su = game.rng.next_signed_f64() * 0.1
+                let ray_dir = aim_dir.add_scaled(m_right, sr).add_scaled(m_up, su).normalize()
+                let end = m_eye.add_scaled(ray_dir, 1024.0)
+                let (tr, _) = trace_world_and_brushes(bsp, game.brushes, 0, m_eye, end)
+                let wall_dist = 1024.0 * tr.fraction
+                let po = game.player.origin
+                let p_box = aabb(vec3(po.x - 16.0, po.y - 16.0, po.z - 24.0), vec3(po.x + 16.0, po.y + 16.0, po.z + 32.0))
+                let ht = ray_aabb_hit(m_eye, ray_dir, wall_dist, p_box)
+                if ht >= 0.0 && !tr.allsolid && !tr.startsolid && (tr.fraction >= 1.0 || ht < wall_dist) {
+                    total_dmg += 4
+                } else if tr.fraction < 1.0 && !tr.startsolid {
+                    spawn_effect(mut game, FX_SPARK, tr.endpos.add_scaled(tr.plane.normal, 1.0), vec3_zero(), 0.2, 8.0)
+                }
+            }
+            if total_dmg > 0 {
+                damage_player(mut game, total_dmg)
+            }
+        }
+        return
+    }
+
+    if mk == MON_DOG {
+        if game.monsters[idx].attack_sub == 0 {
+            // Bite hits on frame 3 (attack4): range <= 100, (r+r+r)*8 avg 12
+            if frame == 3 && los && dist <= 100.0 && abs_f64(to_p.z) <= 44.0 {
+                let rsum = game.rng.next_f64() + game.rng.next_f64() + game.rng.next_f64()
+                let dmg = max_i32((rsum * 8.0).to_i32(), 4)
+                damage_player(mut game, dmg)
+            }
+        } else if frame == 61 {
+            // Leap launch on frame 61 (leap2): fwd*300 + up*200
+            let yaw = game.monsters[idx].yaw
+            game.monsters[idx].vel = vec3(det_cos(yaw) * 300.0, det_sin(yaw) * 300.0, 200.0)
+            game.monsters[idx].leap_active = true
+            game.sfx.push_3d(SFX_DOG_ATK, m_origin, game.player.origin, basis.right, 220)
+        }
+        return
+    }
+
+    if mk == MON_OGRE {
+        if game.monsters[idx].attack_sub == 0 {
+            // Grenade fires on frame 63 (shoot3) + EF_MUZZLEFLASH
+            if frame == 63 && los {
+                game.monsters[idx].muzzle_flash = 0.12
+                if spawn_enemy_projectile(bsp, mut game, m_eye, p_eye, PROJ_ENEMY_GRENADE, 600.0, 200.0, 40, 40, 100.0, 2.5, MDL_GRENADE) {
+                    game.sfx.push_3d(SFX_GRENADE_FIRE, m_origin, game.player.origin, basis.right, 225)
+                    spawn_effect(mut game, FX_MUZZLE, m_eye, vec3_zero(), 0.08, 14.0)
+                }
+            }
+        } else {
+            // Chainsaw hits on swing 38..41 or smash 52..56
+            let hit_frame = (frame >= 38 && frame <= 41) || (frame >= 52 && frame <= 56)
+            if hit_frame && los && dist <= 100.0 && abs_f64(to_p.z) <= 48.0 {
+                let rsum = game.rng.next_f64() + game.rng.next_f64() + game.rng.next_f64()
+                let dmg = max_i32((rsum * 4.0).to_i32(), 2)
+                damage_player(mut game, dmg)
+            }
+        }
+        return
+    }
+
+    if mk == MON_KNIGHT {
+        // Standing slash hits on 47..49; charging run-slash hits on 21..25
+        let hit_frame = (frame >= 47 && frame <= 49) || (frame >= 21 && frame <= 25)
+        if hit_frame && los && dist <= 68.0 && abs_f64(to_p.z) <= 44.0 {
+            let rsum = game.rng.next_f64() + game.rng.next_f64() + game.rng.next_f64()
+            let dmg = max_i32((rsum * 3.0).to_i32(), 2)
+            damage_player(mut game, dmg)
+        }
+        return
+    }
+
+    if mk == MON_ZOMBIE {
+        // Throws flesh chunk on final frame: A=64, B=78, C=90
+        if (frame == 64 || frame == 78 || frame == 90) && los {
+            if spawn_enemy_projectile(bsp, mut game, m_eye, p_eye, PROJ_ZOM_GIB, 600.0, 200.0, 10, 0, 0.0, 3.0, MDL_ZOM_GIB) {
+                game.sfx.push_3d(SFX_ZOMBIE_ATK, m_origin, game.player.origin, basis.right, 215)
+            }
+        }
+        return
+    }
+
+    if mk == MON_DEMON {
+        if game.monsters[idx].attack_sub == 0 {
+            // Melee claw hits on frame 58 (attacka5) AND frame 64 (attacka11)
+            if (frame == 58 || frame == 64) && los && dist <= 100.0 && abs_f64(to_p.z) <= 48.0 {
+                let dmg = game.rng.next_range(10, 15)
+                damage_player(mut game, dmg)
+                game.sfx.push_3d(SFX_DEMON_ATK, m_origin, game.player.origin, basis.right, 230)
+            }
+        } else if frame == 30 {
+            // Leap launch on frame 30 (leap4): fwd*600 + up*250
+            let yaw = game.monsters[idx].yaw
+            game.monsters[idx].vel = vec3(det_cos(yaw) * 600.0, det_sin(yaw) * 600.0, 250.0)
+            game.monsters[idx].leap_active = true
+            game.sfx.push_3d(SFX_DEMON_JUMP, m_origin, game.player.origin, basis.right, 235)
+        }
+        return
+    }
+
+    if mk == MON_WIZARD {
+        // Twin floating green acid bolts on frames 31 and 36
+        if (frame == 31 || frame == 36) && los {
+            if spawn_enemy_projectile(bsp, mut game, m_eye, p_eye, PROJ_WIZ_SPIKE, 600.0, 0.0, 9, 0, 0.0, 4.0, MDL_W_SPIKE) {
+                game.sfx.push_3d(SFX_WIZ_ATK, m_origin, game.player.origin, basis.right, 220)
+            }
+        }
+        return
+    }
+
+    if mk == MON_SHAMBLER {
+        if game.monsters[idx].attack_sub == 0 {
+            if frame >= 67 && frame <= 70 {
+                game.monsters[idx].muzzle_flash = 0.12
+            }
+            // Hitscan lightning bolt (600u, 10 dmg) on frames 70 (+ sboom), 73, 74
+            if (frame == 70 || frame == 73 || frame == 74) && game.player.alive {
+                if frame == 70 {
+                    game.sfx.push_3d(SFX_SHAM_BOOM, m_origin, game.player.origin, basis.right, 245)
+                }
+                let p_target = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z + 16.0)
+                let diff = p_target.sub(m_eye)
+                let d = diff.len()
+                let dir = if d > 0.1 { diff.scale(1.0 / d) } else { vec3(1.0, 0.0, 0.0) }
+                let reach = min_f64(d, 600.0)
+                let end_pt = m_eye.add_scaled(dir, reach)
+                let (tr, _) = trace_world_and_brushes(bsp, game.brushes, 0, m_eye, end_pt)
+                spawn_effect(mut game, FX_LIGHTNING, m_eye, tr.endpos, 0.14, 10.0)
+                if d <= 600.0 && !tr.allsolid && !tr.startsolid && tr.fraction >= 1.0 {
+                    damage_player(mut game, 10)
+                }
+            }
+        } else if game.monsters[idx].attack_sub == 1 {
+            // Smash hits on frame 44 for (r+r+r)*40 avg 60
+            if frame == 44 && los && dist <= 100.0 && abs_f64(to_p.z) <= 56.0 {
+                let rsum = game.rng.next_f64() + game.rng.next_f64() + game.rng.next_f64()
+                let dmg = max_i32((rsum * 40.0).to_i32(), 20)
+                damage_player(mut game, dmg)
+                game.sfx.push_3d(SFX_SHAM_SMACK, m_origin, game.player.origin, basis.right, 240)
+            }
+        } else {
+            // Swing right (53) or left (62) hits for (r+r+r)*20 avg 30
+            if (frame == 53 || frame == 62) && los && dist <= 100.0 && abs_f64(to_p.z) <= 56.0 {
+                let rsum = game.rng.next_f64() + game.rng.next_f64() + game.rng.next_f64()
+                let dmg = max_i32((rsum * 20.0).to_i32(), 12)
+                damage_player(mut game, dmg)
+                game.sfx.push_3d(SFX_SHAM_SMACK, m_origin, game.player.origin, basis.right, 235)
+            }
+        }
+        return
+    }
+
+    if mk == MON_BOSS {
+        // Chthon throws fiery lavaballs on frames 65 and 76
+        if (frame == 65 || frame == 76) && los {
+            if spawn_enemy_projectile(bsp, mut game, m_eye, p_eye, PROJ_LAVABALL, 600.0, 150.0, 35, 50, 120.0, 4.0, MDL_LAVABALL) {
+                game.sfx.push_3d(SFX_BOSS_THROW, m_origin, game.player.origin, basis.right, 245)
+            }
+        }
+        return
+    }
+
+    // MON_FISH bite on frame 3
+    if frame == 3 && los && dist <= 68.0 && abs_f64(to_p.z) <= 44.0 {
+        damage_player(mut game, 6)
+    }
+}
+
 priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
     let basis = angles_to_basis(game.player.yaw, 0.0, 0.0)
     let p_eye = player_eye_pos(game.player)
@@ -3892,127 +5152,235 @@ priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
             continue
         }
         game.monsters[i].anim_time += dt
-        let m_anim = game.monsters[i].anim_time
-        let m_state = game.monsters[i].state
-
-        if m_state == AI_DEAD {
-            if game.monsters[i].state_timer > 0.0 {
-                game.monsters[i].state_timer = max_f64(game.monsters[i].state_timer - dt, 0.0)
-                game.monsters[i].frame = 8 + ((0.6 - game.monsters[i].state_timer) * 10.0).to_u64()
-            }
-            continue
+        if game.monsters[i].pain_cd > 0.0 {
+            game.monsters[i].pain_cd = max_f64(game.monsters[i].pain_cd - dt, 0.0)
         }
-
+        if game.monsters[i].muzzle_flash > 0.0 {
+            game.monsters[i].muzzle_flash = max_f64(game.monsters[i].muzzle_flash - dt, 0.0)
+        }
         if game.monsters[i].attack_cd > 0.0 {
             game.monsters[i].attack_cd = max_f64(game.monsters[i].attack_cd - dt, 0.0)
         }
 
-        let m_origin = game.monsters[i].origin
+        let m_state = game.monsters[i].state
         let m_kind = game.monsters[i].kind
-        let to_p = game.player.origin.sub(m_origin)
-        let dist = to_p.len()
-        let m_eye = monster_eye_pos(game.monsters[i])
 
-        if m_state == AI_IDLE {
-            game.monsters[i].frame = ((m_anim * 4.0).to_u64()) % 4
-            let sight_dist = if game.player.invis_timer > 0.0 { 96.0 } else { 960.0 }
-            if game.player.alive && dist < sight_dist && has_los(bsp, game.brushes, m_eye, p_eye) {
-                game.monsters[i].state = AI_CHASE
-                game.monsters[i].yaw = det_atan2(to_p.y, to_p.x)
-                game.sfx.push_3d(monster_sight_sfx(m_kind), m_origin, game.player.origin, basis.right, 220)
+        // 1. AI_DEAD: play full collapse animation at 10 Hz, then rest permanently on final corpse frame!
+        if m_state == AI_DEAD {
+            if game.monsters[i].frame < game.monsters[i].anim_end {
+                game.monsters[i].anim_frame_timer += dt
+                while game.monsters[i].anim_frame_timer >= 0.1 && game.monsters[i].frame < game.monsters[i].anim_end {
+                    game.monsters[i].anim_frame_timer -= 0.1
+                    game.monsters[i].frame += 1
+                }
+            }
+            // Flying Scrag falls to floor with gravity while dying
+            if m_kind == MON_WIZARD {
+                let vz = game.monsters[i].vel.z - SV_GRAVITY * dt
+                let m_org = game.monsters[i].origin
+                let next_p = vec3(m_org.x, m_org.y, m_org.z + vz * dt)
+                let (tr, _) = trace_world_and_brushes(bsp, game.brushes, 1, m_org, next_p)
+                game.monsters[i].origin = tr.endpos
+                game.monsters[i].vel = vec3(0.0, 0.0, if tr.fraction < 1.0 { 0.0 } else { vz })
             }
             continue
         }
 
+        // 2. AI_KNOCKDOWN (Zombie paine 162..191: falls at 171, lies 5s at 172, rises 173..191!)
+        if m_state == AI_KNOCKDOWN {
+            if game.monsters[i].frame == 172 && game.monsters[i].down_timer > 0.0 {
+                game.monsters[i].down_timer = max_f64(game.monsters[i].down_timer - dt, 0.0)
+                continue
+            }
+            game.monsters[i].anim_frame_timer += dt
+            while game.monsters[i].anim_frame_timer >= 0.1 {
+                game.monsters[i].anim_frame_timer -= 0.1
+                game.monsters[i].frame += 1
+                let f = game.monsters[i].frame
+                if f == 171 {
+                    game.sfx.push_3d(SFX_ZOMBIE_FALL, game.monsters[i].origin, game.player.origin, basis.right, 215)
+                } else if f == 172 {
+                    game.monsters[i].down_timer = 5.0
+                    break
+                } else if f > game.monsters[i].anim_end {
+                    game.monsters[i].solid = true
+                    game.monsters[i].shootable = true
+                    game.monsters[i].hp = 60
+                    let (r0, r1) = monster_run_range(MON_ZOMBIE)
+                    game.monsters[i].state = AI_CHASE
+                    set_monster_anim(mut game.monsters[i], r0, r1, true)
+                    break
+                }
+            }
+            continue
+        }
+
+        let m_origin = game.monsters[i].origin
+        let to_p = game.player.origin.sub(m_origin)
+        let dist = to_p.len()
+        let m_eye = monster_eye_pos(game.monsters[i])
+
+        // 3. AI_IDLE: 10 Hz stand animation loop; Crucified Zombie stays forever in cruc_1..6
+        if m_state == AI_IDLE {
+            game.monsters[i].anim_frame_timer += dt
+            while game.monsters[i].anim_frame_timer >= 0.1 {
+                game.monsters[i].anim_frame_timer -= 0.1
+                if game.monsters[i].frame >= game.monsters[i].anim_end {
+                    game.monsters[i].frame = game.monsters[i].anim_start
+                } else {
+                    game.monsters[i].frame += 1
+                }
+            }
+            let is_cruc = m_kind == MON_ZOMBIE && (game.monsters[i].spawnflags & 1) != 0
+            if !is_cruc {
+                let sight_dist = if game.player.invis_timer > 0.0 { 96.0 } else { 960.0 }
+                if game.player.alive && dist < sight_dist && has_los(bsp, game.brushes, m_eye, p_eye) {
+                    let (r0, r1) = monster_run_range(m_kind)
+                    game.monsters[i].state = AI_CHASE
+                    set_monster_anim(mut game.monsters[i], r0, r1, true)
+                    game.monsters[i].yaw = det_atan2(to_p.y, to_p.x)
+                    game.sfx.push_3d(monster_sight_sfx(m_kind), m_origin, game.player.origin, basis.right, 220)
+                }
+            }
+            continue
+        }
+
+        // 4. AI_PAIN: 10 Hz flinch frames, then resume AI_CHASE
         if m_state == AI_PAIN {
-            game.monsters[i].state_timer -= dt
-            game.monsters[i].frame = 6
-            if game.monsters[i].state_timer <= 0.0 {
-                game.monsters[i].state = AI_CHASE
+            game.monsters[i].anim_frame_timer += dt
+            while game.monsters[i].anim_frame_timer >= 0.1 {
+                game.monsters[i].anim_frame_timer -= 0.1
+                game.monsters[i].frame += 1
+                if game.monsters[i].frame > game.monsters[i].anim_end {
+                    let (r0, r1) = monster_run_range(m_kind)
+                    game.monsters[i].state = AI_CHASE
+                    set_monster_anim(mut game.monsters[i], r0, r1, true)
+                    break
+                }
             }
             continue
         }
 
         if !game.player.alive {
+            let (s0, s1) = monster_stand_range(m_kind, game.monsters[i].spawnflags)
             game.monsters[i].state = AI_IDLE
+            set_monster_anim(mut game.monsters[i], s0, s1, true)
             continue
         }
 
         let desired_yaw = det_atan2(to_p.y, to_p.x)
-        game.monsters[i].yaw = desired_yaw
+        if !game.monsters[i].leap_active {
+            game.monsters[i].yaw = desired_yaw
+        }
 
+        // 5. AI_ATTACK: authentic 10 Hz windup -> exact fire/hit frame -> recovery
         if m_state == AI_ATTACK {
-            game.monsters[i].state_timer -= dt
-            game.monsters[i].frame = 4 + (((m_anim * 10.0).to_u64()) % 2)
-            if game.monsters[i].state_timer <= 0.0 {
-                let los = has_los(bsp, game.brushes, m_eye, p_eye)
-                if m_kind == MON_DOG || m_kind == MON_KNIGHT || m_kind == MON_DEMON || m_kind == MON_FISH {
-                    let melee_range = if m_kind == MON_DEMON { 78.0 } else { 64.0 }
-                    if dist <= melee_range && abs_f64(to_p.z) <= 44.0 && los {
-                        let dmg = if m_kind == MON_DEMON { 18 } else if m_kind == MON_KNIGHT { 12 } else if m_kind == MON_FISH { 6 } else { 8 }
-                        damage_player(mut game, dmg)
-                    }
-                    game.monsters[i].attack_cd = if m_kind == MON_DOG || m_kind == MON_FISH { 0.6 } else { 0.9 }
-                } else if m_kind == MON_ARMY {
-                    if los && dist < 800.0 {
-                        // Trace actual hitscan shot ray from monster muzzle to player chest through world + solid brushes
-                        let p_target = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z + 18.0)
-                        let (shot_tr, _) = trace_world_and_brushes(bsp, game.brushes, 0, m_eye, p_target)
-                        if !shot_tr.allsolid && !shot_tr.startsolid && shot_tr.fraction >= 1.0 {
-                            game.sfx.push_3d(SFX_SOLDIER_ATK, m_origin, game.player.origin, basis.right, 210)
-                            let hit_chance = clamp_f64(1.0 - dist / 900.0, 0.2, 0.85)
-                            if game.rng.next_f64() < hit_chance {
-                                let dmg = game.rng.next_range(4, 12)
-                                damage_player(mut game, dmg)
-                            }
+            // Handle airborne leap motion & touch damage for Dog & Fiend
+            if game.monsters[i].leap_active {
+                let lv = game.monsters[i].vel
+                let nvel = vec3(lv.x, lv.y, lv.z - SV_GRAVITY * dt)
+                let (lpos, clipped_vel, _) = slide_move(bsp, game.brushes, 1, game.monsters[i].origin, nvel, dt)
+                game.monsters[i].origin = lpos
+                game.monsters[i].vel = clipped_vel
+                let spd = clipped_vel.len()
+                let cur_dist = game.player.origin.sub(lpos).len()
+                if game.monsters[i].did_fire == 0 && cur_dist <= game.monsters[i].radius + 26.0 && spd > 180.0 {
+                    if has_los(bsp, game.brushes, monster_eye_pos(game.monsters[i]), p_eye) {
+                        let ldmg = if m_kind == MON_DEMON {
+                            game.rng.next_range(40, 50)
+                        } else {
+                            game.rng.next_range(10, 20)
                         }
+                        damage_player(mut game, ldmg)
+                        game.monsters[i].did_fire = 1
                     }
-                    game.monsters[i].attack_cd = 1.25
-                } else {
-                    if los {
-                        let dir = p_eye.sub(m_eye).normalize()
-                        let desired_muzzle = m_eye.add_scaled(dir, 14.0)
-                        let (muz_tr, _) = trace_world_and_brushes(bsp, game.brushes, 0, m_eye, desired_muzzle)
-                        if !muz_tr.allsolid && !muz_tr.startsolid && muz_tr.fraction >= 1.0 {
-                            let is_grenade = m_kind == MON_OGRE || m_kind == MON_BOSS
-                            let pvel = if is_grenade {
-                                vec3(dir.x * 520.0, dir.y * 520.0, dir.z * 520.0 + 180.0)
-                            } else {
-                                dir.scale(600.0)
-                            }
-                            game.projectiles.push(Projectile {
-                                kind: if is_grenade { PROJ_ENEMY_GRENADE } else { PROJ_ENEMY_SPIKE }
-                                origin: desired_muzzle
-                                vel: pvel
-                                yaw: desired_yaw
-                                pitch: 0.0
-                                dmg: if m_kind == MON_BOSS { 35 } else if is_grenade { 20 } else { 10 }
-                                splash_dmg: if is_grenade { 30 } else { 0 }
-                                splash_radius: if is_grenade { 80.0 } else { 0.0 }
-                                owner_is_player: false
-                                active: true
-                                ttl: 3.0
-                                model_id: if is_grenade { MDL_GRENADE } else { MDL_SPIKE }
-                            })
-                        }
-                    }
-                    game.monsters[i].attack_cd = 1.5
                 }
-                game.monsters[i].state = AI_CHASE
+                let down_end = vec3(lpos.x, lpos.y, lpos.z - 2.0)
+                let (gtr, _) = trace_world_and_brushes(bsp, game.brushes, 1, lpos, down_end)
+                if gtr.fraction < 1.0 && clipped_vel.z <= 0.0 {
+                    game.monsters[i].leap_active = false
+                    game.monsters[i].vel = vec3_zero()
+                }
+            } else if m_kind == MON_KNIGHT && game.monsters[i].attack_sub == 1 {
+                // Knight charging slash advances forward during runattack1..11
+                let fdir = vec3(det_cos(desired_yaw), det_sin(desired_yaw), 0.0)
+                let step_try = game.monsters[i].origin.add_scaled(fdir, 140.0 * dt)
+                let (tr, _) = trace_world_and_brushes(bsp, game.brushes, 1, game.monsters[i].origin, vec3(step_try.x, step_try.y, game.monsters[i].origin.z + 2.0))
+                if tr.fraction > 0.2 {
+                    let moved = drop_to_floor_brushes(bsp, game.brushes, tr.endpos, 1)
+                    if abs_f64(moved.z - game.monsters[i].origin.z) <= 24.0 {
+                        game.monsters[i].origin = moved
+                    }
+                }
+            }
+
+            game.monsters[i].anim_frame_timer += dt
+            while game.monsters[i].anim_frame_timer >= 0.1 {
+                game.monsters[i].anim_frame_timer -= 0.1
+                game.monsters[i].frame += 1
+                let f = game.monsters[i].frame
+                if f > game.monsters[i].anim_end {
+                    let cd = if m_kind == MON_DOG || m_kind == MON_FISH {
+                        0.6
+                    } else if m_kind == MON_KNIGHT {
+                        0.7
+                    } else if m_kind == MON_ARMY {
+                        1.0 + game.rng.next_f64()
+                    } else if m_kind == MON_WIZARD {
+                        2.0
+                    } else if m_kind == MON_SHAMBLER {
+                        1.3
+                    } else {
+                        1.2
+                    }
+                    game.monsters[i].attack_cd = cd
+                    game.monsters[i].leap_active = false
+                    let (r0, r1) = monster_run_range(m_kind)
+                    game.monsters[i].state = AI_CHASE
+                    set_monster_anim(mut game.monsters[i], r0, r1, true)
+                    break
+                } else {
+                    trigger_monster_attack_frame(bsp, mut game, i, f)
+                }
             }
             continue
         }
 
-        // AI_CHASE
-        game.monsters[i].frame = ((m_anim * 8.0).to_u64()) % 4
-        let is_melee = m_kind == MON_DOG || m_kind == MON_KNIGHT || m_kind == MON_DEMON || m_kind == MON_FISH
-        let atk_range = if is_melee { 62.0 } else { 520.0 }
-        let has_los_now = dist < 960.0 && has_los(bsp, game.brushes, m_eye, p_eye)
-        let in_melee_z = !is_melee || abs_f64(to_p.z) <= 44.0
+        // 6. AI_CHASE: 10 Hz run animation + movement + attack selection
+        game.monsters[i].anim_frame_timer += dt
+        while game.monsters[i].anim_frame_timer >= 0.1 {
+            game.monsters[i].anim_frame_timer -= 0.1
+            if game.monsters[i].frame >= game.monsters[i].anim_end {
+                game.monsters[i].frame = game.monsters[i].anim_start
+            } else {
+                game.monsters[i].frame += 1
+            }
+        }
 
-        if has_los_now && in_melee_z && dist <= atk_range && game.monsters[i].attack_cd <= 0.0 {
-            game.monsters[i].state = AI_ATTACK
-            game.monsters[i].state_timer = 0.25
+        let is_melee_only = m_kind == MON_DOG || m_kind == MON_KNIGHT || m_kind == MON_DEMON || m_kind == MON_FISH
+        let atk_range = if m_kind == MON_DEMON {
+            240.0
+        } else if m_kind == MON_DOG {
+            145.0
+        } else if m_kind == MON_KNIGHT {
+            120.0
+        } else if m_kind == MON_FISH {
+            64.0
+        } else if m_kind == MON_SHAMBLER {
+            580.0
+        } else {
+            540.0
+        }
+        let has_los_now = dist < 960.0 && has_los(bsp, game.brushes, m_eye, p_eye)
+        let in_melee_z = abs_f64(to_p.z) <= 48.0
+        let can_attack_z = if is_melee_only {
+            in_melee_z
+        } else {
+            true
+        }
+
+        if has_los_now && can_attack_z && dist <= atk_range && game.monsters[i].attack_cd <= 0.0 {
+            start_monster_attack(mut game, i, dist, in_melee_z)
             continue
         }
 
@@ -4020,8 +5388,29 @@ priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
             continue
         }
 
+        // Flying Scrag & Swimming Fish move in 3D without dropping to floor!
+        if m_kind == MON_WIZARD || m_kind == MON_FISH {
+            let move_ang = if dist < 220.0 && has_los_now {
+                wrap_angle(desired_yaw + game.monsters[i].strafe_dir * 0.85)
+            } else {
+                desired_yaw
+            }
+            let desired_z = game.player.origin.z + (if m_kind == MON_WIZARD { 28.0 } else { 0.0 })
+            let dz = clamp_f64((desired_z - m_origin.z) * 1.5, -80.0, 80.0)
+            let m_speed = game.monsters[i].speed
+            let fly_vel = vec3(det_cos(move_ang) * m_speed, det_sin(move_ang) * m_speed, dz)
+            let next_try = m_origin.add_scaled(fly_vel, dt)
+            let (tr, _) = trace_world_and_brushes(bsp, game.brushes, 1, m_origin, next_try)
+            if tr.fraction > 0.2 && !tr.startsolid && !tr.allsolid {
+                game.monsters[i].origin = tr.endpos
+            } else {
+                game.monsters[i].strafe_dir = -game.monsters[i].strafe_dir
+            }
+            continue
+        }
+
         let move_ang = desired_yaw
-        if !is_melee && dist < 240.0 && has_los_now {
+        if !is_melee_only && dist < 240.0 && has_los_now {
             move_ang = wrap_angle(desired_yaw + game.monsters[i].strafe_dir * 0.9)
         }
         let step_dir = vec3(det_cos(move_ang), det_sin(move_ang), 0.0)
@@ -4063,12 +5452,40 @@ pub fn step_game_tick(bsp: BspMap, mut game: GameState, inp: PlayerInput) -> () 
     step_weapons(bsp, mut game, inp, dt)
     step_projectiles(bsp, mut game, dt)
     step_monsters(bsp, mut game, dt)
+    step_effects(mut game, dt)
 
     game.prev_buttons = inp.buttons
 }
 
-/// Builds the complete `RenderScene` snapshot for `renderer.blood` from `GameState`.
-pub fn build_render_scene(bsp: BspMap, game: GameState) -> RenderScene {
+priv fn resolve_monster_render_frame(m: Monster, models: Vec<MdlModel>) -> u64 {
+    if m.model_id >= 0 && m.model_id.to_u64() < models.len() {
+        let nf = models[m.model_id.to_u64()].frame_group_start.len()
+        // Built-in 6-frame procedural demo soldier fallback maps logical AI state to stand/walk/shoot/pain/death
+        if nf == 6 {
+            if m.state == AI_DEAD || m.state == AI_KNOCKDOWN { return 5 }
+            if m.state == AI_PAIN { return 4 }
+            if m.state == AI_ATTACK { return 3 }
+            if m.state == AI_CHASE { return 1 + ((m.anim_time * 8.0).to_u64() % 2) }
+            return 0
+        }
+    }
+    m.frame
+}
+
+priv fn resolve_weapon_render_frame(w: WeaponState, models: Vec<MdlModel>) -> u64 {
+    let mid = weapon_model_id(w.current)
+    if mid >= 0 && mid.to_u64() < models.len() {
+        let nf = models[mid.to_u64()].frame_group_start.len()
+        if nf == 4 {
+            if w.anim_frame == 0 { return 0 }
+            return 1 + ((w.anim_frame - 1) % 3)
+        }
+    }
+    w.anim_frame
+}
+
+/// Builds the complete `RenderScene` snapshot for `renderer.blood` with model-aware demo fallback frame mapping.
+pub fn build_render_scene_with_models(bsp: BspMap, game: GameState, models: Vec<MdlModel>) -> RenderScene {
     let bob_z = det_sin(game.player.bob_phase) * game.player.bob_amp * 2.5
     let cam_pos = vec3(
         game.player.origin.x,
@@ -4088,7 +5505,21 @@ pub fn build_render_scene(bsp: BspMap, game: GameState) -> RenderScene {
         }
     }
 
-    let entities: Vec<RenderEntity> = Vec.with_capacity<RenderEntity>(game.monsters.len() + game.items.len() + game.projectiles.len() + game.barrels.len())
+    let ent_cap = game.monsters.len() + game.items.len() + game.projectiles.len() + game.barrels.len() + game.props.len()
+    let entities: Vec<RenderEntity> = Vec.with_capacity<RenderEntity>(ent_cap)
+    for pr in game.props {
+        entities.push(RenderEntity {
+            model_id: pr.model_id
+            origin: pr.origin
+            yaw: pr.yaw
+            pitch: 0.0
+            frame: pr.frame
+            skin: 0
+            scale: 1.0
+            fullbright: pr.fullbright
+            fallback_kind: 5
+        })
+    }
     for m in game.monsters {
         if !m.active {
             continue
@@ -4098,10 +5529,10 @@ pub fn build_render_scene(bsp: BspMap, game: GameState) -> RenderScene {
             origin: m.origin
             yaw: m.yaw
             pitch: 0.0
-            frame: m.frame
+            frame: resolve_monster_render_frame(m, models)
             skin: 0
             scale: 1.0
-            fullbright: false
+            fullbright: m.muzzle_flash > 0.0
             fallback_kind: m.kind
         })
     }
@@ -4110,8 +5541,8 @@ pub fn build_render_scene(bsp: BspMap, game: GameState) -> RenderScene {
             continue
         }
         entities.push(RenderEntity {
-            model_id: -1
-            origin: vec3(b.origin.x, b.origin.y, b.origin.z + 20.0)
+            model_id: MDL_B_EXPLOB
+            origin: b.origin
             yaw: 0.0
             pitch: 0.0
             frame: 0
@@ -4125,19 +5556,33 @@ pub fn build_render_scene(bsp: BspMap, game: GameState) -> RenderScene {
         if !it.active {
             continue
         }
-        let spin_yaw = wrap_angle(it.yaw + game.time * 1.8)
-        let hover_z = det_sin(game.time * 3.0 + it.origin.x * 0.05) * 2.0
-        entities.push(RenderEntity {
-            model_id: it.model_id
-            origin: vec3(it.origin.x, it.origin.y, it.origin.z + hover_z)
-            yaw: spin_yaw
-            pitch: 0.0
-            frame: 0
-            skin: it.skin
-            scale: 1.0
-            fullbright: true
-            fallback_kind: it.fallback_kind
-        })
+        if it.is_bsp_box {
+            // Authentic Quake 1 maps/b_*.bsp pickup boxes sit solidly at map origin without spinning
+            entities.push(RenderEntity {
+                model_id: it.model_id
+                origin: it.origin
+                yaw: 0.0
+                pitch: 0.0
+                frame: 0
+                skin: it.skin
+                scale: 1.0
+                fullbright: false
+                fallback_kind: it.fallback_kind
+            })
+        } else {
+            let spin_yaw = wrap_angle(it.yaw + game.time * 1.8)
+            entities.push(RenderEntity {
+                model_id: it.model_id
+                origin: it.origin
+                yaw: spin_yaw
+                pitch: 0.0
+                frame: 0
+                skin: it.skin
+                scale: 1.0
+                fullbright: true
+                fallback_kind: it.fallback_kind
+            })
+        }
     }
     for p in game.projectiles {
         if !p.active {
@@ -4156,11 +5601,24 @@ pub fn build_render_scene(bsp: BspMap, game: GameState) -> RenderScene {
         })
     }
 
+    let effects: Vec<RenderEffect> = Vec.with_capacity<RenderEffect>(game.effects.len())
+    for fx in game.effects {
+        effects.push(RenderEffect {
+            kind: fx.kind
+            origin: fx.origin
+            target: fx.target
+            age: fx.age
+            duration: fx.duration
+            radius: fx.radius
+            seed: fx.seed
+        })
+    }
+
     let w_bob_x = det_cos(game.player.bob_phase) * game.player.bob_amp * 4.0
     let w_bob_y = abs_f64(det_sin(game.player.bob_phase)) * game.player.bob_amp * 4.0
     let view_weapon = RenderViewWeapon {
         model_id: weapon_model_id(game.player.weapon.current)
-        frame: game.player.weapon.anim_frame
+        frame: resolve_weapon_render_frame(game.player.weapon, models)
         skin: 0
         bob_x: w_bob_x
         bob_y: w_bob_y
@@ -4199,7 +5657,14 @@ pub fn build_render_scene(bsp: BspMap, game: GameState) -> RenderScene {
         underwater_contents: game.player.eye_contents
         submodels
         entities
+        effects
         view_weapon
         hud
     }
+}
+
+/// Builds the complete `RenderScene` snapshot for `renderer.blood` from `GameState`.
+pub fn build_render_scene(bsp: BspMap, game: GameState) -> RenderScene {
+    let empty_models: Vec<MdlModel> = []
+    build_render_scene_with_models(bsp, game, empty_models)
 }

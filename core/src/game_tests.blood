@@ -87,11 +87,12 @@ test "weapons consume ammo, switch slots, spawn projectiles and deal splash knoc
         assert false
         return
     }
-    // Give player all weapons and ammo
-    eng.game.player.owned_weapons = (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5)
+    // Give player all 8 weapons and ammo
+    eng.game.player.owned_weapons = (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 8)
     eng.game.player.shells = 25
     eng.game.player.nails = 40
     eng.game.player.rockets = 10
+    eng.game.player.cells = 20
 
     // Fire shotgun -> consumes 1 shell + emits SFX_SHOTGUN
     while eng.sfx_pop().is_some() {}
@@ -916,13 +917,20 @@ test "enemy projectiles stop on solid walls and closed doors without hitting pla
         model_id: MDL_GRENADE
     })
 
-    // 3. Enemy spike fired directly into solid central pillar toward player on other side
+    // Step 40 ticks -> spike impacts closed door and deactivates; bouncing grenade rebounds onto far side (y > 188)
     for _ in 0..40 {
         eng.set_input(0, 0, 0, 0, 0, 0)
         eng.step_ms(16)
     }
-    // Both projectiles must have impacted the closed door and deactivated, dealing 0 damage to player!
     assert !eng.game.projectiles[0].active
+    assert eng.game.projectiles[1].origin.y > 188.0
+    assert eng.game.player.health == 100
+
+    // Step remaining fuse (~2.6s = 165 ticks) -> grenade detonates on far side of closed door, STILL 0 damage to player!
+    for _ in 0..165 {
+        eng.set_input(0, 0, 0, 0, 0, 0)
+        eng.step_ms(16)
+    }
     assert !eng.game.projectiles[1].active
     assert eng.game.player.health == 100
 
@@ -1013,4 +1021,306 @@ test "player hitscan weapons cannot hit or alert monsters behind solid walls or 
     eng.step_ms(16)
     assert eng.game.monsters[behind_pillar].hp == 30
     assert eng.game.monsters[behind_pillar].state == AI_IDLE
+}
+
+test "authentic 10 Hz monster animation frames for Grunt, Dog, Ogre, Zombie, Scrag, and Shambler" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    eng.game.monsters = []
+    eng.game.items = []
+    eng.game.projectiles = []
+    eng.game.effects = []
+    eng.game.player.origin = vec3(0.0, -192.0, 24.0)
+    eng.game.player.vel = vec3_zero()
+    eng.game.player.health = 100
+
+    // 1. Dog starts in stand 69..77 (NOT 0..7!), Grunt starts in stand 0..7
+    let dog_m = make_monster(MON_DOG, vec3(96.0, -192.0, 24.0), PI)
+    assert dog_m.frame >= 69 && dog_m.frame <= 77
+    let grunt_idx = eng.game.monsters.len()
+    eng.game.monsters.push(make_monster(MON_ARMY, vec3(120.0, -192.0, 24.0), PI))
+    assert eng.game.monsters[grunt_idx].frame == 0
+
+    // Step until Grunt spots player, enters attack 81..89, and fires on exact frame 85!
+    eng.game.monsters[grunt_idx].attack_cd = 0.0
+    let saw_run = false
+    let saw_atk_windup = false
+    let saw_atk_fire85 = false
+    let saw_mf = false
+    for _ in 0..80 {
+        eng.set_input(0, 0, 0, 0, 0, 0)
+        eng.step_ms(16)
+        let f = eng.game.monsters[grunt_idx].frame
+        if f >= 73 && f <= 80 { saw_run = true }
+        if f >= 81 && f <= 84 { saw_atk_windup = true }
+        if f == 85 {
+            saw_atk_fire85 = true
+            if eng.game.monsters[grunt_idx].muzzle_flash > 0.0 {
+                saw_mf = true
+            }
+        }
+    }
+    assert saw_run
+    assert saw_atk_windup
+    assert saw_atk_fire85
+    assert saw_mf
+    assert eng.game.player.health < 100
+
+    // Kill Grunt -> steps through death 8..17 or 18..28 and rests on final corpse frame (17 or 28) non-solid!
+    damage_monster(mut eng.game, grunt_idx, 50, vec3_zero())
+    assert eng.game.monsters[grunt_idx].state == AI_DEAD
+    assert !eng.game.monsters[grunt_idx].solid && !eng.game.monsters[grunt_idx].shootable
+    let start_df = eng.game.monsters[grunt_idx].frame
+    assert start_df == 8 || start_df == 18
+    for _ in 0..90 {
+        eng.step_ms(16)
+    }
+    let end_df = eng.game.monsters[grunt_idx].frame
+    assert end_df == 17 || end_df == 28
+
+    // 2. Crucified Zombie stays forever in cruc_1..6 (192..197); normal Zombie knocks down on <60 dmg, gibs on >=60!
+    let cruc_idx = eng.game.monsters.len()
+    eng.game.monsters.push(make_monster_opts(MON_ZOMBIE, vec3(90.0, -140.0, 24.0), PI, 1))
+    assert eng.game.monsters[cruc_idx].frame == 192
+    for _ in 0..25 {
+        eng.step_ms(16)
+    }
+    assert eng.game.monsters[cruc_idx].state == AI_IDLE
+    assert eng.game.monsters[cruc_idx].frame >= 192 && eng.game.monsters[cruc_idx].frame <= 197
+
+    let zom_idx = eng.game.monsters.len()
+    eng.game.monsters.push(make_monster(MON_ZOMBIE, vec3(110.0, -192.0, 24.0), PI))
+    let kills_before_z = eng.game.kills
+    damage_monster(mut eng.game, zom_idx, 30, vec3_zero())
+    assert eng.game.monsters[zom_idx].state == AI_KNOCKDOWN
+    assert eng.game.monsters[zom_idx].frame == 162
+    assert eng.game.kills == kills_before_z
+    // Wait for Zombie knockdown (162..172 = 1.0s) + 5.0s down + rise (173..191 = 1.9s) -> rises with full 60 HP!
+    for _ in 0..520 {
+        eng.step_ms(16)
+    }
+    assert eng.game.monsters[zom_idx].state != AI_KNOCKDOWN
+    assert eng.game.monsters[zom_idx].hp == 60
+    assert eng.game.monsters[zom_idx].solid && eng.game.monsters[zom_idx].shootable
+
+    // Single hit >= 60 dmg gibs Zombie permanently!
+    damage_monster(mut eng.game, zom_idx, 100, vec3_zero())
+    assert eng.game.monsters[zom_idx].state == AI_DEAD
+    assert !eng.game.monsters[zom_idx].active
+    assert eng.game.kills == kills_before_z + 1
+
+    // 3. Flying Scrag (Wizard) stays airborne in 3D during AI_CHASE (never drops to floor!)
+    let wiz_idx = eng.game.monsters.len()
+    eng.game.monsters.push(make_monster(MON_WIZARD, vec3(120.0, -192.0, 80.0), PI))
+    eng.game.monsters[wiz_idx].attack_cd = 5.0
+    for _ in 0..25 {
+        eng.step_ms(16)
+    }
+    assert eng.game.monsters[wiz_idx].state == AI_CHASE
+    assert eng.game.monsters[wiz_idx].origin.z > 50.0
+    assert eng.game.monsters[wiz_idx].frame >= 15 && eng.game.monsters[wiz_idx].frame <= 28
+
+    // 4. Shambler has 50% explosive resistance!
+    let sham_idx = eng.game.monsters.len()
+    eng.game.monsters.push(make_monster(MON_SHAMBLER, vec3(140.0, -192.0, 24.0), PI))
+    damage_monster_ex(mut eng.game, sham_idx, 100, vec3_zero(), true)
+    assert eng.game.monsters[sham_idx].hp == 550
+}
+
+test "view weapons step FORWARD at 10 Hz across slots 1..8 and grenade launcher bounces before exploding" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    eng.game.monsters = []
+    eng.game.player.origin = vec3(0.0, -192.0, 24.0)
+    eng.game.player.yaw = 0.0
+    eng.game.player.pitch = 0.0
+    eng.game.player.owned_weapons = (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7) | (1 << 8)
+    eng.game.player.shells = 25
+    eng.game.player.nails = 40
+    eng.game.player.rockets = 10
+    eng.game.player.cells = 25
+
+    // 1. Shotgun steps FORWARD 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 0 at 10 Hz (never backwards!)
+    eng.set_input(BTN_FIRE, 0, 0, 0, 0, WPN_SHOTGUN)
+    eng.step_ms(16)
+    assert eng.game.player.weapon.anim_frame == 1
+    assert eng.game.player.weapon.muzzle_flash > 0.0
+    let prev_f: u64 = 1
+    let max_f: u64 = 1
+    for _ in 0..45 {
+        eng.set_input(0, 0, 0, 0, 0, 0)
+        eng.step_ms(16)
+        let cur_f = eng.game.player.weapon.anim_frame
+        if cur_f != 0 {
+            assert cur_f >= prev_f
+            if cur_f > max_f { max_f = cur_f }
+            prev_f = cur_f
+        }
+    }
+    assert max_f == 6
+    assert eng.game.player.weapon.anim_frame == 0
+
+    // 2. Super Nailgun (slot 5) consumes 2 nails & spawns MDL_S_SPIKE (18 dmg)
+    eng.set_input(0, 0, 0, 0, 0, WPN_SUPER_NAILGUN)
+    for _ in 0..12 { eng.step_ms(16) }
+    assert eng.game.player.weapon.current == WPN_SUPER_NAILGUN
+    eng.game.projectiles = []
+    eng.set_input(BTN_FIRE, 0, 0, 0, 0, 0)
+    eng.step_ms(16)
+    assert eng.game.player.nails == 38
+    assert eng.game.projectiles.len() == 1
+    assert eng.game.projectiles[0].kind == PROJ_SUPER_NAIL
+    assert eng.game.projectiles[0].dmg == 18
+
+    // 3. Grenade Launcher (slot 6) fires bouncing grenade that bounces off floor/wall & explodes on 2.5s fuse!
+    eng.set_input(0, 0, 0, 0, 0, WPN_GRENADE_LAUNCHER)
+    for _ in 0..12 { eng.step_ms(16) }
+    assert eng.game.player.weapon.current == WPN_GRENADE_LAUNCHER
+    eng.game.projectiles = []
+    eng.game.effects = []
+    while eng.sfx_pop().is_some() {}
+    eng.set_input(BTN_FIRE, 0, 0, 0, 0, 0)
+    eng.step_ms(16)
+    assert eng.game.player.rockets == 9
+    assert eng.game.projectiles.len() == 1
+    assert eng.game.projectiles[0].kind == PROJ_GRENADE
+
+    let saw_bounce = false
+    let saw_explode = false
+    for _ in 0..170 {
+        eng.set_input(0, 0, 0, 0, 0, 0)
+        eng.step_ms(16)
+        while eng.sfx_pop() is .Some(ev) {
+            if ev.id == SFX_GRENADE_BOUNCE { saw_bounce = true }
+            if ev.id == SFX_EXPLODE { saw_explode = true }
+        }
+    }
+    assert saw_bounce
+    assert saw_explode
+    assert !eng.game.projectiles[0].active
+
+    // 4. Thunderbolt (slot 8) consumes 1 cell and emits FX_LIGHTNING beam!
+    eng.set_input(0, 0, 0, 0, 0, WPN_LIGHTNING)
+    for _ in 0..12 { eng.step_ms(16) }
+    assert eng.game.player.weapon.current == WPN_LIGHTNING
+    eng.game.effects = []
+    eng.set_input(BTN_FIRE, 0, 0, 0, 0, 0)
+    eng.step_ms(16)
+    assert eng.game.player.cells == 24
+    let saw_lg_fx = false
+    for fx in eng.game.effects {
+        if fx.kind == FX_LIGHTNING { saw_lg_fx = true }
+    }
+    assert saw_lg_fx
+}
+
+test "authentic Quake pickup rules, fall damage, and all 80 SFX paths" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    eng.game.items = []
+    eng.game.player.origin = vec3(0.0, -192.0, 24.0)
+    eng.game.player.health = 100
+    eng.game.player.armor = 150
+    eng.game.player.armor_type = 2 // Yellow armor (eff = 90)
+
+    // Green armor (eff = 30) must NOT replace Yellow armor (eff = 90)!
+    eng.game.items.push(WorldItem {
+        kind: PICKUP_ARMOR1
+        origin: vec3(0.0, -192.0, 24.0)
+        yaw: 0.0
+        active: true
+        amount: 100
+        spawnflags: 0
+        model_id: MDL_ARMOR
+        skin: 0
+        fallback_kind: 2
+        is_bsp_box: false
+    })
+    // Normal health must NOT be picked up when player.health == 100!
+    eng.game.items.push(WorldItem {
+        kind: PICKUP_HEALTH
+        origin: vec3(0.0, -192.0, 24.0)
+        yaw: 0.0
+        active: true
+        amount: 25
+        spawnflags: 0
+        model_id: MDL_HEALTH
+        skin: 0
+        fallback_kind: 1
+        is_bsp_box: true
+    })
+    eng.step_ms(16)
+    assert eng.game.items[0].active
+    assert eng.game.items[1].active
+    assert eng.game.player.armor == 150 && eng.game.player.armor_type == 2
+
+    // Red armor (eff = 160) DOES replace Yellow armor (eff = 90)!
+    eng.game.items.push(WorldItem {
+        kind: PICKUP_ARMOR_INV
+        origin: vec3(0.0, -192.0, 24.0)
+        yaw: 0.0
+        active: true
+        amount: 200
+        spawnflags: 0
+        model_id: MDL_ARMOR
+        skin: 2
+        fallback_kind: 2
+        is_bsp_box: false
+    })
+    eng.step_ms(16)
+    assert !eng.game.items[2].active
+    assert eng.game.player.armor == 200 && eng.game.player.armor_type == 3
+
+    // Authentic fall damage: landing with jump_flag < -650 deals 5 damage + emits SFX_LAND_HARD
+    eng.game.items = []
+    while eng.sfx_pop().is_some() {}
+    let floor_z = eng.game.player.origin.z
+    eng.game.player.origin = vec3(eng.game.player.origin.x, eng.game.player.origin.y, floor_z + 8.0)
+    eng.game.player.health = 100
+    eng.game.player.armor = 0
+    eng.game.player.armor_type = 0
+    eng.game.player.on_ground = false
+    eng.game.player.jump_flag = -700.0
+    eng.game.player.vel = vec3(0.0, 0.0, -700.0)
+    for _ in 0..3 {
+        eng.step_ms(16)
+    }
+    assert eng.game.player.on_ground
+    assert eng.game.player.health == 95
+    let saw_hard_land = false
+    while eng.sfx_pop() is .Some(ev) {
+        if ev.id == SFX_LAND_HARD { saw_hard_land = true }
+    }
+    assert saw_hard_land
+
+    // Animated torch props & demo flame frame groups emit cleanly into RenderScene
+    let flame_mdl = build_demo_flame_mdl()
+    assert flame_mdl.frame_group_start.len() == 2
+    assert flame_mdl.frame_group_len[0] == 4
+    assert flame_mdl.frame_group_len[1] == 4
+    eng.game.props.push(WorldProp {
+        origin: vec3(32.0, -192.0, 48.0)
+        yaw: 0.0
+        model_id: MDL_FLAME
+        frame: 0
+        fullbright: true
+    })
+    let scene = build_render_scene_with_models(eng.bsp, eng.game, eng.models)
+    let saw_flame = false
+    for e in scene.entities {
+        if e.model_id == MDL_FLAME && e.fullbright { saw_flame = true }
+    }
+    assert saw_flame
+
+    // All 80 SFX IDs map to non-empty .wav paths!
+    for id in 1..=80 {
+        let p = sfx_path(id.to_u16())
+        assert p.ends_with(".wav")
+    }
 }

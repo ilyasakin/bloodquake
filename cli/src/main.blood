@@ -162,7 +162,10 @@ priv fn weapon_label(w: u8) -> str {
     else if w == 2 { "SHOTGUN" }
     else if w == 3 { "SSG" }
     else if w == 4 { "NAILGUN" }
-    else if w == 5 { "ROCKET" }
+    else if w == 5 { "SNG" }
+    else if w == 6 { "GRENADE" }
+    else if w == 7 { "ROCKET" }
+    else if w == 8 { "LIGHTNING" }
     else { "WPN" }
 }
 
@@ -289,6 +292,9 @@ priv fn parse_terminal_bytes(bytes: [u8], mut st: PlayInputState) -> () {
         else if b == '3' { st.weapon_slot = 3 }
         else if b == '4' { st.weapon_slot = 4 }
         else if b == '5' { st.weapon_slot = 5 }
+        else if b == '6' { st.weapon_slot = 6 }
+        else if b == '7' { st.weapon_slot = 7 }
+        else if b == '8' { st.weapon_slot = 8 }
         else if b == 'r' || b == 'R' { st.restart_map = true }
         else if b == 'm' || b == 'M' || b == '\t' { st.cycle_map = true }
         i += 1
@@ -501,7 +507,7 @@ priv fn run_play_mode(
             status_buf.push_str(" | ")
             status_buf.push_str(st.message)
         } else {
-            status_buf.push_str(" | WASD Arrows/IJKL Space:Jump F:Fire E:Use 1-5:Wpn M:Map Q/Esc:Quit ")
+            status_buf.push_str(" | WASD Arrows/IJKL Space:Jump F:Fire E:Use 1-8:Wpn M:Map Q/Esc:Quit ")
         }
         let status_line = status_buf.to_str() ?? ""
         outbuf.push_str("\x1b[7m")
