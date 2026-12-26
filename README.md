@@ -1,3 +1,9 @@
+![bloodquake](docs/assets/bloodquake-banner.png)
+
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-ilyasakin.dev%2Fbloodquake-e5192e?style=for-the-badge)](https://ilyasakin.dev/bloodquake/)
+
+> **Play it live in your browser:** **[ilyasakin.dev/bloodquake](https://ilyasakin.dev/bloodquake/)** — Zero-install Quake 1 Shareware (`pak0.pak`) running in a pure-Blood (`caps: []`, zero `unsafe`) zero-import WebAssembly engine with lightmaps, PVS, mouse-look, air-strafing, and WebAudio SFX.
+
 # bloodquake
 
 A real, playable **Quake 1 (`.pak` / BSP29 / `.mdl`) true-3D software engine** written from scratch in **pure Blood** (`caps: []`, zero `unsafe`, zero-import WebAssembly), compiling from one codebase to a native ANSI terminal host and a zero-dependency browser host ([ilyasakin.dev/bloodquake](https://ilyasakin.dev/bloodquake/)).

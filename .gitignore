@@ -1,6 +1,6 @@
 .blood/
 dist/
-assets/
+/assets/
 web/*.wasm
 web/*.pak
 web/assets/*.pak
