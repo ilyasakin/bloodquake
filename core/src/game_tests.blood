@@ -1324,3 +1324,75 @@ test "authentic Quake pickup rules, fall damage, and all 80 SFX paths" {
         assert p.ends_with(".wav")
     }
 }
+
+test "sub-16ms step_ms applies mouse-look immediately without dropping deltas and interpolates 120Hz motion" {
+    let .Ok(eng_split) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    let .Ok(eng_full) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+
+    let yaw0 = eng_split.game.player.yaw
+    let pitch0 = eng_split.game.player.pitch
+
+    // 1. Multiple set_input calls before step_ms(8) accumulate (never overwrite) and update yaw/pitch IMMEDIATELY even with 0 sim ticks!
+    eng_split.set_input(0, 0, 0, 40, -15, 0)
+    eng_split.set_input(0, 0, 0, 35, -10, 0)
+    eng_split.step_ms(8)
+    assert eng_split.game.ticks == 0
+    assert eng_split.accum_ms == 8
+    assert eng_split.pending_yaw_mrad == 0
+    assert eng_split.pending_pitch_mrad == 0
+    assert abs_f64(wrap_angle(eng_split.game.player.yaw - (yaw0 + 0.075))) < 0.0001
+    assert abs_f64(eng_split.game.player.pitch - (pitch0 + 0.025)) < 0.0001
+
+    // 2. Second half of 120Hz frame: step_ms(8) + step_ms(8) matches total look angle & tick count of step_ms(16)!
+    eng_split.set_input(0, 0, 0, 25, 5, 0)
+    eng_split.step_ms(8)
+    assert eng_split.game.ticks == 1
+    assert eng_split.accum_ms == 0
+
+    eng_full.set_input(0, 0, 0, 100, -20, 0)
+    eng_full.step_ms(16)
+    assert eng_full.game.ticks == 1
+    assert eng_full.accum_ms == 0
+
+    assert abs_f64(wrap_angle(eng_split.game.player.yaw - eng_full.game.player.yaw)) < 0.000001
+    assert abs_f64(eng_split.game.player.pitch - eng_full.game.player.pitch) < 0.000001
+
+    // 3. Action button taps (BTN_JUMP) on a sub-16ms frame are latched and NOT dropped when released on next frame!
+    eng_split.set_input(BTN_JUMP, 0, 0, 0, 0, 0)
+    eng_split.step_ms(8)
+    assert eng_split.game.ticks == 1
+    eng_split.set_input(0, 0, 0, 0, 0, 0)
+    eng_split.step_ms(8)
+    assert eng_split.game.ticks == 2
+    assert !eng_split.game.player.on_ground
+    assert eng_split.game.player.vel.z > 200.0
+
+    // 4. Render interpolation: walking forward + step_ms(8) smoothly advances cam_pos with alpha=0.5,
+    //    while alpha=0.0 matches exact un-interpolated player.origin!
+    let .Ok(eng_walk) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    eng_walk.set_input(BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0)
+    for _ in 0..8 {
+        eng_walk.step_ms(16)
+    }
+    assert eng_walk.accum_ms == 0
+    let scene_exact = build_render_scene_interpolated(eng_walk.bsp, eng_walk.game, eng_walk.models, 0.0)
+    assert scene_exact.cam_pos.x == eng_walk.game.player.origin.x
+    assert scene_exact.cam_pos.y == eng_walk.game.player.origin.y
+
+    eng_walk.step_ms(8)
+    assert eng_walk.accum_ms == 8
+    let scene_half = build_render_scene_interpolated(eng_walk.bsp, eng_walk.game, eng_walk.models, 0.5)
+    let moved_dist = eng_walk.game.player.origin.dist(eng_walk.game.player.prev_origin)
+    assert moved_dist > 1.0
+    let interp_dist = scene_half.cam_pos.dist(scene_exact.cam_pos)
+    assert interp_dist > moved_dist * 0.4 && interp_dist < moved_dist * 0.65
+}

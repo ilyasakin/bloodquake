@@ -37,6 +37,7 @@ pub struct Engine {
     pub scratch: RenderScratch
     pub fb: Framebuffer
     pub input: PlayerInput
+    pub pending_buttons: u32
     pub pending_yaw_mrad: i32
     pub pending_pitch_mrad: i32
     pub pending_weapon_slot: u8
@@ -246,6 +247,7 @@ pub fn Engine.from_pak_bytes(bytes: Vec<u8>) -> Engine fails { PakError } {
         scratch
         fb
         input: PlayerInput.zero()
+        pending_buttons: 0
         pending_yaw_mrad: 0
         pending_pitch_mrad: 0
         pending_weapon_slot: 0
@@ -266,6 +268,7 @@ pub fn Engine.load_pak_bytes(mut eng: Engine, bytes: Vec<u8>) -> () fails { PakE
     eng.scratch = fresh.scratch
     eng.fb = fresh.fb
     eng.input = PlayerInput.zero()
+    eng.pending_buttons = 0
     eng.pending_yaw_mrad = 0
     eng.pending_pitch_mrad = 0
     eng.pending_weapon_slot = 0
@@ -285,6 +288,7 @@ pub fn Engine.load_map(mut eng: Engine, name: str) -> () fails { PakError } {
     eng.bsp = bsp
     eng.game = game
     eng.input = PlayerInput.zero()
+    eng.pending_buttons = 0
     eng.pending_yaw_mrad = 0
     eng.pending_pitch_mrad = 0
     eng.pending_weapon_slot = 0
@@ -297,7 +301,7 @@ pub fn Engine.map_names(eng: Engine) -> Vec<str> {
     list_playable_maps(eng.pak)
 }
 
-/// Sets the current frame's input state and accumulates mouse-look deltas until consumed by the next fixed tick.
+/// Sets the current frame's input state and accumulates mouse-look deltas & action taps until consumed.
 pub fn Engine.set_input(
     mut eng: Engine,
     buttons: u32,
@@ -308,6 +312,7 @@ pub fn Engine.set_input(
     weapon_slot: u8
 ) -> () {
     eng.input.buttons = buttons
+    eng.pending_buttons = eng.pending_buttons | (buttons & (BTN_JUMP | BTN_FIRE | BTN_USE))
     eng.input.move_fwd = move_fwd
     eng.input.move_side = move_side
     eng.pending_yaw_mrad += yaw_delta_mrad
@@ -359,7 +364,16 @@ priv fn transition_to_next_map(mut eng: Engine, target_map: str) -> () {
 }
 
 /// Advances deterministic 60 Hz fixed-timestep simulation by `dt_ms` milliseconds (no render).
+/// Mouse-look deltas are applied immediately on every call (before the fixed-timestep loop) so
+/// high-refresh displays (120 Hz / 144 Hz / variable VSync) never drop or stutter look input when
+/// `dt_ms < FIXED_DT_MS` (0 sim ticks), while staying 100% deterministic for `dt_ms == 16`.
 pub fn Engine.step_ms(mut eng: Engine, dt_ms: u32) -> () {
+    if eng.pending_yaw_mrad != 0 || eng.pending_pitch_mrad != 0 {
+        apply_player_look_delta(mut eng.game.player, eng.pending_yaw_mrad, eng.pending_pitch_mrad)
+        eng.pending_yaw_mrad = 0
+        eng.pending_pitch_mrad = 0
+    }
+
     // Clamp runaway frame deltas to 200ms (max 12 ticks per call) for spiral-of-death safety
     let clamped = if dt_ms > 200 { 200 } else { dt_ms }
     eng.accum_ms += clamped
@@ -367,15 +381,14 @@ pub fn Engine.step_ms(mut eng: Engine, dt_ms: u32) -> () {
     while eng.accum_ms >= FIXED_DT_MS {
         eng.accum_ms -= FIXED_DT_MS
         let tick_inp = PlayerInput {
-            buttons: eng.input.buttons
+            buttons: eng.input.buttons | eng.pending_buttons
             move_fwd: eng.input.move_fwd
             move_side: eng.input.move_side
-            yaw_delta_mrad: eng.pending_yaw_mrad
-            pitch_delta_mrad: eng.pending_pitch_mrad
+            yaw_delta_mrad: 0
+            pitch_delta_mrad: 0
             weapon_slot: eng.pending_weapon_slot
         }
-        eng.pending_yaw_mrad = 0
-        eng.pending_pitch_mrad = 0
+        eng.pending_buttons = 0
         eng.pending_weapon_slot = 0
 
         step_game_tick(eng.bsp, mut eng.game, tick_inp)
@@ -383,11 +396,15 @@ pub fn Engine.step_ms(mut eng: Engine, dt_ms: u32) -> () {
         if !eng.game.next_map.is_empty() {
             let target = eng.game.next_map.clone()
             eng.game.next_map = ""
+            eng.accum_ms = 0
+            eng.pending_buttons = 0
             transition_to_next_map(mut eng, target)
             break
         }
         if eng.game.respawn_requested {
             eng.game.respawn_requested = false
+            eng.accum_ms = 0
+            eng.pending_buttons = 0
             let fresh_game = GameState.from_bsp_opts(eng.bsp, eng.game.skill, eng.game.is_registered, eng.game.completed_episodes)
             eng.game = fresh_game
             break
@@ -396,8 +413,15 @@ pub fn Engine.step_ms(mut eng: Engine, dt_ms: u32) -> () {
 }
 
 /// Renders the current GameState into `eng.fb.rgba` (320x200 RGBA8888).
+/// Uses sub-tick render interpolation (`accum_ms / 16.0`) for smooth 120 Hz / 144 Hz motion;
+/// when `accum_ms == 0` (all fixed-16ms parity tests), `alpha == 0.0` (100% bit-exact).
 pub fn Engine.render(mut eng: Engine) -> () {
-    let scene = build_render_scene_with_models(eng.bsp, eng.game, eng.models)
+    let alpha = if eng.accum_ms > 0 {
+        eng.accum_ms.to_f64() / FIXED_DT_MS.to_f64()
+    } else {
+        0.0
+    }
+    let scene = build_render_scene_interpolated(eng.bsp, eng.game, eng.models, alpha)
     render_frame(eng.bsp, eng.assets, eng.models, scene, mut eng.scratch, mut eng.fb)
 }
 
