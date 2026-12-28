@@ -14,6 +14,11 @@ pub const TEX_SLIME: u8 = 3
 pub const TEX_LAVA: u8 = 4
 pub const TEX_TELE: u8 = 5
 
+pub const AMBIENT_WATER: u64 = 0
+pub const AMBIENT_SKY: u64 = 1
+pub const AMBIENT_SLIME: u64 = 2
+pub const AMBIENT_LAVA: u64 = 3
+
 priv const DIST_EPSILON: f64 = 0.03125
 
 pub struct BspError {
@@ -91,6 +96,10 @@ pub struct BspLeaf {
     pub max_z: i16
     pub first_marksurface: u16
     pub num_marksurfaces: u16
+    pub ambient0: u8
+    pub ambient1: u8
+    pub ambient2: u8
+    pub ambient3: u8
 }
 
 @derive(Copy)
@@ -129,6 +138,7 @@ pub struct BspEntity {
     pub origin: Vec3
     pub angle: f64
     pub angles: Vec3
+    pub mangle: Vec3
     pub model_idx: i32
     pub target: str
     pub targetname: str
@@ -149,6 +159,7 @@ pub struct BspEntity {
     pub style: u8
     pub spawnflags: i32
     pub sounds: i32
+    pub worldtype: i32
     pub props: Vec<BspEntityProp>
 }
 
@@ -556,6 +567,10 @@ priv fn parse_leaves_lump(bytes: [u8], start: u64, end: u64) -> Vec<BspLeaf> {
             max_z: read_i16_le(bytes, p + 18)
             first_marksurface: read_u16_le(bytes, p + 20)
             num_marksurfaces: read_u16_le(bytes, p + 22)
+            ambient0: bytes[p + 24]
+            ambient1: bytes[p + 25]
+            ambient2: bytes[p + 26]
+            ambient3: bytes[p + 27]
         })
     }
     out
@@ -750,6 +765,7 @@ priv fn parse_entities_lump(bytes: [u8], start: u64, end: u64) -> Vec<BspEntity>
         let origin = vec3_zero()
         let angle: f64 = 0.0
         let angles = vec3_zero()
+        let mangle = vec3_zero()
         let has_angles = false
         let model_idx: i32 = -1
         let target = ""
@@ -771,6 +787,7 @@ priv fn parse_entities_lump(bytes: [u8], start: u64, end: u64) -> Vec<BspEntity>
         let style: u8 = 0
         let spawnflags: i32 = 0
         let sounds: i32 = 0
+        let worldtype: i32 = 0
         let props: Vec<BspEntityProp> = []
 
         while pos < end {
@@ -803,6 +820,8 @@ priv fn parse_entities_lump(bytes: [u8], start: u64, end: u64) -> Vec<BspEntity>
             } else if key == "angles" {
                 angles = parse_vec3_str(val)
                 has_angles = true
+            } else if key == "mangle" {
+                mangle = parse_vec3_str(val)
             } else if key == "model" {
                 if val.starts_with("*") && val.len() > 1 {
                     model_idx = parse_i32_loose(val[1..val.len()])
@@ -845,6 +864,8 @@ priv fn parse_entities_lump(bytes: [u8], start: u64, end: u64) -> Vec<BspEntity>
                 spawnflags = parse_i32_loose(val)
             } else if key == "sounds" {
                 sounds = parse_i32_loose(val)
+            } else if key == "worldtype" {
+                worldtype = parse_i32_loose(val)
             }
             props.push(BspEntityProp { key, value: val })
         }
@@ -858,6 +879,7 @@ priv fn parse_entities_lump(bytes: [u8], start: u64, end: u64) -> Vec<BspEntity>
                 origin
                 angle
                 angles
+                mangle
                 model_idx
                 target
                 targetname
@@ -878,6 +900,7 @@ priv fn parse_entities_lump(bytes: [u8], start: u64, end: u64) -> Vec<BspEntity>
                 style
                 spawnflags
                 sounds
+                worldtype
                 props
             })
         }
@@ -1051,6 +1074,345 @@ pub fn BspMap.decompress_pvs_into(bsp: BspMap, leaf_idx: u64, mut out: Vec<u8>) 
     }
 }
 
+priv fn or_leaf_pvs_into(bsp: BspMap, leaf_idx: u64, row: u64, mut out: Vec<u8>) -> () {
+    if leaf_idx >= bsp.leaves.len() {
+        return
+    }
+    let visofs = bsp.leaves[leaf_idx].visofs
+    if visofs < 0 || visofs.to_u64() >= bsp.visibility.len() {
+        for i in 0..row {
+            out[i] = 255
+        }
+        return
+    }
+    let src = visofs.to_u64()
+    let vis_len = bsp.visibility.len()
+    let dst: u64 = 0
+    while dst < row {
+        if src >= vis_len {
+            out[dst] = 255
+            dst += 1
+            continue
+        }
+        let b = bsp.visibility[src]
+        src += 1
+        if b != 0 {
+            out[dst] = out[dst] | b
+            dst += 1
+        } else {
+            if src >= vis_len {
+                break
+            }
+            let count = bsp.visibility[src].to_u64()
+            src += 1
+            dst += count
+        }
+    }
+}
+
+priv fn add_to_fat_pvs(
+    bsp: BspMap,
+    pos: Vec3,
+    pad: f64,
+    start_num: i32,
+    row: u64,
+    mut out: Vec<u8>,
+    depth: u64
+) -> bool {
+    if depth > 256 {
+        return false
+    }
+    let hit = false
+    let num = start_num
+    for _ in 0..4096 {
+        if num < 0 {
+            let leaf_idx = (-num - 1).to_u64()
+            if leaf_idx < bsp.leaves.len() && bsp.leaves[leaf_idx].contents != CONTENTS_SOLID {
+                or_leaf_pvs_into(bsp, leaf_idx, row, mut out)
+                return true
+            }
+            return hit
+        }
+        let idx = num.to_u64()
+        if idx >= bsp.nodes.len() {
+            return hit
+        }
+        let node = bsp.nodes[idx]
+        let pidx = node.plane_idx.to_u64()
+        let d = if pidx < bsp.planes.len() { bsp.planes[pidx].dist_to(pos) } else { 0.0 }
+        if d > pad {
+            num = node.child0.to_i32()
+        } else if d < -pad {
+            num = node.child1.to_i32()
+        } else {
+            if add_to_fat_pvs(bsp, pos, pad, node.child0.to_i32(), row, mut out, depth + 1) {
+                hit = true
+            }
+            num = node.child1.to_i32()
+        }
+    }
+    hit
+}
+
+/// Authentic QuakeSpasm `SV_FatPVS`: ORs PVS bitsets of all non-solid leaves
+/// whose BSP split planes pass within `pad` units of `pos` into reusable `out`.
+pub fn BspMap.fat_pvs_into(bsp: BspMap, pos: Vec3, pad: f64, mut out: Vec<u8>) -> () {
+    out.clear()
+    let num_visleafs: u64 = if !bsp.models.is_empty() && bsp.models[0].visleafs > 0 {
+        bsp.models[0].visleafs.to_u64()
+    } else if bsp.leaves.len() > 1 {
+        bsp.leaves.len() - 1
+    } else {
+        1
+    }
+    let row = (num_visleafs + 7) >> 3
+    if row == 0 {
+        return
+    }
+    if bsp.visibility.is_empty() || bsp.nodes.is_empty() || bsp.leaves.is_empty() {
+        out.resize_u8(row, 255)
+        return
+    }
+    out.resize_u8(row, 0)
+    let head: i32 = if !bsp.models.is_empty() { bsp.models[0].headnode0 } else { 0 }
+    let p = max_f64(0.0, pad)
+    let hit = add_to_fat_pvs(bsp, pos, p, head, row, mut out, 0)
+    if !hit {
+        for i in 0..row {
+            out[i] = 255
+        }
+    }
+}
+
+priv fn lightstyle_scale(style_scales: [u32], style: u8) -> f64 {
+    let idx = style.to_u64()
+    let raw = if idx < style_scales.len() { style_scales[idx] } else { 264u32 }
+    raw.to_f64() / 256.0
+}
+
+priv fn sample_face_light_at(bsp: BspMap, face: BspFace, mid: Vec3, style_scales: [u32]) -> f64 {
+    if face.lightofs < 0 || face.style0 == 255 {
+        return -1.0
+    }
+    let ti_idx = face.texinfo_idx.to_u64()
+    if ti_idx >= bsp.texinfos.len() {
+        return -1.0
+    }
+    let ti = bsp.texinfos[ti_idx]
+    if (ti.flags & 1) != 0 {
+        return -1.0
+    }
+    if ti.miptex >= 0 && ti.miptex.to_u64() < bsp.textures.len() {
+        let tex = bsp.textures[ti.miptex.to_u64()]
+        if tex.is_sky || tex.is_liquid {
+            return -1.0
+        }
+    }
+
+    let s_f = mid.dot(ti.s_axis) + ti.s_offset
+    let t_f = mid.dot(ti.t_axis) + ti.t_offset
+    let ds = floor_i64(s_f) - face.tex_min_s.to_i64()
+    let dt = floor_i64(t_f) - face.tex_min_t.to_i64()
+    if ds < 0 || dt < 0 || ds > face.extents_s.to_i64() || dt > face.extents_t.to_i64() {
+        return -1.0
+    }
+
+    let lm_w = face.lm_w.to_u64()
+    let lm_h = face.lm_h.to_u64()
+    if lm_w == 0 || lm_h == 0 {
+        return -1.0
+    }
+    let lm_size = lm_w * lm_h
+    let base_off = face.lightofs.to_u64()
+    if base_off + lm_size > bsp.lightmaps.len() {
+        return -1.0
+    }
+
+    let s0 = min_u64((ds >> 4).to_u64(), lm_w - 1)
+    let t0 = min_u64((dt >> 4).to_u64(), lm_h - 1)
+    let s1 = min_u64(s0 + 1, lm_w - 1)
+    let t1 = min_u64(t0 + 1, lm_h - 1)
+    let dsfrac = (ds & 15).to_f64() / 16.0
+    let dtfrac = (dt & 15).to_f64() / 16.0
+
+    let idx00 = t0 * lm_w + s0
+    let idx01 = t0 * lm_w + s1
+    let idx10 = t1 * lm_w + s0
+    let idx11 = t1 * lm_w + s1
+
+    let c00: f64 = 0.0
+    let c01: f64 = 0.0
+    let c10: f64 = 0.0
+    let c11: f64 = 0.0
+
+    let off = base_off
+    let sc0 = lightstyle_scale(style_scales, face.style0)
+    c00 = c00 + bsp.lightmaps[off + idx00].to_f64() * sc0
+    c01 = c01 + bsp.lightmaps[off + idx01].to_f64() * sc0
+    c10 = c10 + bsp.lightmaps[off + idx10].to_f64() * sc0
+    c11 = c11 + bsp.lightmaps[off + idx11].to_f64() * sc0
+    off += lm_size
+
+    if face.style1 != 255 && off + lm_size <= bsp.lightmaps.len() {
+        let sc1 = lightstyle_scale(style_scales, face.style1)
+        c00 = c00 + bsp.lightmaps[off + idx00].to_f64() * sc1
+        c01 = c01 + bsp.lightmaps[off + idx01].to_f64() * sc1
+        c10 = c10 + bsp.lightmaps[off + idx10].to_f64() * sc1
+        c11 = c11 + bsp.lightmaps[off + idx11].to_f64() * sc1
+        off += lm_size
+        if face.style2 != 255 && off + lm_size <= bsp.lightmaps.len() {
+            let sc2 = lightstyle_scale(style_scales, face.style2)
+            c00 = c00 + bsp.lightmaps[off + idx00].to_f64() * sc2
+            c01 = c01 + bsp.lightmaps[off + idx01].to_f64() * sc2
+            c10 = c10 + bsp.lightmaps[off + idx10].to_f64() * sc2
+            c11 = c11 + bsp.lightmaps[off + idx11].to_f64() * sc2
+            off += lm_size
+            if face.style3 != 255 && off + lm_size <= bsp.lightmaps.len() {
+                let sc3 = lightstyle_scale(style_scales, face.style3)
+                c00 = c00 + bsp.lightmaps[off + idx00].to_f64() * sc3
+                c01 = c01 + bsp.lightmaps[off + idx01].to_f64() * sc3
+                c10 = c10 + bsp.lightmaps[off + idx10].to_f64() * sc3
+                c11 = c11 + bsp.lightmaps[off + idx11].to_f64() * sc3
+            }
+        }
+    }
+
+    let top = c00 + (c01 - c00) * dsfrac
+    let bot = c10 + (c11 - c10) * dsfrac
+    let val = top + (bot - top) * dtfrac
+    clamp_f64(val, 0.0, 255.0)
+}
+
+priv fn recursive_light_point(
+    bsp: BspMap,
+    start_num: i32,
+    start: Vec3,
+    end: Vec3,
+    style_scales: [u32],
+    depth: u64
+) -> f64 {
+    if depth > 256 {
+        return -1.0
+    }
+    let num = start_num
+    for _ in 0..4096 {
+        if num < 0 {
+            return -1.0
+        }
+        let idx = num.to_u64()
+        if idx >= bsp.nodes.len() {
+            return -1.0
+        }
+        let node = bsp.nodes[idx]
+        let pidx = node.plane_idx.to_u64()
+        if pidx >= bsp.planes.len() {
+            return -1.0
+        }
+        let plane = bsp.planes[pidx]
+        let front = plane.dist_to(start)
+        let back = plane.dist_to(end)
+
+        if (front < 0.0) == (back < 0.0) {
+            num = if front < 0.0 { node.child1.to_i32() } else { node.child0.to_i32() }
+            continue
+        }
+
+        let denom = front - back
+        let frac = if abs_f64(denom) < EPSILON { 0.0 } else { clamp_f64(front / denom, 0.0, 1.0) }
+        let mid = start.lerp(end, frac)
+        let near_child = if front < 0.0 { node.child1.to_i32() } else { node.child0.to_i32() }
+        let far_child = if front < 0.0 { node.child0.to_i32() } else { node.child1.to_i32() }
+
+        let front_hit = recursive_light_point(bsp, near_child, start, mid, style_scales, depth + 1)
+        if front_hit >= 0.0 {
+            return front_hit
+        }
+
+        let ff = node.first_face.to_u64()
+        let nf = node.num_faces.to_u64()
+        for i in 0..nf {
+            let fidx = ff + i
+            if fidx >= bsp.faces.len() {
+                break
+            }
+            let val = sample_face_light_at(bsp, bsp.faces[fidx], mid, style_scales)
+            if val >= 0.0 {
+                return val
+            }
+        }
+
+        return recursive_light_point(bsp, far_child, mid, end, style_scales, depth + 1)
+    }
+    -1.0
+}
+
+priv fn light_point_leaf_fallback(bsp: BspMap, pos: Vec3, end: Vec3, style_scales: [u32]) -> f64 {
+    let leaf_idx = bsp.find_leaf(pos)
+    if leaf_idx >= bsp.leaves.len() {
+        return -1.0
+    }
+    let leaf = bsp.leaves[leaf_idx]
+    let fms = leaf.first_marksurface.to_u64()
+    let nms = leaf.num_marksurfaces.to_u64()
+    let best_frac: f64 = 2.0
+    let best_val: f64 = -1.0
+    for i in 0..nms {
+        if fms + i >= bsp.marksurfaces.len() {
+            break
+        }
+        let fidx = bsp.marksurfaces[fms + i].to_u64()
+        if fidx >= bsp.faces.len() {
+            continue
+        }
+        let face = bsp.faces[fidx]
+        let pidx = face.plane_idx.to_u64()
+        if pidx >= bsp.planes.len() {
+            continue
+        }
+        let plane = bsp.planes[pidx]
+        let front = plane.dist_to(pos)
+        let back = plane.dist_to(end)
+        if (front < 0.0) == (back < 0.0) {
+            continue
+        }
+        let denom = front - back
+        if abs_f64(denom) < EPSILON {
+            continue
+        }
+        let frac = front / denom
+        if frac < 0.0 || frac > 1.0 || frac >= best_frac {
+            continue
+        }
+        let mid = pos.lerp(end, frac)
+        let val = sample_face_light_at(bsp, face, mid, style_scales)
+        if val >= 0.0 {
+            best_frac = frac
+            best_val = val
+        }
+    }
+    best_val
+}
+
+/// Authentic QuakeSpasm `R_LightPoint` / `RecursiveLightPoint`:
+/// Traces downward from `pos` to `pos.z - 2048.0` against world faces and samples the
+/// BSP lightmap bilinearly using `style_scales` (`'a'=0`, `'m'=264`, `'z'=550`, / 256.0).
+/// Returns brightness in `0.0..255.0` (or `255.0` if map has no lightmaps), or `-1.0` if no hit.
+pub fn BspMap.light_point(bsp: BspMap, pos: Vec3, style_scales: [u32]) -> f64 {
+    if bsp.nodes.is_empty() || bsp.models.is_empty() {
+        return -1.0
+    }
+    if bsp.lightmaps.is_empty() {
+        return 255.0
+    }
+    let end = vec3(pos.x, pos.y, pos.z - 2048.0)
+    let head = bsp.models[0].headnode0
+    let hit = recursive_light_point(bsp, head, pos, end, style_scales, 0)
+    if hit >= 0.0 {
+        return hit
+    }
+    light_point_leaf_fallback(bsp, pos, end, style_scales)
+}
+
 /// Checks whether `leaf_idx` is visible in decompressed PVS bitset `pvs`.
 /// Leaf 0 is always solid/outside; leaf `k >= 1` corresponds to bit `k - 1`.
 pub fn is_leaf_visible(pvs: [u8], leaf_idx: u64) -> bool {
@@ -1176,7 +1538,7 @@ pub fn BspMap.trace_hull_model(
     }
     let head = model_headnode(bsp, model_idx, hull_idx)
     let _ = recursive_hull_check(bsp, hull_idx, head, head, 0.0, 1.0, start_l, end_l, mut trace, 0)
-    if trace.allsolid || (hull_idx == 0 && trace.startsolid) {
+    if trace.allsolid || trace.startsolid {
         trace.fraction = 0.0
         trace.endpos = start_l
     }
@@ -1290,14 +1652,11 @@ priv fn recursive_hull_check(
         }
     }
 
-    // Back off slightly if mid is still inside solid
+    // Back off while mid is still inside solid (matches QuakeSpasm Quake/world.c:716-731)
     let adj_frac = frac
     let adj_midf = midf
     let adj_mid = mid
-    for _ in 0..8 {
-        if hull_node_contents(bsp, hull_idx, root_head, adj_mid) != CONTENTS_SOLID {
-            break
-        }
+    while hull_node_contents(bsp, hull_idx, root_head, adj_mid) == CONTENTS_SOLID {
         adj_frac = adj_frac - 0.1
         if adj_frac < 0.0 {
             trace.fraction = min_f64(adj_midf, 0.999999)

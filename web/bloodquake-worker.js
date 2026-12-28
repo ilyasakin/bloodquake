@@ -46,6 +46,7 @@ self.addEventListener('message', async (event) => {
         }
         engine = await BloodQuakeWasm.load(msg.wasmUrl || './bloodquake.wasm');
         const initRes = engine.init(null);
+        const hud = engine.hud();
         const outBuf = copyFrame(initRes.pixels, fbBuf);
         lastStatusTs = performance.now();
         self.postMessage(
@@ -53,7 +54,7 @@ self.addEventListener('message', async (event) => {
             type: 'booted',
             id,
             fbBuf: outBuf,
-            status: initRes.status,
+            status: hud,
             maps: initRes.maps,
           },
           [outBuf],
@@ -72,6 +73,7 @@ self.addEventListener('message', async (event) => {
         const t0 = performance.now();
         const pakBytes = msg.pakBuf instanceof ArrayBuffer ? new Uint8Array(msg.pakBuf) : null;
         const res = engine.loadPak(pakBytes);
+        const hud = engine.hud();
         const loadMs = performance.now() - t0;
         const outBuf = copyFrame(res.pixels, fbBuf);
         lastStatusTs = performance.now();
@@ -80,7 +82,7 @@ self.addEventListener('message', async (event) => {
             type: 'pakLoaded',
             id,
             fbBuf: outBuf,
-            status: res.status,
+            status: hud,
             maps: res.maps,
             loadMs,
           },
@@ -99,6 +101,7 @@ self.addEventListener('message', async (event) => {
         if (!engine || !engine.isActive()) throw new Error('No active bloodquake engine handle');
         const t0 = performance.now();
         const res = engine.loadMap(msg.mapName);
+        const hud = engine.hud();
         const loadMs = performance.now() - t0;
         const outBuf = copyFrame(res.pixels, fbBuf);
         lastStatusTs = performance.now();
@@ -107,7 +110,7 @@ self.addEventListener('message', async (event) => {
             type: 'mapLoaded',
             id,
             fbBuf: outBuf,
-            status: res.status,
+            status: hud,
             loadMs,
           },
           [outBuf],
@@ -147,7 +150,7 @@ self.addEventListener('message', async (event) => {
         const now = performance.now();
         if (msg.wantStatus || now - lastStatusTs >= 80) {
           lastStatusTs = now;
-          status = engine.status();
+          status = engine.hud();
         }
 
         self.postMessage(

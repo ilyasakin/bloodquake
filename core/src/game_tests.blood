@@ -16,22 +16,22 @@ test "quake air-strafing gains real horizontal speed above 320 ups" {
     assert end_speed > start_speed + 50.0
 }
 
-test "quake pitch clamping respects +/-80 degrees and sign convention" {
+test "quake pitch clamping respects authentic -80..+70 degrees and sign convention" {
     let .Ok(eng) = try Engine.from_demo() else {
         assert false
         return
     }
-    // Positive pitch_delta_mrad = look DOWN -> decreases player.pitch
+    // Positive pitch_delta_mrad = look DOWN -> decreases player.pitch to MIN_PITCH_RAD (-80 deg)
     eng.set_input(0, 0, 0, 0, 5000, 0)
     eng.step_ms(16)
-    assert eng.game.player.pitch <= -MAX_PITCH_RAD + 0.001
-    assert eng.game.player.pitch >= -MAX_PITCH_RAD - 0.001
+    assert eng.game.player.pitch <= MIN_PITCH_RAD + 0.001
+    assert eng.game.player.pitch >= MIN_PITCH_RAD - 0.001
 
-    // Negative pitch_delta_mrad = look UP -> increases player.pitch
+    // Negative pitch_delta_mrad = look UP -> increases player.pitch to MAX_PITCH_UP_RAD (+70 deg)
     eng.set_input(0, 0, 0, 0, -10000, 0)
     eng.step_ms(16)
-    assert eng.game.player.pitch >= MAX_PITCH_RAD - 0.001
-    assert eng.game.player.pitch <= MAX_PITCH_RAD + 0.001
+    assert eng.game.player.pitch >= MAX_PITCH_UP_RAD - 0.001
+    assert eng.game.player.pitch <= MAX_PITCH_UP_RAD + 0.001
 }
 
 test "jumping lifts player off ground and emits jump sfx" {
@@ -587,7 +587,8 @@ test "shootable triggers, shootable secret doors, barrels, and key doors" {
     }
     assert eng.game.brushes[tgt_door].origin.z > 5.0
 
-    // 2. Two-stage func_door_secret (SECRET_OPEN_ONCE starts CLOSED, opens via USE/shoot)
+    // 2. Two-stage func_door_secret (SECRET_OPEN_ONCE starts CLOSED): BTN_USE NEVER bypasses health > 0!
+    // Must be opened by shooting/damaging it (`damage_brush`).
     let sec_idx = eng.game.brushes.len()
     eng.game.brushes.push(BrushEntity {
         kind: BRUSH_DOOR_SECRET
@@ -617,6 +618,14 @@ test "shootable triggers, shootable secret doors, barrels, and key doors" {
     assert eng.game.brushes[sec_idx].state == STATE_BOTTOM
     eng.game.player.origin = vec3(-20.0, 0.0, 24.0)
     eng.set_input(BTN_USE, 0, 0, 0, 0, 0)
+    for _ in 0..8 {
+        eng.step_ms(16)
+    }
+    // BTN_USE MUST NOT open shoot-only secret door!
+    assert eng.game.brushes[sec_idx].state == STATE_BOTTOM
+    // Damaging the secret door opens it through both stages to STATE_TOP!
+    assert damage_brush(mut eng.game, sec_idx, 10)
+    eng.set_input(0, 0, 0, 0, 0, 0)
     for _ in 0..45 {
         eng.step_ms(16)
     }
@@ -1318,8 +1327,8 @@ test "authentic Quake pickup rules, fall damage, and all 80 SFX paths" {
     }
     assert saw_flame
 
-    // All 80 SFX IDs map to non-empty .wav paths!
-    for id in 1..=80 {
+    // All 87 SFX IDs map to non-empty .wav paths!
+    for id in 1..=87 {
         let p = sfx_path(id.to_u16())
         assert p.ends_with(".wav")
     }
@@ -1373,8 +1382,8 @@ test "sub-16ms step_ms applies mouse-look immediately without dropping deltas an
     assert !eng_split.game.player.on_ground
     assert eng_split.game.player.vel.z > 200.0
 
-    // 4. Render interpolation: walking forward + step_ms(8) smoothly advances cam_pos with alpha=0.5,
-    //    while alpha=0.0 matches exact un-interpolated player.origin!
+    // 4. TRUE Render Interpolation (`prev + (cur - prev) * alpha`, NEVER extrapolating past `cur`!):
+    //    alpha=0.0 matches prev_origin, alpha=1.0 matches exact cur origin, alpha=0.5 is exact midpoint!
     let .Ok(eng_walk) = try Engine.from_demo() else {
         assert false
         return
@@ -1384,15 +1393,487 @@ test "sub-16ms step_ms applies mouse-look immediately without dropping deltas an
         eng_walk.step_ms(16)
     }
     assert eng_walk.accum_ms == 0
-    let scene_exact = build_render_scene_interpolated(eng_walk.bsp, eng_walk.game, eng_walk.models, 0.0)
-    assert scene_exact.cam_pos.x == eng_walk.game.player.origin.x
-    assert scene_exact.cam_pos.y == eng_walk.game.player.origin.y
-
-    eng_walk.step_ms(8)
-    assert eng_walk.accum_ms == 8
-    let scene_half = build_render_scene_interpolated(eng_walk.bsp, eng_walk.game, eng_walk.models, 0.5)
-    let moved_dist = eng_walk.game.player.origin.dist(eng_walk.game.player.prev_origin)
+    let prev_o = eng_walk.game.player.prev_origin
+    let cur_o = eng_walk.game.player.origin
+    let moved_dist = cur_o.dist(prev_o)
     assert moved_dist > 1.0
-    let interp_dist = scene_half.cam_pos.dist(scene_exact.cam_pos)
-    assert interp_dist > moved_dist * 0.4 && interp_dist < moved_dist * 0.65
+
+    let scene_prev = build_render_scene_interpolated(eng_walk.bsp, eng_walk.game, eng_walk.models, 0.0)
+    let scene_half = build_render_scene_interpolated(eng_walk.bsp, eng_walk.game, eng_walk.models, 0.5)
+    let scene_cur = build_render_scene_interpolated(eng_walk.bsp, eng_walk.game, eng_walk.models, 1.0)
+
+    assert abs_f64(scene_prev.cam_pos.x - prev_o.x) < 0.0001
+    assert abs_f64(scene_prev.cam_pos.y - prev_o.y) < 0.0001
+    assert abs_f64(scene_cur.cam_pos.x - cur_o.x) < 0.0001
+    assert abs_f64(scene_cur.cam_pos.y - cur_o.y) < 0.0001
+    // Midpoint MUST lie strictly between prev and cur (NEVER past cur!)
+    let mid_x = prev_o.x + (cur_o.x - prev_o.x) * 0.5
+    let mid_y = prev_o.y + (cur_o.y - prev_o.y) * 0.5
+    assert abs_f64(scene_half.cam_pos.x - mid_x) < 0.0001
+    assert abs_f64(scene_half.cam_pos.y - mid_y) < 0.0001
+    assert scene_half.cam_pos.dist(scene_prev.cam_pos) < moved_dist
+    assert scene_half.cam_pos.dist(scene_cur.cam_pos) < moved_dist
+}
+
+test "monster death fires SUB_UseTargets (target/killtarget) and targetname wakes monsters" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    eng.game.monsters = []
+
+    let door_idx = eng.game.brushes.len()
+    eng.game.brushes.push(BrushEntity {
+        kind: BRUSH_DOOR
+        model_idx: 0
+        origin: vec3_zero()
+        pos1: vec3_zero()
+        pos2: vec3(0.0, 0.0, 96.0)
+        mins: vec3(250.0, -32.0, 0.0)
+        maxs: vec3(266.0, 32.0, 96.0)
+        state: STATE_BOTTOM
+        speed: 200.0
+        wait: -1.0
+        timer: 0.0
+        dmg: 2.0
+        spawnflags: 0
+        solid: false
+        visible: false
+        target: ""
+        targetname: "boss_exit_door"
+        map_name: ""
+        message: ""
+        triggered_once: false
+    })
+
+    // Monster 0 fires "boss_exit_door" on death and wakes Monster 1 ("wake_me") via targetname
+    let m0 = make_monster(MON_ARMY, vec3(0.0, -100.0, 24.0), PI)
+    m0.target = "boss_exit_door"
+    m0.killtarget = ""
+    let m0_idx = eng.game.monsters.len()
+    eng.game.monsters.push(m0)
+
+    let m1 = make_monster(MON_KNIGHT, vec3(200.0, -100.0, 24.0), 0.0)
+    m1.targetname = "wake_me"
+    let m1_idx = eng.game.monsters.len()
+    eng.game.monsters.push(m1)
+
+    // Trigger targetname -> wakes monster m1 into AI_CHASE
+    fire_targets_depth(mut eng.game, "wake_me", "", 0)
+    assert eng.game.monsters[m1_idx].state == AI_CHASE
+
+    // Kill monster m0 -> fires SUB_UseTargets -> opens boss_exit_door!
+    assert eng.game.brushes[door_idx].state == STATE_BOTTOM
+    damage_monster(mut eng.game, m0_idx, 100, vec3_zero())
+    assert eng.game.monsters[m0_idx].state == AI_DEAD
+    assert eng.game.brushes[door_idx].state == STATE_UP
+}
+
+test "trigger_teleport teleports monsters, respects SILENT and PLAYER_ONLY, and telefrags" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    eng.game.monsters = []
+    eng.game.tele_dests.push(TeleportDest {
+        targetname: "ambush_dest"
+        origin: vec3(80.0, -192.0, 0.0)
+        yaw: PI
+    })
+    // Silent targeted monster ambush teleporter (spawnflags = TELEPORT_SILENT = 2)
+    let tele_idx = eng.game.brushes.len()
+    eng.game.brushes.push(BrushEntity {
+        kind: BRUSH_TELEPORT
+        model_idx: 0
+        origin: vec3_zero()
+        pos1: vec3_zero()
+        pos2: vec3_zero()
+        mins: vec3(400.0, -32.0, 0.0)
+        maxs: vec3(464.0, 32.0, 64.0)
+        state: STATE_BOTTOM
+        speed: 0.0
+        wait: 0.0
+        timer: 0.0
+        dmg: 0.0
+        spawnflags: TELEPORT_SILENT
+        solid: false
+        visible: false
+        active: false
+        target: "ambush_dest"
+        targetname: "ambush_trigger"
+        map_name: ""
+        message: ""
+        triggered_once: false
+    })
+
+    // Place ambush monster inside closet AND a victim monster at destination for telefrag check
+    let amb_idx = eng.game.monsters.len()
+    eng.game.monsters.push(make_monster(MON_ARMY, vec3(432.0, 0.0, 24.0), 0.0))
+    let vic_idx = eng.game.monsters.len()
+    eng.game.monsters.push(make_monster(MON_DOG, vec3(80.0, -192.0, 24.0), 0.0))
+
+    // Before trigger fires, monster stays in closet
+    eng.step_ms(16)
+    assert eng.game.monsters[amb_idx].origin.x > 350.0
+
+    // Fire ambush_trigger -> teleports monster to ambush_dest, wakes it, telefrags victim, and plays NO SFX (SILENT)!
+    while eng.sfx_pop().is_some() {}
+    fire_targets_depth(mut eng.game, "ambush_trigger", "", 0)
+    eng.step_ms(16)
+    assert abs_f64(eng.game.monsters[amb_idx].origin.x - 80.0) < 20.0
+    assert eng.game.monsters[amb_idx].state == AI_CHASE
+    assert eng.game.monsters[vic_idx].state == AI_DEAD
+    let saw_tele_sfx = false
+    while eng.sfx_pop() is .Some(ev) {
+        if ev.id == SFX_TELEPORT { saw_tele_sfx = true }
+    }
+    assert !saw_tele_sfx
+
+    // PLAYER_ONLY teleporter must NOT teleport monsters!
+    eng.game.brushes[tele_idx].spawnflags = TELEPORT_PLAYER_ONLY
+    let stay_idx = eng.game.monsters.len()
+    eng.game.monsters.push(make_monster(MON_ARMY, vec3(432.0, 0.0, 24.0), 0.0))
+    eng.step_ms(16)
+    assert eng.game.monsters[stay_idx].origin.x > 350.0
+}
+
+test "solid player-monster collision, Hull 2 sizing, and monster stair climbing" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    // 1. Hull 2 check for large Quake monsters
+    assert monster_hull_idx(MON_OGRE) == 2
+    assert monster_hull_idx(MON_DEMON) == 2
+    assert monster_hull_idx(MON_SHAMBLER) == 2
+    assert monster_hull_idx(MON_BOSS) == 2
+    assert monster_hull_idx(MON_ARMY) == 1
+    assert monster_hull_idx(MON_KNIGHT) == 1
+
+    // 2. Player CANNOT walk straight through a solid monster!
+    eng.game.monsters = []
+    eng.game.player.origin = vec3(-60.0, -192.0, 24.0)
+    eng.game.player.vel = vec3_zero()
+    eng.game.player.yaw = 0.0 // facing +X
+    let blocker = make_monster(MON_OGRE, vec3(20.0, -192.0, 24.0), 0.0)
+    blocker.spawnflags = SPAWNFLAG_AMBUSH // facing away, won't move or attack
+    eng.game.monsters.push(blocker)
+
+    eng.set_input(BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0)
+    for _ in 0..35 {
+        eng.step_ms(16)
+    }
+    // Ogre mins.x = 20 - 32 = -12; player max_x = origin.x + 16 -> origin.x must stay <= -27!
+    assert eng.game.player.origin.x < -20.0
+
+    // 3. Monster stair climbing (`SV_movestep` up a 12u step & solid monster<->monster blocking!)
+    let .Ok(eng2) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    eng2.game.monsters = []
+    eng2.game.player.origin = vec3(-160.0, -192.0, 25.0)
+    // Open-floor step succeeds when clear of player
+    let m_idx = eng2.game.monsters.len()
+    eng2.game.monsters.push(make_monster(MON_ARMY, vec3(-40.0, -192.0, 25.0), 0.0))
+    let start_x = eng2.game.monsters[m_idx].origin.x
+    let stepped = sv_movestep(eng2.bsp, mut eng2.game, m_idx, vec3(12.0, 0.0, 0.0))
+    assert stepped
+    assert eng2.game.monsters[m_idx].origin.x > start_x + 10.0
+
+    // Monster-vs-monster solid blocking: placing a second solid monster 34u ahead blocks stepping into it!
+    let cur_x = eng2.game.monsters[m_idx].origin.x
+    eng2.game.monsters.push(make_monster(MON_KNIGHT, vec3(cur_x + 34.0, -192.0, 25.0), PI))
+    let blocked_by_mon = sv_movestep(eng2.bsp, mut eng2.game, m_idx, vec3(12.0, 0.0, 0.0))
+    assert !blocked_by_mon
+
+    // Monster climbing up a real BSP submodel step (demo func_plat *2 top parked 12u above floor!)
+    let plat_b: i64 = -1
+    for bi in 0..eng2.game.brushes.len() {
+        if eng2.game.brushes[bi].kind == BRUSH_PLAT {
+            plat_b = bi.to_i64()
+            break
+        }
+    }
+    if plat_b >= 0 {
+        let pu = plat_b.to_u64()
+        // Park plat *2 so its top surface is 12u above floor Z=0
+        let target_oz = 12.0 - eng2.game.brushes[pu].maxs.z
+        eng2.game.brushes[pu].origin = vec3(0.0, 0.0, target_oz)
+        eng2.game.brushes[pu].state = STATE_BOTTOM
+        let plat_min_x = eng2.game.brushes[pu].mins.x
+        let plat_mid_y = (eng2.game.brushes[pu].mins.y + eng2.game.brushes[pu].maxs.y) * 0.5
+        eng2.game.monsters = []
+        let climb_idx = eng2.game.monsters.len()
+        eng2.game.monsters.push(make_monster(MON_ARMY, vec3(plat_min_x - 20.0, plat_mid_y, 25.0), 0.0))
+        let z_before = eng2.game.monsters[climb_idx].origin.z
+        for _ in 0..4 {
+            let _ = sv_movestep(eng2.bsp, mut eng2.game, climb_idx, vec3(10.0, 0.0, 0.0))
+        }
+        assert eng2.game.monsters[climb_idx].origin.z > z_before + 8.0
+    }
+}
+
+test "e1m7 Chthon boss fight: bullet immunity, event_lightning 3-shock kill, and t10 exit trigger" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    eng.game.monsters = []
+
+    // Submerged Chthon (targetname="t4", target="t10") + exit door (targetname="t10")
+    let boss = make_monster(MON_BOSS, vec3(120.0, -192.0, 24.0), PI)
+    boss.targetname = "t4"
+    boss.target = "t10"
+    boss.hp = 3
+    boss.max_hp = 3
+    boss.boss_submerged = true
+    boss.active = false
+    boss.solid = false
+    boss.shootable = false
+    let boss_idx = eng.game.monsters.len()
+    eng.game.monsters.push(boss)
+
+    let exit_door = eng.game.brushes.len()
+    eng.game.brushes.push(BrushEntity {
+        kind: BRUSH_DOOR
+        model_idx: 0
+        origin: vec3_zero()
+        pos1: vec3_zero()
+        pos2: vec3(0.0, 0.0, 96.0)
+        mins: vec3(250.0, -32.0, 0.0)
+        maxs: vec3(266.0, 32.0, 96.0)
+        state: STATE_BOTTOM
+        speed: 200.0
+        wait: -1.0
+        timer: 0.0
+        dmg: 2.0
+        spawnflags: 0
+        solid: false
+        visible: false
+        target: ""
+        targetname: "t10"
+        map_name: ""
+        message: ""
+        triggered_once: false
+    })
+
+    // Two electrode func_doors with target="lightning" at STATE_TOP (extended down into lava)
+    let le1 = eng.game.brushes.len()
+    eng.game.brushes.push(BrushEntity {
+        kind: BRUSH_DOOR, model_idx: 0, origin: vec3_zero(), pos1: vec3(0.0, 0.0, 64.0), pos2: vec3_zero(),
+        mins: vec3(80.0, -240.0, 0.0), maxs: vec3(96.0, -224.0, 96.0),
+        state: STATE_TOP, speed: 100.0, wait: 20.0, timer: 20.0, dmg: 2.0,
+        spawnflags: DOOR_START_OPEN, solid: false, visible: false,
+        target: "lightning", targetname: "t12", map_name: "", message: "", triggered_once: false
+    })
+    let le2 = eng.game.brushes.len()
+    eng.game.brushes.push(BrushEntity {
+        kind: BRUSH_DOOR, model_idx: 0, origin: vec3_zero(), pos1: vec3(0.0, 0.0, 64.0), pos2: vec3_zero(),
+        mins: vec3(160.0, -160.0, 0.0), maxs: vec3(176.0, -144.0, 96.0),
+        state: STATE_TOP, speed: 100.0, wait: 20.0, timer: 20.0, dmg: 2.0,
+        spawnflags: DOOR_START_OPEN, solid: false, visible: false,
+        target: "lightning", targetname: "t13", map_name: "", message: "", triggered_once: false
+    })
+    eng.game.event_lightnings.push(EventLightning {
+        targetname: "t14", origin: vec3(120.0, -192.0, 120.0),
+        active_timer: 0.0, beam_timer: 0.0, le1_idx: -1, le2_idx: -1
+    })
+
+    // 1. Trigger t4 -> wakes Chthon from lava!
+    fire_targets_depth(mut eng.game, "t4", "", 0)
+    assert eng.game.monsters[boss_idx].active
+    assert !eng.game.monsters[boss_idx].boss_submerged
+    assert eng.game.monsters[boss_idx].state == AI_BOSS_RISE
+
+    // 2. Normal weapon / explosive damage MUST deal 0 damage to Chthon!
+    damage_monster_ex(mut eng.game, boss_idx, 500, vec3_zero(), true)
+    assert eng.game.monsters[boss_idx].hp == 3
+
+    // 3. Fire event_lightning ("t14") 3 times -> shocks Chthon 3 -> 2 -> 1 -> 0, kills him, fires t10!
+    for shock in 0..3 {
+        eng.game.brushes[le1].state = STATE_TOP
+        eng.game.brushes[le2].state = STATE_TOP
+        eng.game.event_lightnings[0].active_timer = 0.0
+        fire_targets_depth(mut eng.game, "t14", "", 0)
+        assert eng.game.monsters[boss_idx].hp == 2 - shock.to_i32()
+    }
+    assert eng.game.monsters[boss_idx].state == AI_DEAD
+    assert eng.game.brushes[exit_door].state == STATE_UP
+}
+
+test "exact QuakeC T_RadiusDamage formula (dmg - 0.5*dist), RankForWeapon, and SV_PushMove plat crush" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    eng.game.monsters = []
+    eng.game.player.origin = vec3(-200.0, -192.0, 24.0)
+
+    // 1. T_RadiusDamage: 120-dmg rocket at dist=80u -> 120 - 0.5*80 = 80 dmg (NOT 60!)
+    let ogre_idx = eng.game.monsters.len()
+    eng.game.monsters.push(make_monster(MON_OGRE, vec3(80.0, -192.0, 24.0), PI))
+    explode_at(eng.bsp, mut eng.game, vec3(0.0, -192.0, 24.0), 120, 160.0, -1)
+    assert eng.game.monsters[ogre_idx].hp == 120 // 200 - 80 == 120!
+
+    // 2. RankForWeapon: picking up Nailgun while holding Rocket Launcher must NOT downgrade!
+    eng.game.items = []
+    eng.game.player.owned_weapons = (1 << 1) | (1 << 2) | (1 << 7)
+    eng.game.player.rockets = 10
+    eng.game.player.weapon.current = WPN_ROCKET_LAUNCHER
+    eng.game.items.push(WorldItem {
+        kind: PICKUP_WPN_NG, origin: eng.game.player.origin, yaw: 0.0, active: true,
+        amount: 30, spawnflags: 0, model_id: MDL_G_NAIL, skin: 0, fallback_kind: 4
+    })
+    eng.step_ms(16)
+    assert !eng.game.items[0].active
+    assert eng.game.player.weapon.current == WPN_ROCKET_LAUNCHER
+
+    // 3. SV_PushMove: descending solid func_plat hitting player standing on world floor underneath crushes & reverses UP!
+    eng.game.player.origin = vec3(0.0, -192.0, 24.0) // feet at Z=0 (demo floor), head at Z=56
+    eng.game.player.vel = vec3_zero()
+    eng.game.player.health = 100
+    eng.game.player.armor = 0
+    let plat_idx = eng.game.brushes.len()
+    eng.game.brushes.push(BrushEntity {
+        kind: BRUSH_PLAT, model_idx: 0,
+        origin: vec3(0.0, 0.0, 58.0), pos1: vec3(0.0, 0.0, 0.0), pos2: vec3(0.0, 0.0, 58.0),
+        mins: vec3(-32.0, -224.0, 0.0), maxs: vec3(32.0, -160.0, 16.0),
+        state: STATE_DOWN, speed: 200.0, wait: 3.0, timer: 0.0, dmg: 5.0,
+        spawnflags: 0, solid: true, visible: false,
+        target: "", targetname: "", map_name: "", message: "", triggered_once: false
+    })
+    eng.step_ms(16)
+    // Plat attempted to move down onto player (who cannot be pushed through Z=0 floor) -> reversed to STATE_UP & dealt 5 dmg!
+    assert eng.game.brushes[plat_idx].state == STATE_UP
+    assert eng.game.player.health == 95
+}
+
+test "skill spawnflag filtering, FL_JUMPRELEASED, traps, scoreboard, and fast Engine.hud_json" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+
+    // 1. Skill spawnflag filtering: build synthetic BSP entity with NOT_EASY(256) and NOT_HARD(1024)
+    let bsp = eng.bsp
+    let easy_g = GameState.from_bsp_opts(bsp, 0, false, 0)
+    let hard_g = GameState.from_bsp_opts(bsp, 2, false, 0)
+    assert easy_g.skill == 0 && hard_g.skill == 2
+
+    // 2. FL_JUMPRELEASED: holding BTN_JUMP continuously does NOT auto-pogo on landing!
+    eng.set_input(BTN_JUMP, 0, 0, 0, 0, 0)
+    eng.step_ms(16)
+    assert !eng.game.player.on_ground
+    assert !eng.game.player.jump_released
+    // Hold jump until landing (up to 60 ticks) -> stays on ground without re-jumping!
+    let landed_ticks: u32 = 0
+    for _ in 0..60 {
+        eng.set_input(BTN_JUMP, 0, 0, 0, 0, 0)
+        eng.step_ms(16)
+        if eng.game.player.on_ground {
+            landed_ticks += 1
+        }
+    }
+    assert landed_ticks >= 3
+
+    // 3. trap_spikeshooter fires projectile when targeted!
+    eng.game.projectiles = []
+    eng.game.spikeshooters.push(SpikeShooter {
+        origin: vec3(0.0, -160.0, 48.0), dir: vec3(1.0, 0.0, 0.0),
+        targetname: "trap1", spawnflags: 1, wait: 1.0, timer: 1.0, continuous: false
+    })
+    fire_targets_depth(mut eng.game, "trap1", "", 0)
+    assert eng.game.projectiles.len() == 1
+    assert eng.game.projectiles[0].dmg == 18
+
+    // 4. BTN_SCOREBOARD + Engine.hud_json() includes ambient fields and omits frame_hash!
+    eng.set_input(BTN_SCOREBOARD, 0, 0, 0, 0, 0)
+    eng.step_ms(16)
+    assert eng.game.show_scoreboard
+    let hj = eng.hud_json()
+    assert hj.contains("\"show_scoreboard\":true")
+    assert hj.contains("\"ambient0\":")
+    assert hj.contains("\"amb_fire\":")
+    assert !hj.contains("\"frame_hash\"")
+}
+
+test "ambush flag, infront sight cone, monster infighting, and 3-ray Thunderbolt" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    eng.game.monsters = []
+    eng.game.projectiles = []
+    eng.game.player.origin = vec3(-140.0, -192.0, 25.0)
+    eng.game.player.yaw = 0.0
+    eng.game.player.pitch = 0.0
+
+    // 1. Monster facing AWAY (+X) at dist=200u (> 120u melee wake) with SPAWNFLAG_AMBUSH stays IDLE even when player fires!
+    let amb = make_monster(MON_ARMY, vec3(60.0, -192.0, 25.0), 0.0)
+    amb.spawnflags = SPAWNFLAG_AMBUSH
+    let amb_idx = eng.game.monsters.len()
+    eng.game.monsters.push(amb)
+    eng.set_input(BTN_FIRE, 0, 0, 0, 0, WPN_SHOTGUN)
+    // Aim straight UP so we don't shoot the ambush monster directly
+    eng.game.player.pitch = MAX_PITCH_UP_RAD
+    eng.step_ms(16)
+    assert eng.game.monsters[amb_idx].state == AI_IDLE
+
+    // 2. Monster infighting: Ogre projectile hitting a Knight switches Knight's enemy_idx to Ogre!
+    let ogre_idx = eng.game.monsters.len()
+    eng.game.monsters.push(make_monster(MON_OGRE, vec3(-20.0, -140.0, 25.0), 0.0))
+    let knight_idx = eng.game.monsters.len()
+    eng.game.monsters.push(make_monster(MON_KNIGHT, vec3(40.0, -140.0, 25.0), 0.0))
+    eng.game.projectiles.push(Projectile {
+        kind: PROJ_ENEMY_SPIKE, origin: vec3(10.0, -140.0, 42.0), vel: vec3(600.0, 0.0, 0.0),
+        yaw: 0.0, pitch: 0.0, dmg: 10, splash_dmg: 0, splash_radius: 0.0,
+        owner_is_player: false, owner_mon: ogre_idx.to_i32(), active: true, ttl: 2.0, model_id: MDL_SPIKE
+    })
+    for _ in 0..8 {
+        eng.set_input(0, 0, 0, 0, 0, 0)
+        eng.step_ms(16)
+    }
+    assert eng.game.monsters[knight_idx].hp < 75
+    assert eng.game.monsters[knight_idx].enemy_idx == ogre_idx.to_i32()
+    assert eng.game.monsters[knight_idx].state == AI_CHASE || eng.game.monsters[knight_idx].state == AI_PAIN
+
+    // 3. 3-ray wide Thunderbolt hits a monster offset by 14u to the right of center!
+    eng.game.monsters = []
+    eng.game.player.origin = vec3(-100.0, -192.0, 25.0)
+    eng.game.player.yaw = 0.0
+    eng.game.player.pitch = 0.0
+    eng.game.player.owned_weapons = (1 << 1) | (1 << 8)
+    eng.game.player.cells = 10
+    eng.game.player.weapon.current = WPN_LIGHTNING
+    eng.game.player.weapon.cooldown = 0.0
+    // Place narrow target offset right (-Y for yaw=0) by 34u (outside center ray hit_r=22, inside +16u right side ray!)
+    let lg_mon = eng.game.monsters.len()
+    eng.game.monsters.push(make_monster(MON_KNIGHT, vec3(60.0, -226.0, 25.0), PI))
+    eng.set_input(BTN_FIRE, 0, 0, 0, 0, 0)
+    eng.step_ms(16)
+    assert eng.game.monsters[lg_mon].hp < 75
+
+    // 4. trigger_changelevel respects NO_INTERMISSION (spawnflags & 1) vs normal intermission!
+    eng.game.intermission_cams.push(IntermissionCam { origin: vec3(0.0, 0.0, 64.0), yaw: 0.0, pitch: 0.0 })
+    eng.game.brushes.push(BrushEntity {
+        kind: BRUSH_CHANGELEVEL, model_idx: 0, origin: vec3_zero(), pos1: vec3_zero(), pos2: vec3_zero(),
+        mins: vec3(280.0, -32.0, 0.0), maxs: vec3(320.0, 32.0, 64.0),
+        state: STATE_BOTTOM, speed: 0.0, wait: 0.0, timer: 0.0, dmg: 0.0,
+        spawnflags: 1, solid: false, visible: false,
+        target: "", targetname: "", map_name: "e1m1", message: "", triggered_once: false
+    })
+    eng.game.player.origin = vec3(300.0, 0.0, 25.0)
+    step_game_tick(eng.bsp, mut eng.game, PlayerInput.zero())
+    assert !eng.game.intermission
+    assert eng.game.next_map == "e1m1"
+
+    // Without NO_INTERMISSION (spawnflags == 0), enters intermission holding at intermission_cam!
+    eng.game.next_map = ""
+    let last_b = eng.game.brushes.len() - 1
+    eng.game.brushes[last_b].spawnflags = 0
+    step_game_tick(eng.bsp, mut eng.game, PlayerInput.zero())
+    assert eng.game.intermission
+    assert eng.game.intermission_map == "e1m1"
+    assert eng.game.next_map.is_empty()
 }

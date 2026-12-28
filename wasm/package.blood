@@ -19,6 +19,7 @@ Package {
             "bq_render"
             "bq_copy_fb"
             "bq_status_json"
+            "bq_hud_json"
             "bq_sfx_count"
             "bq_sfx_pop"
             "bq_sfx_pop_id"

@@ -28,6 +28,50 @@ pub struct EngineStatus {
     pub frame_hash: u64
 }
 
+/// Fast HUD/audio telemetry snapshot (skips 256 KB `frame_hash` scan, adds secrets & ambient gains).
+@derive(std.Json)
+pub struct EngineHudStatus {
+    pub map_name: str
+    pub ticks: u64
+    pub health: i32
+    pub armor: i32
+    pub armor_type: u8
+    pub ammo: i32
+    pub shells: i32
+    pub nails: i32
+    pub rockets: i32
+    pub cells: i32
+    pub weapon: u8
+    pub owned_weapons: u32
+    pub kills: u32
+    pub total_monsters: u32
+    pub secrets_found: u32
+    pub total_secrets: u32
+    pub level_time: f64
+    pub intermission: bool
+    pub show_scoreboard: bool
+    pub player_x: i64
+    pub player_y: i64
+    pub player_z: i64
+    pub yaw_mrad: i64
+    pub pitch_mrad: i64
+    pub speed: i64
+    pub underwater: bool
+    pub alive: bool
+    pub message: str
+    pub ambient0: u8
+    pub ambient1: u8
+    pub ambient2: u8
+    pub ambient3: u8
+    pub amb_comp: u8
+    pub amb_drip: u8
+    pub amb_drone: u8
+    pub amb_swamp: u8
+    pub amb_hum: u8
+    pub amb_fire: u8
+    pub amb_fl_hum: u8
+}
+
 pub struct Engine {
     pub pak: PakArchive
     pub assets: QuakeAssets
@@ -42,6 +86,7 @@ pub struct Engine {
     pub pending_pitch_mrad: i32
     pub pending_weapon_slot: u8
     pub accum_ms: u32
+    pub subtick_seen: bool
 }
 
 priv fn load_mdl_or(pak: PakArchive, primary: str, alt: str, move fallback: MdlModel) -> MdlModel {
@@ -252,6 +297,7 @@ pub fn Engine.from_pak_bytes(bytes: Vec<u8>) -> Engine fails { PakError } {
         pending_pitch_mrad: 0
         pending_weapon_slot: 0
         accum_ms: 0
+        subtick_seen: false
     }
     eng.render()
     eng
@@ -273,6 +319,7 @@ pub fn Engine.load_pak_bytes(mut eng: Engine, bytes: Vec<u8>) -> () fails { PakE
     eng.pending_pitch_mrad = 0
     eng.pending_weapon_slot = 0
     eng.accum_ms = 0
+    eng.subtick_seen = false
 }
 
 /// Switches maps by name (e.g. `"demo"`, `"start"`, `"e1m1"`).
@@ -293,6 +340,7 @@ pub fn Engine.load_map(mut eng: Engine, name: str) -> () fails { PakError } {
     eng.pending_pitch_mrad = 0
     eng.pending_weapon_slot = 0
     eng.accum_ms = 0
+    eng.subtick_seen = false
     eng.render()
 }
 
@@ -344,10 +392,20 @@ priv fn transition_to_next_map(mut eng: Engine, target_map: str) -> () {
 
     if loaded is .Some(next_bsp) {
         let next_game = GameState.from_bsp_opts(next_bsp, prev_skill, prev_reg, prev_eps)
-        next_game.player.health = if prev_health > 0 { prev_health } else { 100 }
+        // Authentic QuakeC client.qc SetChangeParms: health clamped [50..100], shells floor 25
+        let clamped_hp = if prev_health <= 0 {
+            100
+        } else if prev_health > 100 {
+            100
+        } else if prev_health < 50 {
+            50
+        } else {
+            prev_health
+        }
+        next_game.player.health = clamped_hp
         next_game.player.armor = prev_armor
         next_game.player.armor_type = prev_armor_type
-        next_game.player.shells = prev_shells
+        next_game.player.shells = if prev_shells < 25 { 25 } else { prev_shells }
         next_game.player.nails = prev_nails
         next_game.player.rockets = prev_rockets
         next_game.player.cells = prev_cells
@@ -357,6 +415,7 @@ priv fn transition_to_next_map(mut eng: Engine, target_map: str) -> () {
         next_game.message_timer = 3.0
         eng.bsp = next_bsp
         eng.game = next_game
+        eng.subtick_seen = false
     } else {
         eng.game.message = "Map '$target_map' not in loaded PAK"
         eng.game.message_timer = 3.0
@@ -376,6 +435,9 @@ pub fn Engine.step_ms(mut eng: Engine, dt_ms: u32) -> () {
 
     // Clamp runaway frame deltas to 200ms (max 12 ticks per call) for spiral-of-death safety
     let clamped = if dt_ms > 200 { 200 } else { dt_ms }
+    if clamped > 0 && (clamped % FIXED_DT_MS) != 0 {
+        eng.subtick_seen = true
+    }
     eng.accum_ms += clamped
 
     while eng.accum_ms >= FIXED_DT_MS {
@@ -413,13 +475,13 @@ pub fn Engine.step_ms(mut eng: Engine, dt_ms: u32) -> () {
 }
 
 /// Renders the current GameState into `eng.fb.rgba` (320x200 RGBA8888).
-/// Uses sub-tick render interpolation (`accum_ms / 16.0`) for smooth 120 Hz / 144 Hz motion;
-/// when `accum_ms == 0` (all fixed-16ms parity tests), `alpha == 0.0` (100% bit-exact).
+/// Uses true sub-tick render interpolation (`prev + (cur - prev) * alpha`) for smooth 120 Hz / 144 Hz motion;
+/// when running fixed-16ms steps (`!subtick_seen && accum_ms == 0`), `alpha == 1.0` (exact current tick state).
 pub fn Engine.render(mut eng: Engine) -> () {
-    let alpha = if eng.accum_ms > 0 {
+    let alpha = if eng.subtick_seen {
         eng.accum_ms.to_f64() / FIXED_DT_MS.to_f64()
     } else {
-        0.0
+        1.0
     }
     let scene = build_render_scene_interpolated(eng.bsp, eng.game, eng.models, alpha)
     render_frame(eng.bsp, eng.assets, eng.models, scene, mut eng.scratch, mut eng.fb)
@@ -485,4 +547,55 @@ pub fn Engine.status(eng: Engine) -> EngineStatus {
 
 pub fn Engine.status_json(eng: Engine) -> str {
     std.json.encode(eng.status())
+}
+
+/// Fast HUD & ambient audio state snapshot (skips 256 KB `frame_hash` scan).
+pub fn Engine.hud_status(eng: Engine) -> EngineHudStatus {
+    let p = eng.game.player
+    let (a0, a1, a2, a3, ac, ad, adr, asw, ah, af, afl) = compute_ambient_levels(eng.bsp, eng.game)
+    EngineHudStatus {
+        map_name: eng.bsp.name.clone()
+        ticks: eng.game.ticks
+        health: p.health
+        armor: p.armor
+        armor_type: p.armor_type
+        ammo: weapon_ammo_count(p, p.weapon.current)
+        shells: p.shells
+        nails: p.nails
+        rockets: p.rockets
+        cells: p.cells
+        weapon: p.weapon.current
+        owned_weapons: p.owned_weapons
+        kills: eng.game.kills
+        total_monsters: eng.game.total_monsters
+        secrets_found: eng.game.secrets_found
+        total_secrets: eng.game.total_secrets
+        level_time: eng.game.time
+        intermission: eng.game.intermission
+        show_scoreboard: eng.game.show_scoreboard
+        player_x: p.origin.x.to_i64()
+        player_y: p.origin.y.to_i64()
+        player_z: p.origin.z.to_i64()
+        yaw_mrad: (p.yaw * 1000.0).to_i64()
+        pitch_mrad: (p.pitch * 1000.0).to_i64()
+        speed: p.vel.len_xy().to_i64()
+        underwater: p.waterlevel >= 3
+        alive: p.alive
+        message: eng.game.message.clone()
+        ambient0: a0
+        ambient1: a1
+        ambient2: a2
+        ambient3: a3
+        amb_comp: ac
+        amb_drip: ad
+        amb_drone: adr
+        amb_swamp: asw
+        amb_hum: ah
+        amb_fire: af
+        amb_fl_hum: afl
+    }
+}
+
+pub fn Engine.hud_json(eng: Engine) -> str {
+    std.json.encode(eng.hud_status())
 }

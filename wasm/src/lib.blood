@@ -276,6 +276,22 @@ pub fn bq_status_json(handle: u64, mut out_json: [u8]) -> i32 {
     rc
 }
 
+/// Encodes lightweight `EngineHudStatus` JSON (no 256 KB framebuffer hash, includes ambient levels)
+/// into `out_json` for live Web Worker HUD polling. Returns byte length written, or < 0 on error.
+@export("bq_hud_json")
+pub fn bq_hud_json(handle: u64, mut out_json: [u8]) -> i32 {
+    if handle == 0 {
+        return -1
+    }
+    let .Some(host) = std.hot.try_box_take<WasmHost>(handle) else {
+        return -2
+    }
+    let json = host.engine.hud_json()
+    let rc = write_str_to_slice(json, mut out_json)
+    std.hot.box_put(handle, move host)
+    rc
+}
+
 @export("bq_sfx_count")
 pub fn bq_sfx_count(handle: u64) -> u32 {
     if handle == 0 {

@@ -1045,3 +1045,467 @@ test "powerup screen tints (Quad/Suit/Invuln) and 8-slot weapon HUD update frame
     assert fb_slot7.hash_fnv1a() != fb_slot8.hash_fnv1a()
     assert fb_slot8.hash_fnv1a() != fb_base.hash_fnv1a()
 }
+
+priv fn make_square_quad_bsp(half_ext: f64, x_dist: f64, c: u8) -> BspMap {
+    let tex = make_checker_tex("sq", TEX_NORMAL, c, c)
+    let planes: Vec<Plane> = [
+        Plane { normal: vec3(1.0, 0.0, 0.0), dist: x_dist, kind: 0 }
+    ]
+    let vertices: Vec<Vec3> = [
+        vec3(x_dist, -half_ext, -half_ext)
+        vec3(x_dist, half_ext, -half_ext)
+        vec3(x_dist, half_ext, half_ext)
+        vec3(x_dist, -half_ext, half_ext)
+    ]
+    let edges: Vec<BspEdge> = [
+        BspEdge { v0: 0, v1: 1 }
+        BspEdge { v0: 1, v1: 2 }
+        BspEdge { v0: 2, v1: 3 }
+        BspEdge { v0: 3, v1: 0 }
+    ]
+    let surfedges: Vec<i32> = [0, 1, 2, 3]
+    let texinfos: Vec<BspTexInfo> = [
+        BspTexInfo {
+            s_axis: vec3(0.0, 1.0, 0.0)
+            s_offset: half_ext
+            t_axis: vec3(0.0, 0.0, -1.0)
+            t_offset: half_ext
+            miptex: 0
+            flags: 0
+        }
+    ]
+    let faces: Vec<BspFace> = [
+        BspFace {
+            plane_idx: 0, side: 1, first_edge: 0, num_edges: 4, texinfo_idx: 0
+            style0: 255, style1: 255, style2: 255, style3: 255, lightofs: -1
+            tex_min_s: 0, tex_min_t: 0, extents_s: 64, extents_t: 64, lm_w: 0, lm_h: 0
+        }
+    ]
+    let models: Vec<BspModel> = [
+        BspModel {
+            mins: vec3(x_dist - 4.0, -half_ext, -half_ext)
+            maxs: vec3(x_dist + 4.0, half_ext, half_ext)
+            origin: vec3_zero()
+            headnode0: -1, headnode1: -1, headnode2: -1, headnode3: -1
+            visleafs: 0, first_face: 0, num_faces: 1
+        }
+    ]
+    BspMap {
+        name: "sq_quad"
+        entities: []
+        planes
+        textures: [tex]
+        vertices
+        visibility: []
+        nodes: []
+        texinfos
+        faces
+        lightmaps: []
+        clipnodes: []
+        leaves: []
+        marksurfaces: []
+        edges
+        surfedges
+        models
+    }
+}
+
+priv fn make_lit_floor_bsp(lm_val: u8) -> BspMap {
+    // Horizontal floor plane at z = -32, x in [-128..256], y in [-128..128], with a real BSP node + 2 leaves
+    // so `BspMap.light_point` traces straight down from entities & camera onto the floor lightmap.
+    let tex = make_checker_tex("floor", TEX_NORMAL, 48, 52)
+    let planes: Vec<Plane> = [
+        Plane { normal: vec3(0.0, 0.0, 1.0), dist: -32.0, kind: 2 }
+    ]
+    let vertices: Vec<Vec3> = [
+        vec3(-128.0, -128.0, -32.0)
+        vec3(256.0, -128.0, -32.0)
+        vec3(256.0, 128.0, -32.0)
+        vec3(-128.0, 128.0, -32.0)
+    ]
+    let edges: Vec<BspEdge> = [
+        BspEdge { v0: 0, v1: 1 }
+        BspEdge { v0: 1, v1: 2 }
+        BspEdge { v0: 2, v1: 3 }
+        BspEdge { v0: 3, v1: 0 }
+    ]
+    let surfedges: Vec<i32> = [0, 1, 2, 3]
+    let texinfos: Vec<BspTexInfo> = [
+        BspTexInfo {
+            s_axis: vec3(1.0, 0.0, 0.0)
+            s_offset: 128.0
+            t_axis: vec3(0.0, 1.0, 0.0)
+            t_offset: 128.0
+            miptex: 0
+            flags: 0
+        }
+    ]
+    // extents_s = 384 -> lm_w = 25, extents_t = 256 -> lm_h = 17
+    let lightmaps = Vec.filled<u8>(25 * 17, lm_val)
+    let faces: Vec<BspFace> = [
+        BspFace {
+            plane_idx: 0, side: 0, first_edge: 0, num_edges: 4, texinfo_idx: 0
+            style0: 0, style1: 255, style2: 255, style3: 255, lightofs: 0
+            tex_min_s: 0, tex_min_t: 0, extents_s: 384, extents_t: 256, lm_w: 25, lm_h: 17
+        }
+    ]
+    let nodes: Vec<BspNode> = [
+        BspNode {
+            plane_idx: 0, child0: -2, child1: -1
+            min_x: -128, min_y: -128, min_z: -64, max_x: 256, max_y: 128, max_z: 128
+            first_face: 0, num_faces: 1
+        }
+    ]
+    let leaves: Vec<BspLeaf> = [
+        BspLeaf {
+            contents: CONTENTS_SOLID, visofs: -1
+            min_x: -128, min_y: -128, min_z: -64, max_x: 256, max_y: 128, max_z: -32
+            first_marksurface: 0, num_marksurfaces: 0
+            ambient0: 0, ambient1: 0, ambient2: 0, ambient3: 0
+        }
+        BspLeaf {
+            contents: CONTENTS_EMPTY, visofs: -1
+            min_x: -128, min_y: -128, min_z: -32, max_x: 256, max_y: 128, max_z: 128
+            first_marksurface: 0, num_marksurfaces: 1
+            ambient0: 0, ambient1: 0, ambient2: 0, ambient3: 0
+        }
+    ]
+    let marksurfaces: Vec<u16> = [0]
+    let models: Vec<BspModel> = [
+        BspModel {
+            mins: vec3(-128.0, -128.0, -64.0)
+            maxs: vec3(256.0, 128.0, 128.0)
+            origin: vec3_zero()
+            headnode0: 0, headnode1: -1, headnode2: -1, headnode3: -1
+            visleafs: 1, first_face: 0, num_faces: 1
+        }
+    ]
+    BspMap {
+        name: "lit_floor"
+        entities: []
+        planes
+        textures: [tex]
+        vertices
+        visibility: []
+        nodes
+        texinfos
+        faces
+        lightmaps
+        clipnodes: []
+        leaves
+        marksurfaces
+        edges
+        surfedges
+        models
+    }
+}
+
+priv fn make_test_hud_wad() -> Wad2 {
+    // Minimal synthetic WAD2 with IBAR, SBAR, SCOREBAR, DISC, INV_SHOTGUN, INV2_SHOTGUN, ANUM_6, NUM_0
+    let names: Vec<str> = ["sbar", "ibar", "scorebar", "disc", "inv_shotgun", "inv2_shotgun", "anum_6", "num_0"]
+    let widths: Vec<u32> = [320, 320, 320, 24, 24, 24, 24, 24]
+    let heights: Vec<u32> = [24, 24, 24, 24, 16, 16, 24, 24]
+    let colors: Vec<u8> = [32, 48, 24, 236, 96, 224, 251, 140]
+
+    let data = std.bytes.Bytes.new()
+    data.push_str("WAD2")
+    data.push_u32_le(names.len().to_u32())
+    data.push_u32_le(0) // placeholder dir offset
+
+    let entries: Vec<Wad2Entry> = []
+    for i in 0..names.len() {
+        let off = data.len().to_u32()
+        let w = widths[i]
+        let h = heights[i]
+        data.push_u32_le(w)
+        data.push_u32_le(h)
+        let n_px = w.to_u64() * h.to_u64()
+        let c = colors[i]
+        for _ in 0..n_px {
+            data.push_byte(c)
+        }
+        let sz = (8 + n_px).to_u32()
+        entries.push(Wad2Entry { name: names[i].clone(), offset: off, size: sz, lump_type: 66 })
+    }
+    Wad2 { bytes: std.bytes.Bytes.into_vec(move data), entries }
+}
+
+test "4:3 CRT aspect projection (PROJ_Y = 133.333) produces 1.2:1 pixel ratio for square quad" {
+    let assets = QuakeAssets.default()
+    let bsp = make_square_quad_bsp(32.0, 128.0, 238)
+    let scratch = RenderScratch.new()
+    let fb = Framebuffer.new()
+    render_frame(
+        bsp, assets, [],
+        RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, hud: HudState { show_crosshair: false } },
+        mut scratch, mut fb
+    )
+
+    // Measure horizontal span at y=88 and vertical span at x=160
+    let w_px: u64 = 0
+    for x in 0..SCREEN_W {
+        if pixel_rgb(fb, x, 88) != (18, 16, 22) {
+            w_px += 1
+        }
+    }
+    let h_px: u64 = 0
+    for y in 0..VIEW_H {
+        if pixel_rgb(fb, 160, y) != (18, 16, 22) {
+            h_px += 1
+        }
+    }
+    // At x=128, 64u width -> 64*160/128 = 80px; 64u height -> 64*133.333/128 = 66.67px (ratio 1.20)
+    assert w_px >= 78 && w_px <= 82
+    assert h_px >= 65 && h_px <= 69
+    assert w_px * 10 > h_px * 11 && w_px * 10 < h_px * 13
+}
+
+test "R_LightPoint shades world entities and viewmodel brighter over lit floor than dark floor" {
+    let assets = QuakeAssets.default()
+    let bsp_bright = make_lit_floor_bsp(240)
+    let bsp_dark = make_lit_floor_bsp(8)
+    let models: Vec<MdlModel> = [build_demo_shotgun_mdl(), build_demo_soldier_mdl()]
+    let scratch = RenderScratch.new()
+
+    let fb_ent_bright = Framebuffer.new()
+    let fb_ent_dark = Framebuffer.new()
+    let fb_full_dark = Framebuffer.new()
+    let fb_vm_bright = Framebuffer.new()
+    let fb_vm_dark = Framebuffer.new()
+
+    let scene_ent = RenderScene {
+        cam_pos: vec3(0.0, 0.0, 12.0), cam_yaw: 0.0, cam_pitch: 0.0
+        entities: [RenderEntity { model_id: 1, origin: vec3(80.0, 0.0, 0.0), yaw: PI, fullbright: false }]
+        hud: HudState { show_crosshair: false }
+    }
+    let scene_full = RenderScene {
+        cam_pos: vec3(0.0, 0.0, 12.0), cam_yaw: 0.0, cam_pitch: 0.0
+        entities: [RenderEntity { model_id: 1, origin: vec3(80.0, 0.0, 0.0), yaw: PI, fullbright: true }]
+        hud: HudState { show_crosshair: false }
+    }
+    let scene_vm = RenderScene {
+        cam_pos: vec3(0.0, 0.0, 12.0), cam_yaw: 0.0, cam_pitch: 0.0
+        view_weapon: RenderViewWeapon { model_id: 0, frame: 0, muzzle_flash: false }
+        hud: HudState { show_crosshair: false }
+    }
+
+    render_frame(bsp_bright, assets, models, scene_ent, mut scratch, mut fb_ent_bright)
+    render_frame(bsp_dark, assets, models, scene_ent, mut scratch, mut fb_ent_dark)
+    render_frame(bsp_dark, assets, models, scene_full, mut scratch, mut fb_full_dark)
+    render_frame(bsp_bright, assets, models, scene_vm, mut scratch, mut fb_vm_bright)
+    render_frame(bsp_dark, assets, models, scene_vm, mut scratch, mut fb_vm_dark)
+
+    // Sum RGB over upper-center entity window (x=120..200, y=20..100, above floor horizon y=88)
+    let sum_bright: u64 = 0
+    let sum_dark: u64 = 0
+    let sum_full: u64 = 0
+    for y in 20..88 {
+        for x in 120..200 {
+            let (r1, g1, b1) = pixel_rgb(fb_ent_bright, x, y)
+            let (r2, g2, b2) = pixel_rgb(fb_ent_dark, x, y)
+            let (r3, g3, b3) = pixel_rgb(fb_full_dark, x, y)
+            sum_bright += r1.to_u64() + g1.to_u64() + b1.to_u64()
+            sum_dark += r2.to_u64() + g2.to_u64() + b2.to_u64()
+            sum_full += r3.to_u64() + g3.to_u64() + b3.to_u64()
+        }
+    }
+    assert sum_bright > sum_dark + 3000
+    assert sum_full > sum_dark + 3000
+
+    // View weapon over bright floor must also be visibly brighter than over dark floor
+    let vm_b: u64 = 0
+    let vm_d: u64 = 0
+    for y in 90..152 {
+        for x in 110..210 {
+            let (r1, g1, b1) = pixel_rgb(fb_vm_bright, x, y)
+            let (r2, g2, b2) = pixel_rgb(fb_vm_dark, x, y)
+            vm_b += r1.to_u64() + g1.to_u64() + b1.to_u64()
+            vm_d += r2.to_u64() + g2.to_u64() + b2.to_u64()
+        }
+    }
+    assert vm_b > vm_d + 2000
+}
+
+test "linear Quake lightmap reaches overbright rows and BSP dlights illuminate nearby walls" {
+    let assets = QuakeAssets.default()
+    let bsp_dim = make_test_quad_bsp(make_checker_tex("stone", TEX_NORMAL, 120, 120), 80.0, true, 0)
+    let bsp_bright = make_test_quad_bsp(make_checker_tex("stone", TEX_NORMAL, 120, 120), 80.0, true, 0)
+    let lm_dim = Vec.filled<u8>(9 * 9, 32)
+    let lm_over = Vec.filled<u8>(9 * 9, 250)
+    let bsp_low = BspMap {
+        name: "lm_low", entities: [], planes: bsp_dim.planes, textures: bsp_dim.textures
+        vertices: bsp_dim.vertices, visibility: [], nodes: [], texinfos: bsp_dim.texinfos
+        faces: bsp_dim.faces, lightmaps: lm_dim, clipnodes: [], leaves: [], marksurfaces: []
+        edges: bsp_dim.edges, surfedges: bsp_dim.surfedges, models: bsp_dim.models
+    }
+    let bsp_hi = BspMap {
+        name: "lm_hi", entities: [], planes: bsp_bright.planes, textures: bsp_bright.textures
+        vertices: bsp_bright.vertices, visibility: [], nodes: [], texinfos: bsp_bright.texinfos
+        faces: bsp_bright.faces, lightmaps: lm_over, clipnodes: [], leaves: [], marksurfaces: []
+        edges: bsp_bright.edges, surfedges: bsp_bright.surfedges, models: bsp_bright.models
+    }
+
+    let scratch = RenderScratch.new()
+    let fb_low = Framebuffer.new()
+    let fb_hi = Framebuffer.new()
+    let fb_dl = Framebuffer.new()
+    let fb_far_dl = Framebuffer.new()
+
+    render_frame(bsp_low, assets, [], RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, hud: HudState { show_crosshair: false } }, mut scratch, mut fb_low)
+    render_frame(bsp_hi, assets, [], RenderScene { cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0, hud: HudState { show_crosshair: false } }, mut scratch, mut fb_hi)
+    render_frame(
+        bsp_low, assets, [],
+        RenderScene {
+            cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+            dlights: [RenderDLight { origin: vec3(40.0, 0.0, 0.0), radius: 200.0 }]
+            hud: HudState { show_crosshair: false }
+        },
+        mut scratch, mut fb_dl
+    )
+    render_frame(
+        bsp_low, assets, [],
+        RenderScene {
+            cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+            dlights: [RenderDLight { origin: vec3(40.0, 500.0, 0.0), radius: 100.0 }]
+            hud: HudState { show_crosshair: false }
+        },
+        mut scratch, mut fb_far_dl
+    )
+
+    let (rl, gl, bl) = pixel_rgb(fb_low, 160, 88)
+    let (rh, gh, bh) = pixel_rgb(fb_hi, 160, 88)
+    let (rd, gd, bd) = pixel_rgb(fb_dl, 160, 88)
+    let sum_low = rl.to_u64() + gl.to_u64() + bl.to_u64()
+    let sum_hi = rh.to_u64() + gh.to_u64() + bh.to_u64()
+    let sum_dl = rd.to_u64() + gd.to_u64() + bd.to_u64()
+
+    // Overbright lightmap (lm=250 -> colormap row 0) must be dramatically brighter than dim lightmap
+    assert sum_hi > sum_low + 180
+    // Nearby BSP dlight must strongly illuminate the dim wall
+    assert sum_dl > sum_low + 120
+    // Out-of-range dlight must leave the framebuffer 100% bit-exact identical
+    assert fb_far_dl.hash_fnv1a() == fb_low.hash_fnv1a()
+}
+
+test "double-sided liquid surfaces render from both front and back sides while normal walls cull back" {
+    let assets = QuakeAssets.default()
+    let bsp_water = make_test_quad_bsp(make_checker_tex("*water1", TEX_WATER, 64, 160), 80.0, false, 0)
+    let bsp_stone = make_test_quad_bsp(make_checker_tex("stone", TEX_NORMAL, 120, 140), 80.0, false, 0)
+    let scratch = RenderScratch.new()
+
+    let fb_w_front = Framebuffer.new()
+    let fb_w_back = Framebuffer.new()
+    let fb_s_back = Framebuffer.new()
+
+    let s_front = RenderScene { cam_pos: vec3(0.0, 0.0, 0.0), cam_yaw: 0.0, cam_pitch: 0.0, hud: HudState { show_crosshair: false } }
+    let s_back = RenderScene { cam_pos: vec3(160.0, 0.0, 0.0), cam_yaw: PI, cam_pitch: 0.0, hud: HudState { show_crosshair: false } }
+
+    render_frame(bsp_water, assets, [], s_front, mut scratch, mut fb_w_front)
+    render_frame(bsp_water, assets, [], s_back, mut scratch, mut fb_w_back)
+    render_frame(bsp_stone, assets, [], s_back, mut scratch, mut fb_s_back)
+
+    // Water must render from BOTH sides (no underwater void when looking up in e1m3!)
+    assert pixel_rgb(fb_w_front, 160, 88) != (18, 16, 22)
+    assert pixel_rgb(fb_w_back, 160, 88) != (18, 16, 22)
+    // Solid stone wall must still backface-cull from behind
+    assert pixel_rgb(fb_s_back, 160, 88) == (18, 16, 22)
+}
+
+test "IBAR, Pentagram 666, Tab scoreboard, view_roll, punch_pitch, and dead/invis viewmodel hide" {
+    let base_assets = QuakeAssets.default()
+    let assets = QuakeAssets {
+        palette: base_assets.palette
+        colormap: base_assets.colormap
+        wad: make_test_hud_wad()
+        ranking: .None
+        complete: .None
+        inter: .None
+    }
+    let bsp = make_square_quad_bsp(32.0, 128.0, 180)
+    let models: Vec<MdlModel> = [build_demo_shotgun_mdl()]
+    let scratch = RenderScratch.new()
+
+    let fb_norm = Framebuffer.new()
+    let fb_pent = Framebuffer.new()
+    let fb_score = Framebuffer.new()
+    let fb_roll = Framebuffer.new()
+    let fb_punch = Framebuffer.new()
+    let fb_invis = Framebuffer.new()
+    let fb_no_vm = Framebuffer.new()
+
+    render_frame(
+        bsp, assets, models,
+        RenderScene {
+            cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+            view_weapon: RenderViewWeapon { model_id: 0 }
+            hud: HudState { health: 100, armor: 0, owned_weapons: 6, active_weapon: 2, show_crosshair: false }
+        },
+        mut scratch, mut fb_norm
+    )
+    render_frame(
+        bsp, assets, models,
+        RenderScene {
+            cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+            view_weapon: RenderViewWeapon { model_id: 0 }
+            hud: HudState { health: 100, armor: 0, owned_weapons: 6, active_weapon: 2, pentagram_active: true, show_crosshair: false }
+        },
+        mut scratch, mut fb_pent
+    )
+    render_frame(
+        bsp, assets, models,
+        RenderScene {
+            cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+            hud: HudState {
+                health: 100, kills: 7, total_monsters: 14, secrets_found: 2, total_secrets: 3
+                level_time: 125.0, level_name: "E1M1", show_scoreboard: true, show_crosshair: false
+            }
+        },
+        mut scratch, mut fb_score
+    )
+    render_frame(
+        bsp, assets, [],
+        RenderScene {
+            cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+            hud: HudState { view_roll: 0.14, show_crosshair: false }
+        },
+        mut scratch, mut fb_roll
+    )
+    render_frame(
+        bsp, assets, [],
+        RenderScene {
+            cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+            hud: HudState { punch_pitch: 0.12, show_crosshair: false }
+        },
+        mut scratch, mut fb_punch
+    )
+    render_frame(
+        bsp, assets, models,
+        RenderScene {
+            cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+            view_weapon: RenderViewWeapon { model_id: 0 }
+            hud: HudState { items_mask: ITEM_INVIS, show_crosshair: false }
+        },
+        mut scratch, mut fb_invis
+    )
+    render_frame(
+        bsp, assets, models,
+        RenderScene {
+            cam_pos: vec3_zero(), cam_yaw: 0.0, cam_pitch: 0.0
+            view_weapon: RenderViewWeapon { model_id: -1 }
+            hud: HudState { items_mask: ITEM_INVIS, show_crosshair: false }
+        },
+        mut scratch, mut fb_no_vm
+    )
+
+    // IBAR (y=152..176) and INV2_SHOTGUN (x=0..24, y=160..176) must render from gfx.wad
+    assert pixel_rgb(fb_norm, 12, 166) != (18, 16, 22)
+    // Pentagram 666 + DISC must change SBAR armor region (x=0..96, y=176..200)
+    assert pixel_rgb(fb_pent, 12, 186) != pixel_rgb(fb_norm, 12, 186)
+    assert pixel_rgb(fb_pent, 36, 186) != pixel_rgb(fb_norm, 36, 186)
+    // Tab scoreboard must update both viewport overlay and scorebar
+    assert fb_score.hash_fnv1a() != fb_norm.hash_fnv1a()
+    // View roll and punch pitch must each visibly transform the 3D scene
+    assert fb_roll.hash_fnv1a() != fb_punch.hash_fnv1a()
+    // Ring of Shadows (ITEM_INVIS) must completely hide the viewmodel (bit-exact with model_id=-1)
+    assert fb_invis.hash_fnv1a() == fb_no_vm.hash_fnv1a()
+}

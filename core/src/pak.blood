@@ -46,6 +46,9 @@ pub struct QuakeAssets {
     pub palette: Palette
     pub colormap: Colormap
     pub wad: Wad2
+    pub ranking: Option<QPic>
+    pub complete: Option<QPic>
+    pub inter: Option<QPic>
 }
 
 priv fn normalize_pak_path(s: str) -> str {
@@ -156,6 +159,45 @@ pub fn PakArchive.list_maps(pak: PakArchive) -> Vec<str> {
         }
     }
     ordered
+}
+
+/// Lists all ambient WAV paths (`sound/ambience/*.wav`) present in the PAK archive.
+pub fn PakArchive.list_ambience_wavs(pak: PakArchive) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..pak.entries.len() {
+        let name = pak.entries[i].name
+        if name.starts_with("sound/ambience/") && name.ends_with(".wav") {
+            out.push(name.clone())
+        }
+    }
+    out
+}
+
+/// Parses a standalone Quake QPic `.lmp` blob (8-byte LE `(width, height)` + indexed pixels).
+pub fn parse_qpic(bytes: [u8]) -> Option<QPic> {
+    if bytes.len() < 8 {
+        return .None
+    }
+    let w = read_u32_le(bytes, 0)
+    let h = read_u32_le(bytes, 4)
+    if w == 0 || h == 0 || w > 1024 || h > 1024 {
+        return .None
+    }
+    let px_len = w.to_u64() * h.to_u64()
+    if 8 + px_len > bytes.len() {
+        return .None
+    }
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(px_len)
+    for i in 0..px_len {
+        pixels.push(bytes[8 + i])
+    }
+    .Some(QPic { width: w, height: h, pixels })
+}
+
+/// Loads a standalone QPic `.lmp` file (e.g. `gfx/ranking.lmp`, `gfx/complete.lmp`, `gfx/inter.lmp`) from a PAK.
+pub fn PakArchive.get_qpic(pak: PakArchive, path: str) -> Option<QPic> {
+    let .Some(raw) = pak.get(path) else { return .None }
+    parse_qpic(raw)
 }
 
 // =========================================================================
@@ -343,6 +385,15 @@ pub fn Wad2.find(wad: Wad2, name: str) -> Option<u64> {
     .None
 }
 
+/// Lists all lump names in the WAD2 archive (lowercased).
+pub fn Wad2.list_names(wad: Wad2) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity<str>(wad.entries.len())
+    for i in 0..wad.entries.len() {
+        out.push(wad.entries[i].name.clone())
+    }
+    out
+}
+
 pub fn Wad2.get_qpic(wad: Wad2, name: str) -> Option<QPic> {
     let .Some(idx) = wad.find(name) else { return .None }
     let ent = wad.entries[idx]
@@ -386,7 +437,14 @@ pub fn Wad2.get_conchars(wad: Wad2) -> Option<QPic> {
 pub fn QuakeAssets.default() -> QuakeAssets {
     let palette = default_palette()
     let colormap = default_colormap(palette)
-    QuakeAssets { palette, colormap, wad: empty_wad2() }
+    QuakeAssets {
+        palette
+        colormap
+        wad: empty_wad2()
+        ranking: .None
+        complete: .None
+        inter: .None
+    }
 }
 
 pub fn QuakeAssets.from_pak(pak: PakArchive) -> QuakeAssets {
@@ -402,7 +460,10 @@ pub fn QuakeAssets.from_pak(pak: PakArchive) -> QuakeAssets {
         .Some(b) => parse_wad2(b) catch { PakError { .. } => empty_wad2() }
         .None => empty_wad2()
     }
-    QuakeAssets { palette, colormap, wad }
+    let ranking = pak.get_qpic("gfx/ranking.lmp")
+    let complete = pak.get_qpic("gfx/complete.lmp")
+    let inter = pak.get_qpic("gfx/inter.lmp")
+    QuakeAssets { palette, colormap, wad, ranking, complete, inter }
 }
 
 // =========================================================================
@@ -438,6 +499,10 @@ priv fn DemoBspBuilder.new() -> DemoBspBuilder {
         max_z: 0
         first_marksurface: 0
         num_marksurfaces: 0
+        ambient0: 0
+        ambient1: 0
+        ambient2: 0
+        ambient3: 0
     })
     // Edge 0 is reserved in Quake BSP29 (surfedge index 0 is never negative)
     let edges: Vec<BspEdge> = []
@@ -669,6 +734,10 @@ priv fn DemoBspBuilder.add_leaf(
         max_z
         first_marksurface: first_ms
         num_marksurfaces: face_list.len().to_u16()
+        ambient0: if contents == CONTENTS_WATER { 180 } else { 0 }
+        ambient1: 0
+        ambient2: if contents == CONTENTS_SLIME { 180 } else { 0 }
+        ambient3: if contents == CONTENTS_LAVA { 180 } else { 0 }
     })
     // Negative child index in Quake BSP: -(idx + 1)
     -(idx + 1)
@@ -1559,10 +1628,10 @@ priv fn encode_leaves_lump(leaves: Vec<BspLeaf>) -> Vec<u8> {
         push_i16_le(mut out, l.max_z)
         out.push_u16_le(l.first_marksurface)
         out.push_u16_le(l.num_marksurfaces)
-        out.push_byte(0)
-        out.push_byte(0)
-        out.push_byte(0)
-        out.push_byte(0)
+        out.push_byte(l.ambient0)
+        out.push_byte(l.ambient1)
+        out.push_byte(l.ambient2)
+        out.push_byte(l.ambient3)
     }
     std.bytes.Bytes.into_vec(move out)
 }

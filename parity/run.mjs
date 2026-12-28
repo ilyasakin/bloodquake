@@ -27,7 +27,7 @@ import { dirname, join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
-import { SFX_ID, SFX_PATHS, decodeWavPcm, parsePakAudioLumps } from '../web/quake-audio.js';
+import { AMBIENT_PATHS, SFX_ID, SFX_PATHS, decodeWavPcm, parsePakAudioLumps } from '../web/quake-audio.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = resolve(__dirname, '..');
@@ -54,6 +54,7 @@ const BTN_TURN_LEFT = 256;
 const BTN_TURN_RIGHT = 512;
 const BTN_LOOK_UP = 1024;
 const BTN_LOOK_DOWN = 2048;
+const BTN_SCOREBOARD = 4096;
 
 /**
  * Helper to create a script segment: [repeat*]buttons,move_fwd,move_side,yaw_mrad,pitch_mrad,weapon_slot
@@ -203,7 +204,7 @@ const PLAYTHROUGH_START_TO_HUB = [
 const PLAYTHROUGH_START_E1_ARCHWAY = [
   ...PLAYTHROUGH_START_TO_HUB,
   seg(1, 0, 0, 0, 1571, 0, 0), // turn left 90 deg (-X) into Episode 1 archway
-  seg(55, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // cross trigger_onlyregistered *51 (must stay silent in Shareware)
+  seg(60, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // cross trigger_onlyregistered *51 (must stay silent in Shareware)
 ];
 
 const PLAYTHROUGH_START_TO_SLIPGATE = [
@@ -261,11 +262,13 @@ const PLAYTHROUGH_E1M1_BUTTON_ELEV_COMBAT = [
   seg(12, BTN_RIGHT | BTN_RUN, 0, 0, 0, 0, 0), // align with monster_army Grunt
   seg(15, 0, 0, 0, 0, 0, 0),
   seg(2, BTN_FIRE, 0, 0, 0, 0, 0),
-  seg(28, 0, 0, 0, 0, 0, 0),
+  seg(34, 0, 0, 0, 0, 0, 0),
   seg(2, BTN_FIRE, 0, 0, 0, 0, 0),
-  seg(28, 0, 0, 0, 0, 0, 0),
+  seg(34, 0, 0, 0, 0, 0, 0),
   seg(2, BTN_FIRE, 0, 0, 0, 0, 0),
-  seg(28, 0, 0, 0, 0, 0, 0),
+  seg(34, 0, 0, 0, 0, 0, 0),
+  seg(2, BTN_FIRE, 0, 0, 0, 0, 0),
+  seg(34, 0, 0, 0, 0, 0, 0),
 ];
 
 const PLAYTHROUGH_E1M6_PLAT_DROP = [
@@ -565,6 +568,7 @@ async function createWasmHarness() {
     'bq_render',
     'bq_copy_fb',
     'bq_status_json',
+    'bq_hud_json',
     'bq_sfx_count',
     'bq_sfx_pop',
     'bq_player_health',
@@ -606,6 +610,13 @@ async function createWasmHarness() {
     if (n < 0) throw new Error(`bq_status_json failed (${n})`);
     const raw = dec.decode(new Uint8Array(e.memory.buffer, jsonPtr, n)).trim();
     return { raw, status: JSON.parse(raw) };
+  }
+
+  function readHudJson(handle) {
+    const n = Number(e.bq_hud_json(handle, jsonPtr, JSON_CAP));
+    if (n < 0) throw new Error(`bq_hud_json failed (${n})`);
+    const raw = dec.decode(new Uint8Array(e.memory.buffer, jsonPtr, n)).trim();
+    return { raw, hud: JSON.parse(raw) };
   }
 
   function readMapList(handle) {
@@ -715,11 +726,13 @@ async function createWasmHarness() {
       }
 
       const { status } = readStatusJson(handle);
+      const { hud } = readHudJson(handle);
       const fbSha256 = sha256Hex(rgba);
       return {
         fbSha256,
         rgba,
         status,
+        hud,
         statusJson: JSON.stringify(status),
         mapCount,
         maps,
@@ -772,7 +785,69 @@ async function createWasmHarness() {
     }
   }
 
-  return { abiVer, imports, runCase, benchmark };
+  function verifySubtickInterpolation(pakBytes) {
+    const pakSlice = allocBytes(pakBytes);
+    let handle = 0n;
+    try {
+      handle = e.bq_init(pakSlice.ptr, pakSlice.len);
+      if (handle === 0n) throw new Error('subtick bq_init failed');
+    } finally {
+      freeBytes(pakSlice);
+    }
+    try {
+      loadMap(handle, 'e1m1');
+      // Advance 10 fixed 16ms ticks while running forward to build velocity
+      for (let i = 0; i < 10; i++) {
+        e.bq_set_input(handle, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0);
+        e.bq_step(handle, DEFAULT_DT_MS);
+      }
+      e.bq_render(handle, rgbaPtr, FB_BYTES);
+      const frameT10 = Buffer.from(new Uint8Array(e.memory.buffer, rgbaPtr, FB_BYTES));
+      const shaT10 = sha256Hex(frameT10);
+
+      // Sub-tick 8ms (120Hz): accum_ms=8, ticks still 10 -> alpha=0.5 interpolates prev(9)..cur(10)
+      e.bq_set_input(handle, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0);
+      e.bq_step(handle, 8);
+      e.bq_render(handle, rgbaPtr, FB_BYTES);
+      const frameT9_5 = Buffer.from(new Uint8Array(e.memory.buffer, rgbaPtr, FB_BYTES));
+      const shaT9_5 = sha256Hex(frameT9_5);
+      const hudHalf1 = readHudJson(handle).hud;
+
+      // Second 8ms completes tick 11 (accum_ms=0): true interpolation renders alpha=0.0 = prev(10) == frameT10!
+      // (An extrapolator would overshoot past cur(11) and NEVER equal frameT10!)
+      e.bq_step(handle, 8);
+      e.bq_render(handle, rgbaPtr, FB_BYTES);
+      const frameT10_interp = Buffer.from(new Uint8Array(e.memory.buffer, rgbaPtr, FB_BYTES));
+      const shaT10_interp = sha256Hex(frameT10_interp);
+      const hudT11 = readHudJson(handle).hud;
+
+      // Third 8ms (accum_ms=8, ticks=11): alpha=0.5 interpolates prev(10)..cur(11)
+      e.bq_step(handle, 8);
+      e.bq_render(handle, rgbaPtr, FB_BYTES);
+      const frameT10_5 = Buffer.from(new Uint8Array(e.memory.buffer, rgbaPtr, FB_BYTES));
+      const shaT10_5 = sha256Hex(frameT10_5);
+
+      if (hudHalf1.ticks !== 10 || hudT11.ticks !== 11) {
+        throw new Error(`unexpected subtick counts: ${hudHalf1.ticks}, ${hudT11.ticks}`);
+      }
+      if (shaT10 !== shaT10_interp) {
+        throw new Error(`sub-tick alpha=0.0 diverged from exact tick-10 state (extrapolation detected!): ${shaT10} != ${shaT10_interp}`);
+      }
+      if (shaT9_5 === shaT10 || shaT10_5 === shaT10 || shaT9_5 === shaT10_5) {
+        throw new Error('120Hz sub-tick alpha=0.5 frames did not produce distinct intermediate positions');
+      }
+      const d95 = pixelDiffRatio(frameT9_5, frameT10);
+      const d105 = pixelDiffRatio(frameT10, frameT10_5);
+      if (d95 < 0.01 || d105 < 0.01) {
+        throw new Error(`120Hz sub-tick visual diff too small: d95=${(d95 * 100).toFixed(2)}% d105=${(d105 * 100).toFixed(2)}%`);
+      }
+      return { shaT10, d95, d105 };
+    } finally {
+      e.bq_destroy(handle);
+    }
+  }
+
+  return { abiVer, imports, runCase, benchmark, verifySubtickInterpolation };
 }
 
 function parseCliArgs(argv) {
@@ -1238,26 +1313,26 @@ async function main() {
       },
     });
 
-    // 3. Real e1m2 Ogre animation: chainsaw/grenade attack + bouncing grenade SFX + pain SFX
+    // 3. Real e1m2 Ogre animation: wake facing-away patrolling Ogre -> grenade bounce + chainsaw + pain SFX
     runPlaythroughCheck('anim-monster: e1m2 Ogre bridge attack, bounce & pain', {
       pakPath,
       pakBytes,
       mapName: 'e1m2',
       segments: [
-        seg(55, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // approach bridge Ogre
-        seg(15, 0, 0, 0, 0, 0, 0), // t=70: Ogre raising chainsaw right in front of player
-        seg(80, 0, 0, 0, 0, 0, 0), // t=150: observe Ogre grenade bounce & attack animation
-        seg(2, BTN_FIRE, 0, 0, 0, 0, 0), // t=152: shoot Ogre -> SFX_OGRE_PAIN (52)
-        seg(14, 0, 0, 0, 0, 0, 0), // t=166: Ogre pain frames
+        seg(55, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // approach bridge Ogre (patrolling away per authentic infront cone)
+        seg(15, 0, 0, 0, 0, 0, 0), // t=70: Ogre right ahead on bridge
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 0), // t=72: shoot Ogre -> SFX_OGRE_PAIN (52) & wakes Ogre
+        seg(14, 0, 0, 0, 0, 0, 0), // t=86: Ogre pain & turn frames
+        seg(150, 0, 0, 0, 0, 0, 0), // t=236: observe Ogre grenade fire, bounce (36), explosion & chainsaw
       ],
-      sampleTicks: [70, 84, 150, 152, 166],
+      sampleTicks: [70, 72, 86, 150],
       samplePngs: { 70: 'e1m2_bridge_ogre.png' },
       verify: (st, wRes) => {
         if (!st.alive) throw new Error(`player died during e1m2 Ogre check (hp=${st.health})`);
         const s70 = wRes.samples.get(70);
-        const s84 = wRes.samples.get(84);
-        const sHit = wRes.samples.get(152);
-        const dAtk = regionDiffRatio(s70.rgba, s84.rgba, 0, 0, SCREEN_W, 176);
+        const s86 = wRes.samples.get(86);
+        const sHit = wRes.samples.get(72);
+        const dAtk = regionDiffRatio(s70.rgba, s86.rgba, 0, 0, SCREEN_W, 176);
         if (dAtk < 0.05) throw new Error(`Ogre frame did not visibly animate on bridge (diff=${(dAtk * 100).toFixed(2)}%)`);
         if (!wRes.sfxIds.includes(SFX_ID.GRENADE_BOUNCE)) {
           throw new Error(`expected Ogre bouncing grenade SFX_GRENADE_BOUNCE (36), got [${wRes.sfxIds.join(',')}]`);
@@ -1398,25 +1473,34 @@ async function main() {
         seg(30, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
         seg(25, 0, 0, 0, 0, 0, 0),
         seg(1, 0, 0, 0, 1571, 0, 0),
-        seg(90, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(90, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // pick up Grenade Launcher
         seg(20, 0, 0, 0, 0, 0, 0),
         seg(1, 0, 0, 0, 1571, 0, 0),
-        seg(75, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(50, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // meet solid Zombie blocking corridor
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 2),
+        seg(34, 0, 0, 0, 0, 0, 0),
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 2),
+        seg(34, 0, 0, 0, 0, 0, 0),
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 2),
+        seg(34, 0, 0, 0, 0, 0, 0),
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 2),
+        seg(34, 0, 0, 0, 0, 0, 0), // knock down solid Zombie
+        seg(25, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
         seg(20, 0, 0, 0, 0, 0, 0),
         seg(1, 0, 0, 0, 1571, 0, 0),
         seg(120, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // pick up Nailgun (-712, -1240, 60)
-        seg(25, 0, 0, 0, 0, 0, 4), // t=408: settle idle with Nailgun
-        seg(2, BTN_FIRE, 0, 0, 0, 0, 0), // t=410: nail shot 1
-        seg(7, BTN_FIRE, 0, 0, 0, 0, 0), // t=417: nail shot 2
-        seg(7, BTN_FIRE, 0, 0, 0, 0, 0), // t=424: nail shot 3
+        seg(25, 0, 0, 0, 0, 0, 4), // t=552: settle idle with Nailgun
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 0), // t=554: nail shot 1
+        seg(7, BTN_FIRE, 0, 0, 0, 0, 0), // t=561: nail shot 2
+        seg(7, BTN_FIRE, 0, 0, 0, 0, 0), // t=568: nail shot 3
       ],
-      sampleTicks: [408, 410, 417, 424],
-      samplePngs: { 417: 'e1m3_nailgun_midfire.png' },
+      sampleTicks: [552, 554, 561, 568],
+      samplePngs: { 561: 'e1m3_nailgun_midfire.png' },
       verify: (st, wRes) => {
-        const s0 = wRes.samples.get(408);
-        const s1 = wRes.samples.get(410);
-        const s2 = wRes.samples.get(417);
-        const s3 = wRes.samples.get(424);
+        const s0 = wRes.samples.get(552);
+        const s1 = wRes.samples.get(554);
+        const s2 = wRes.samples.get(561);
+        const s3 = wRes.samples.get(568);
         if (s0.status.weapon !== 4 || (s0.status.owned_weapons & (1 << 4)) === 0) {
           throw new Error(`failed to pick up Nailgun in e1m3: wpn=${s0.status.weapon} owned=${s0.status.owned_weapons}`);
         }
@@ -1443,27 +1527,27 @@ async function main() {
         seg(60, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
         seg(20, 0, 0, 0, 0, 0, 0),
         seg(1, 0, 0, 0, -1571, 0, 0),
-        seg(140, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(110, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // turn east before patrolling Knight reaches corridor
         seg(20, 0, 0, 0, 0, 0, 0),
         seg(1, 0, 0, 0, -1571, 0, 0),
-        seg(45, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(50, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
         seg(20, 0, 0, 0, 0, 0, 0),
         seg(1, 0, 0, 0, 1571, 0, 0),
         seg(70, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // pick up Rocket Launcher (-544, 1368, 128)
         seg(1, 0, 0, 0, 3142, 0, 7), // turn 180 deg (-Y) down open hall so rocket flies cleanly without point-blank self-kill
-        seg(24, 0, 0, 0, 0, 0, 7), // t=574: settle with RL
-        seg(2, BTN_FIRE, 0, 0, 0, 0, 0), // t=576: fire rocket + MF
-        seg(7, 0, 0, 0, 0, 0, 0), // t=583: RL recoil f2
-        seg(7, 0, 0, 0, 0, 0, 0), // t=590: RL recoil f3
-        seg(45, 0, 0, 0, 0, 0, 0), // t=635: rocket flies down hall, impacts & explodes
+        seg(24, 0, 0, 0, 0, 0, 7), // t=549: settle with RL
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 0), // t=551: fire rocket + MF
+        seg(7, 0, 0, 0, 0, 0, 0), // t=558: RL recoil f2
+        seg(7, 0, 0, 0, 0, 0, 0), // t=565: RL recoil f3
+        seg(45, 0, 0, 0, 0, 0, 0), // t=610: rocket flies down hall, impacts & explodes
       ],
-      sampleTicks: [574, 576, 583, 590],
-      samplePngs: { 576: 'e1m5_rocket_midfire.png' },
+      sampleTicks: [549, 551, 558, 565],
+      samplePngs: { 551: 'e1m5_rocket_midfire.png' },
       verify: (st, wRes) => {
-        const s0 = wRes.samples.get(574);
-        const s1 = wRes.samples.get(576);
-        const s2 = wRes.samples.get(583);
-        const s3 = wRes.samples.get(590);
+        const s0 = wRes.samples.get(549);
+        const s1 = wRes.samples.get(551);
+        const s2 = wRes.samples.get(558);
+        const s3 = wRes.samples.get(565);
         if (!s1.status.alive) {
           throw new Error(`player died firing Rocket Launcher (hp=${s1.status.health})`);
         }
@@ -1485,16 +1569,271 @@ async function main() {
       },
     });
 
-    // 5. Verify web/quake-audio.js maps & cleanly decodes 100% of SFX IDs from real assets/pak0.pak
+    console.log('\n--- QuakeSpasm P0/P1 Parity Mechanics & Rendering Verification Suite ---');
+
+    // P0-04: Solid player<->monster collision physically blocks player in narrow e1m3 Zombie corridor
+    runPlaythroughCheck('qs-p0: solid player<->monster collision blocks e1m3 hall', {
+      pakPath,
+      pakBytes,
+      mapName: 'e1m3',
+      segments: [
+        seg(30, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(25, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 1571, 0, 0),
+        seg(90, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(20, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 1571, 0, 0),
+        seg(110, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // try walking straight through Zombie at (-194,-1466,112)
+      ],
+      verify: (st) => {
+        if (st.player_y > -1490) {
+          throw new Error(`player clipped through solid e1m3 Zombie (y=${st.player_y}, expected <= -1490)`);
+        }
+      },
+    });
+
+    // P0-02: e1m7 Chthon boss wakes on item_sigil (t4) and is immune to shotgun fire
+    runPlaythroughCheck('qs-p0: e1m7 Chthon boss wake (t4) + bullet immunity', {
+      pakPath,
+      pakBytes,
+      mapName: 'e1m7',
+      segments: [
+        seg(100, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // grab item_sigil (t4) -> wakes Chthon
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 2),
+        seg(34, 0, 0, 0, 0, 0, 0),
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 2),
+        seg(34, 0, 0, 0, 0, 0, 0),
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 2),
+        seg(20, 0, 0, 0, 0, 0, 0),
+      ],
+      verify: (st, wRes) => {
+        if (!wRes.sfxIds.includes(SFX_ID.BOSS_OUT)) {
+          throw new Error(`expected Chthon emerge SFX_BOSS_OUT (81), got [${wRes.sfxIds.join(',')}]`);
+        }
+        if (wRes.sfxIds.includes(SFX_ID.BOSS_PAIN) || st.kills !== 0) {
+          throw new Error(`Chthon took normal bullet damage! kills=${st.kills} sfx=[${wRes.sfxIds.join(',')}]`);
+        }
+      },
+    });
+
+    // P0-02: e1m7 full Chthon electrode switches (*21/*17) + event_lightning (*13) shock!
+    runPlaythroughCheck('qs-p0: e1m7 Chthon electrodes + event_lightning shock', {
+      pakPath,
+      pakBytes,
+      mapName: 'e1m7',
+      segments: [
+        seg(85, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // grab item_sigil (t4 wakes Chthon)
+        seg(1, 0, 0, 0, 3142, 0, 0),
+        seg(55, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, -1571, 0, 0),
+        seg(110, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, -1571, 0, 0),
+        seg(275, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, -1571, 0, 0),
+        seg(90, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 1571, 0, 0),
+        seg(45, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(60, 0, 0, 0, 0, 0, 0), // ride east func_plat to upper walkway
+        seg(1, 0, 0, 0, 3142, 0, 0),
+        seg(45, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(15, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, -1571, 0, 0),
+        seg(62, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(15, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 1571, 0, 0),
+        seg(130, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // press north electrode *21 (t12)
+        seg(15, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 3142, 0, 0),
+        seg(130, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(15, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, -1571, 0, 0),
+        seg(115, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(15, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, -1571, 0, 0),
+        seg(125, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // press south electrode *17 (t13)
+        seg(15, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 3142, 0, 0),
+        seg(125, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(15, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 1571, 0, 0),
+        seg(47, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(15, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 1571, 0, 0),
+        seg(38, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // press lightning switch *13 (t14) -> shocks Chthon!
+        seg(8, 0, 0, 0, 0, 0, 0),
+      ],
+      pngName: 'e1m7_chthon_arena.png',
+      verify: (st, wRes) => {
+        if (!st.alive) throw new Error(`player died in e1m7 arena (hp=${st.health})`);
+        if (!wRes.sfxIds.includes(SFX_ID.EVENT_LIGHTNING)) {
+          throw new Error(`expected SFX_EVENT_LIGHTNING (82) on e1m7 shock, got [${wRes.sfxIds.join(',')}]`);
+        }
+        if (!wRes.sfxIds.includes(SFX_ID.BOSS_PAIN)) {
+          throw new Error(`expected SFX_BOSS_PAIN (79) when Chthon is electrocuted, got [${wRes.sfxIds.join(',')}]`);
+        }
+      },
+    });
+
+    // P1-05: e1m3 underwater looking up through double-sided water surface + leaf ambient0
+    runPlaythroughCheck('qs-p1: e1m3 underwater double-sided liquid looking up', {
+      pakPath,
+      pakBytes,
+      mapName: 'e1m3',
+      segments: [
+        seg(30, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(25, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 1571, 0, 0),
+        seg(90, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(20, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 1571, 0, 0),
+        seg(50, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 2),
+        seg(34, 0, 0, 0, 0, 0, 0),
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 2),
+        seg(34, 0, 0, 0, 0, 0, 0),
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 2),
+        seg(34, 0, 0, 0, 0, 0, 0),
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 2),
+        seg(34, 0, 0, 0, 0, 0, 0),
+        seg(25, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(20, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 1571, 0, 0),
+        seg(125, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(20, 0, 0, 0, 0, 0, 2),
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 2), // shoot button *87 -> lower t12 stairs
+        seg(65, 0, 0, 0, 0, 0, 0),
+        seg(60, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(15, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, -1571, 0, 0),
+        seg(80, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 1571, 0, 0),
+        seg(80, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(15, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, -1571, 0, 0),
+        seg(120, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(15, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, -1571, 0, 0),
+        seg(100, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, -1571, 0, 0),
+        seg(120, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(40, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 3142, 0, 0),
+        seg(65, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(15, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 1571, 0, 0),
+        seg(80, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 1571, 0, 0),
+        seg(60, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // dive into e1m3 underwater well
+        seg(40, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 0, -850, 0), // look UP (+850 mrad) at double-sided water surface!
+        seg(5, 0, 0, 0, 0, 0, 0),
+      ],
+      pngName: 'e1m3_underwater_lookup.png',
+      verify: (st, wRes) => {
+        if (!st.underwater) {
+          throw new Error(`expected underwater=true in e1m3 well, got pos=(${st.player_x},${st.player_y},${st.player_z})`);
+        }
+        if (wRes.hud.ambient0 < 100) {
+          throw new Error(`expected strong water leaf ambient0 >= 100, got ${wRes.hud.ambient0}`);
+        }
+      },
+    });
+
+    // P0-12 & P1-11: Tab scoreboard overlay (BTN_SCOREBOARD=4096) renders without switching map + IBAR present
+    {
+      const baseE1m1 = wasm.runCase([seg(1, 0, 0, 0, 0, 0, 0)], { pakBytes, mapName: 'e1m1' });
+      runPlaythroughCheck('qs-p1: e1m1 Tab scoreboard overlay (no map wipe) + IBAR', {
+        pakPath,
+        pakBytes,
+        mapName: 'e1m1',
+        segments: [seg(2, BTN_SCOREBOARD, 0, 0, 0, 0, 0)],
+        pngName: 'e1m1_tab_scoreboard.png',
+        verify: (st, wRes) => {
+          if (st.map_name !== 'e1m1') {
+            throw new Error(`Tab switched map to "${st.map_name}" instead of keeping "e1m1"`);
+          }
+          if (!wRes.hud.show_scoreboard) {
+            throw new Error('expected hud.show_scoreboard === true while BTN_SCOREBOARD held');
+          }
+          const diff = pixelDiffRatio(baseE1m1.rgba, wRes.rgba);
+          if (diff < 0.15) {
+            throw new Error(`Tab scoreboard overlay did not visibly draw (diff=${(diff * 100).toFixed(1)}%)`);
+          }
+          // Verify bq_hud_json omits frame_hash (P1-19)
+          if ('frame_hash' in wRes.hud) {
+            throw new Error('bq_hud_json should omit expensive frame_hash');
+          }
+        },
+      });
+    }
+
+    // P1-02 & P1-11: BSP muzzle-flash dynamic light (dlight) brightens walls + IBAR rendered cleanly
+    runPlaythroughCheck('qs-p1: e1m1 BSP muzzle dlight + IBAR + R_LightPoint', {
+      pakPath,
+      pakBytes,
+      mapName: 'e1m1',
+      segments: [
+        seg(1, 0, 0, 0, 0, 0, 2), // t=1: idle baseline
+        seg(2, BTN_FIRE, 0, 0, 0, 0, 2), // t=3: shotgun muzzle flash + BSP dlight
+      ],
+      sampleTicks: [1, 3],
+      samplePngs: { 3: 'e1m1_dlight_ibar.png' },
+      verify: (st, wRes) => {
+        const sIdle = wRes.samples.get(1);
+        const sFlash = wRes.samples.get(3);
+        // Check upper wall/ceiling band (rows 0..85, strictly above viewmodel!) brightens from BSP dlight
+        let lumIdle = 0;
+        let lumFlash = 0;
+        const count = SCREEN_W * 85;
+        for (let i = 0; i < count; i++) {
+          const o = i * 4;
+          lumIdle += 0.299 * sIdle.rgba[o] + 0.587 * sIdle.rgba[o + 1] + 0.114 * sIdle.rgba[o + 2];
+          lumFlash += 0.299 * sFlash.rgba[o] + 0.587 * sFlash.rgba[o + 1] + 0.114 * sFlash.rgba[o + 2];
+        }
+        const deltaLum = (lumFlash - lumIdle) / count;
+        if (deltaLum < 1.5) {
+          throw new Error(`BSP muzzle dlight did not brighten upper walls/ceiling (deltaLum=${deltaLum.toFixed(2)})`);
+        }
+        // Check IBAR region (y=152..176) is non-blank
+        let ibarColors = new Set();
+        for (let y = 152; y < 176; y++) {
+          for (let x = 0; x < SCREEN_W; x++) {
+            const o = (y * SCREEN_W + x) * 4;
+            ibarColors.add((sIdle.rgba[o] << 16) | (sIdle.rgba[o + 1] << 8) | sIdle.rgba[o + 2]);
+          }
+        }
+        if (ibarColors.size < 8) {
+          throw new Error(`IBAR strip (y=152..176) looks blank/uniform (${ibarColors.size} colors)`);
+        }
+      },
+    });
+
+    // P0-08: True 120 Hz sub-tick render interpolation (prev -> cur, never extrapolates past cur!)
+    {
+      try {
+        const res = wasm.verifySubtickInterpolation(pakBytes);
+        passed++;
+        console.log(
+          `  PASS  qs-p0: 120Hz true render interpolation (no extrapolation) ` +
+          `sha10=${res.shaT10.slice(0, 12)}.. d9.5=${(res.d95 * 100).toFixed(1)}% d10.5=${(res.d105 * 100).toFixed(1)}%`,
+        );
+      } catch (err) {
+        failed++;
+        console.error(`  FAIL  qs-p0: 120Hz true render interpolation: ${err.message}`);
+      }
+    }
+
+    // 5. Verify web/quake-audio.js maps & cleanly decodes 100% of SFX IDs (1..87) + AMBIENT_PATHS from assets/pak0.pak
     {
       const pakU8 = new Uint8Array(pakBytes.buffer, pakBytes.byteOffset, pakBytes.byteLength);
       const { wavs } = parsePakAudioLumps(pakU8);
       const ids = Object.values(SFX_ID).sort((a, b) => a - b);
       let decodedPaths = 0;
+      let decodedAmbients = 0;
       let audioErr = null;
       try {
-        if (ids.length !== 80 || ids[0] !== 1 || ids[ids.length - 1] !== 80) {
-          throw new Error(`expected 80 contiguous SFX IDs 1..80, got ${ids.length} (${ids[0]}..${ids[ids.length - 1]})`);
+        if (ids.length !== 87 || ids[0] !== 1 || ids[ids.length - 1] !== 87) {
+          throw new Error(`expected 87 contiguous SFX IDs 1..87, got ${ids.length} (${ids[0]}..${ids[ids.length - 1]})`);
         }
         for (const id of ids) {
           const paths = SFX_PATHS[id];
@@ -1509,12 +1848,31 @@ async function main() {
             decodedPaths++;
           }
         }
+        const ambEntries = Object.entries(AMBIENT_PATHS || {});
+        if (ambEntries.length < 10) {
+          throw new Error(`expected >= 10 AMBIENT_PATHS entries, got ${ambEntries.length}`);
+        }
+        for (const [key, list] of ambEntries) {
+          const paths = Array.isArray(list) ? list : [list];
+          if (paths.length === 0) throw new Error(`missing AMBIENT_PATHS.${key}`);
+          for (const rel of paths) {
+            const raw = wavs.get(rel.toLowerCase()) || wavs.get(`sound/${rel.toLowerCase()}`);
+            if (!raw) throw new Error(`AMBIENT_PATHS.${key} WAV not found in pak0.pak: ${rel}`);
+            const dec = decodeWavPcm(raw);
+            if (!dec || !dec.frames || !dec.sampleRate || !dec.channels || !dec.data || dec.data.length === 0) {
+              throw new Error(`AMBIENT_PATHS.${key} WAV failed PCM decode: ${rel}`);
+            }
+            decodedAmbients++;
+          }
+        }
       } catch (err) {
         audioErr = err.message;
       }
       if (!audioErr) {
         passed++;
-        console.log(`  PASS  audio-pak: 80/80 SFX IDs mapped & ${decodedPaths}/${decodedPaths} PAK WAVs decoded cleanly`);
+        console.log(
+          `  PASS  audio-pak: 87/87 SFX (${decodedPaths} WAVs) + ${decodedAmbients}/${decodedAmbients} ambience/*.wav decoded cleanly`,
+        );
       } else {
         failed++;
         console.error(`  FAIL  audio-pak: ${audioErr}`);

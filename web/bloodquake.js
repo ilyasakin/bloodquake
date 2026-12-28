@@ -7,6 +7,7 @@ export {
   QuakeAudio,
   SFX_ID,
   SFX_PATHS,
+  AMBIENT_PATHS,
   parsePakAudioLumps,
   decodeWavPcm,
 } from './quake-audio.js';
@@ -29,6 +30,7 @@ export const BTN = Object.freeze({
   TURN_RIGHT: 512,
   LOOK_UP: 1024,
   LOOK_DOWN: 2048,
+  SCOREBOARD: 4096,
 });
 
 const STATUS_CAP = 16384;
@@ -325,6 +327,24 @@ export class BloodQuakeWasm {
     const hashMatch = raw.match(/"frame_hash":(\d+)/);
     parsed.frame_hash_exact = hashMatch ? BigInt(hashMatch[1]) : 0n;
     return parsed;
+  }
+
+  /**
+   * Lightweight HUD snapshot (omits 256 KB framebuffer FNV-1a hash scan, includes leaf/static
+   * ambient sound levels and scoreboard/secret stats). Falls back to `status()` on older Wasm.
+   */
+  hud() {
+    if (this.handle === 0n) throw new Error('No active bloodquake engine handle');
+    if (typeof this.e.bq_hud_json !== 'function') {
+      return this.status();
+    }
+    const raw = this._readDynamicString(
+      (h, ptr, cap) => this.e.bq_hud_json(h, ptr, cap),
+      this.statusPtr,
+      STATUS_CAP,
+      '_statusView',
+    );
+    return JSON.parse(raw);
   }
 
   destroy() {

@@ -17,6 +17,7 @@ pub const BTN_TURN_LEFT: u32 = 256
 pub const BTN_TURN_RIGHT: u32 = 512
 pub const BTN_LOOK_UP: u32 = 1024
 pub const BTN_LOOK_DOWN: u32 = 2048
+pub const BTN_SCOREBOARD: u32 = 4096
 
 // Weapon slots (1..8; owned_weapons bitmask uses 1 << slot)
 pub const WPN_AXE: u8 = 1
@@ -188,6 +189,13 @@ pub const SFX_BOSS_SIGHT: u16 = 77
 pub const SFX_BOSS_THROW: u16 = 78
 pub const SFX_BOSS_PAIN: u16 = 79
 pub const SFX_BOSS_DEATH: u16 = 80
+pub const SFX_BOSS_OUT: u16 = 81
+pub const SFX_EVENT_LIGHTNING: u16 = 82
+pub const SFX_PROTECT_HIT: u16 = 83
+pub const SFX_TRAIN_MOVE: u16 = 84
+pub const SFX_TRAIN_STOP: u16 = 85
+pub const SFX_WINDFLY: u16 = 86
+pub const SFX_TALK: u16 = 87
 
 // Authentic Quake 1 movement & physics constants
 pub const SV_GRAVITY: f64 = 800.0
@@ -196,6 +204,7 @@ pub const SV_ACCELERATE: f64 = 10.0
 pub const SV_AIRACCELERATE: f64 = 10.0
 pub const SV_AIR_WISHSPEED_CAP: f64 = 30.0
 pub const SV_FRICTION: f64 = 4.0
+pub const SV_EDGEFRICTION: f64 = 2.0
 pub const SV_STOPSPEED: f64 = 100.0
 pub const JUMP_VELOCITY: f64 = 270.0
 pub const STEP_SIZE: f64 = 18.0
@@ -204,6 +213,22 @@ pub const PLAYER_HALF_XY: f64 = 16.0
 pub const PLAYER_MIN_Z: f64 = -24.0
 pub const PLAYER_MAX_Z: f64 = 32.0
 pub const MAX_PITCH_RAD: f64 = 80.0 * DEG_TO_RAD
+pub const MIN_PITCH_RAD: f64 = -80.0 * DEG_TO_RAD
+pub const MAX_PITCH_UP_RAD: f64 = 70.0 * DEG_TO_RAD
+
+// Monster & trigger spawnflags
+pub const SPAWNFLAG_AMBUSH: i32 = 1
+pub const TELEPORT_PLAYER_ONLY: i32 = 1
+pub const TELEPORT_SILENT: i32 = 2
+
+// Static ambient sound emitter kinds (matched to pak0.pak sound/ambience/*.wav)
+pub const AMBIENT_COMP: u8 = 1
+pub const AMBIENT_DRIP: u8 = 2
+pub const AMBIENT_DRONE: u8 = 3
+pub const AMBIENT_SWAMP: u8 = 4
+pub const AMBIENT_HUM: u8 = 5
+pub const AMBIENT_FIRE: u8 = 6
+pub const AMBIENT_FL_HUM: u8 = 7
 
 // Brush entity kinds
 pub const BRUSH_WALL: u8 = 0
@@ -219,6 +244,7 @@ pub const BRUSH_HURT: u8 = 9
 pub const BRUSH_PUSH: u8 = 10
 pub const BRUSH_SETSKILL: u8 = 11
 pub const BRUSH_ONLYREGISTERED: u8 = 12
+pub const BRUSH_MONSTERJUMP: u8 = 13
 
 // Brush mover states
 pub const STATE_BOTTOM: u8 = 0
@@ -272,6 +298,8 @@ pub const AI_ATTACK: u8 = 2
 pub const AI_PAIN: u8 = 3
 pub const AI_DEAD: u8 = 4
 pub const AI_KNOCKDOWN: u8 = 5
+pub const AI_WALK: u8 = 6
+pub const AI_BOSS_RISE: u8 = 7
 
 // Projectile kinds
 pub const PROJ_NAIL: u8 = 1
@@ -368,6 +396,13 @@ pub fn sfx_path(id: u16) -> str {
     else if id == SFX_BOSS_THROW { "boss1/throw.wav" }
     else if id == SFX_BOSS_PAIN { "boss1/pain.wav" }
     else if id == SFX_BOSS_DEATH { "boss1/death.wav" }
+    else if id == SFX_BOSS_OUT { "boss1/out1.wav" }
+    else if id == SFX_EVENT_LIGHTNING { "misc/power.wav" }
+    else if id == SFX_PROTECT_HIT { "items/protect3.wav" }
+    else if id == SFX_TRAIN_MOVE { "plats/train1.wav" }
+    else if id == SFX_TRAIN_STOP { "plats/train2.wav" }
+    else if id == SFX_WINDFLY { "ambience/windfly.wav" }
+    else if id == SFX_TALK { "misc/talk.wav" }
     else { "" }
 }
 
@@ -560,9 +595,18 @@ pub struct Player {
     pub on_ground: bool
     pub ground_brush_idx: i32
     pub jump_flag: f64
+    pub jump_released: bool = true
     pub waterlevel: u8
     pub watertype: i32
     pub eye_contents: i32
+    pub waterjump_timer: f64 = 0.0
+    pub waterjump_dir: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub teleport_timer: f64 = 0.0
+    pub invuln_sound_cd: f64 = 0.0
+    pub pain_punch: f64 = 0.0
+    pub view_roll: f64 = 0.0
+    pub show_hostile: f64 = 0.0
+    pub fly_sound_cd: f64 = 0.0
     pub air_finished: f64
     pub drown_dmg: i32
     pub drown_timer: f64
@@ -613,6 +657,8 @@ pub struct BrushEntity {
     pub max_health: f64 = 0.0
     pub delay: f64 = 0.0
     pub spawnflags: i32
+    pub sounds: i32 = 0
+    pub frame: u8 = 0
     pub solid: bool
     pub visible: bool
     pub active: bool = true
@@ -668,6 +714,45 @@ pub struct DelayedTrigger {
     pub target: str
     pub killtarget: str
     pub message: str
+}
+
+pub struct EventLightning {
+    pub targetname: str
+    pub origin: Vec3
+    pub active_timer: f64
+    pub beam_timer: f64
+    pub le1_idx: i64
+    pub le2_idx: i64
+}
+
+pub struct SpikeShooter {
+    pub origin: Vec3
+    pub dir: Vec3
+    pub targetname: str
+    pub spawnflags: i32
+    pub wait: f64
+    pub timer: f64
+    pub continuous: bool
+}
+
+@derive(Copy)
+pub struct FireballEmitter {
+    pub origin: Vec3
+    pub speed: f64
+    pub timer: f64
+}
+
+@derive(Copy)
+pub struct IntermissionCam {
+    pub origin: Vec3
+    pub yaw: f64
+    pub pitch: f64
+}
+
+@derive(Copy)
+pub struct AmbientEmitter {
+    pub origin: Vec3
+    pub kind: u8
 }
 
 @derive(Copy)
@@ -737,11 +822,23 @@ pub struct Monster {
     pub active: bool
     pub model_id: i32
     pub strafe_dir: f64
+    pub target: str = ""
+    pub killtarget: str = ""
+    pub targetname: str = ""
+    pub enemy_idx: i32 = -1
+    pub ideal_yaw: f64 = 0.0
+    pub partial_ground: bool = false
+    pub patrol_target: str = ""
+    pub boss_submerged: bool = false
+    pub ground_brush_idx: i32 = -1
+    pub airborne: bool = false
 }
 
 pub struct Projectile {
     pub kind: u8
     pub origin: Vec3
+    pub prev_origin: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub has_prev_origin: bool = false
     pub vel: Vec3
     pub yaw: f64
     pub pitch: f64
@@ -749,6 +846,7 @@ pub struct Projectile {
     pub splash_dmg: i32
     pub splash_radius: f64
     pub owner_is_player: bool
+    pub owner_mon: i32 = -1
     pub active: bool
     pub ttl: f64
     pub model_id: i32
@@ -762,6 +860,11 @@ pub struct GameState {
     pub counters: Vec<TriggerCounter>
     pub path_corners: Vec<PathCorner>
     pub delayed: Vec<DelayedTrigger>
+    pub event_lightnings: Vec<EventLightning>
+    pub spikeshooters: Vec<SpikeShooter>
+    pub fireballs: Vec<FireballEmitter>
+    pub intermission_cams: Vec<IntermissionCam>
+    pub ambients: Vec<AmbientEmitter>
     pub barrels: Vec<ExploBox>
     pub props: Vec<WorldProp>
     pub items: Vec<WorldItem>
@@ -779,6 +882,12 @@ pub struct GameState {
     pub skill: u8
     pub is_registered: bool
     pub completed_episodes: u32
+    pub worldtype: i32
+    pub intermission: bool
+    pub intermission_timer: f64
+    pub intermission_map: str
+    pub intermission_cam: IntermissionCam
+    pub show_scoreboard: bool
     pub message: str
     pub message_timer: f64
     pub next_map: str
@@ -823,6 +932,42 @@ priv fn pick_best_weapon(player: Player) -> u8 {
     if (player.owned_weapons & (1 << 7)) != 0 && player.rockets > 0 { return WPN_ROCKET_LAUNCHER }
     if (player.owned_weapons & (1 << 6)) != 0 && player.rockets > 0 { return WPN_GRENADE_LAUNCHER }
     WPN_AXE
+}
+
+/// Authentic QuakeC `RankForWeapon` (lower rank number = higher priority weapon).
+pub fn weapon_rank(slot: u8) -> u8 {
+    if slot == WPN_LIGHTNING { 1 }
+    else if slot == WPN_ROCKET_LAUNCHER { 2 }
+    else if slot == WPN_SUPER_NAILGUN { 3 }
+    else if slot == WPN_GRENADE_LAUNCHER { 4 }
+    else if slot == WPN_SUPER_SHOTGUN { 5 }
+    else if slot == WPN_NAILGUN { 6 }
+    else if slot == WPN_SHOTGUN { 7 }
+    else { 8 }
+}
+
+/// Authentic Quake 1 clip hull selection: Hull 2 (`VEC_HULL2`) for Ogre, Fiend, Shambler, Chthon.
+pub fn monster_hull_idx(kind: u8) -> u64 {
+    if kind == MON_OGRE || kind == MON_DEMON || kind == MON_SHAMBLER || kind == MON_BOSS {
+        2
+    } else {
+        1
+    }
+}
+
+priv fn monster_box_bounds(kind: u8) -> (Vec3, Vec3) {
+    if kind == MON_BOSS {
+        (vec3(-128.0, -128.0, -24.0), vec3(128.0, 128.0, 256.0))
+    } else if kind == MON_OGRE || kind == MON_DEMON || kind == MON_SHAMBLER {
+        (vec3(-32.0, -32.0, -24.0), vec3(32.0, 32.0, 64.0))
+    } else {
+        (vec3(-16.0, -16.0, -24.0), vec3(16.0, 16.0, 40.0))
+    }
+}
+
+priv fn monster_aabb(m: Monster) -> Aabb {
+    let (lo, hi) = monster_box_bounds(m.kind)
+    aabb(m.origin.add(lo), m.origin.add(hi))
 }
 
 priv fn quake_movedir(angle_deg: f64) -> Vec3 {
@@ -989,11 +1134,11 @@ priv fn make_monster_opts(kind: u8, origin: Vec3, yaw: f64, spawnflags: i32) -> 
         }
     } else if kind == MON_BOSS {
         Monster {
-            kind: MON_BOSS, origin, vel: vec3_zero(), yaw, radius: 64.0, height: 128.0,
-            hp: 1000, max_hp: 1000, state: AI_IDLE, state_timer: 0.0, attack_cd: 1.2,
+            kind: MON_BOSS, origin, vel: vec3_zero(), yaw, radius: 96.0, height: 224.0,
+            hp: 3, max_hp: 3, state: AI_IDLE, state_timer: 0.0, attack_cd: 1.2,
             anim_time: 0.0, frame: s0, anim_start: s0, anim_end: s1, anim_loop: true,
             spawnflags, speed: 0.0, solid: true, shootable: true,
-            active: true, model_id: MDL_BOSS, strafe_dir: 1.0
+            active: true, model_id: MDL_BOSS, strafe_dir: 1.0, ideal_yaw: yaw
         }
     } else {
         Monster {
@@ -1104,6 +1249,7 @@ priv fn link_doors(mut brushes: Vec<BrushEntity>) -> () {
             }
             if shared_keys != 0 {
                 brushes[idx].spawnflags = brushes[idx].spawnflags | shared_keys
+                brushes[idx].wait = -1.0
             }
         }
     }
@@ -1150,18 +1296,28 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
     let spawn_pos = vec3(0.0, 0.0, 32.0)
     let spawn_yaw = 0.0
     let found_spawn = false
+    let spawn2_pos = vec3(0.0, 0.0, 32.0)
+    let spawn2_yaw = 0.0
+    let found_spawn2 = false
+    let worldtype: i32 = 0
 
     let brushes: Vec<BrushEntity> = []
     let tele_dests: Vec<TeleportDest> = []
     let relays: Vec<TriggerRelay> = []
     let counters: Vec<TriggerCounter> = []
     let path_corners: Vec<PathCorner> = []
+    let event_lightnings: Vec<EventLightning> = []
+    let spikeshooters: Vec<SpikeShooter> = []
+    let fireballs: Vec<FireballEmitter> = []
+    let intermission_cams: Vec<IntermissionCam> = []
+    let ambients: Vec<AmbientEmitter> = []
     let barrels: Vec<ExploBox> = []
     let props: Vec<WorldProp> = []
     let items: Vec<WorldItem> = []
     let monsters: Vec<Monster> = []
     let total_monsters: u32 = 0
     let total_secrets: u32 = 0
+    let init_rng = DetRng.new()
 
     let skill_filter_bit: i32 = if skill == 0 {
         256
@@ -1173,6 +1329,10 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
 
     for ent in bsp.entities {
         let cls = to_lower_ascii(ent.classname)
+        if cls == "worldspawn" {
+            worldtype = ent.worldtype
+            continue
+        }
         // Quake 1 skill & deathmatch filtering: 256=not easy, 512=not normal, 1024=not hard
         if (ent.spawnflags & skill_filter_bit) != 0 {
             continue
@@ -1182,6 +1342,85 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
             spawn_pos = vec3(ent.origin.x, ent.origin.y, ent.origin.z + 1.0)
             spawn_yaw = wrap_angle(ent.angle * DEG_TO_RAD)
             found_spawn = true
+            continue
+        }
+
+        if cls == "info_player_start2" && !found_spawn2 {
+            spawn2_pos = vec3(ent.origin.x, ent.origin.y, ent.origin.z + 1.0)
+            spawn2_yaw = wrap_angle(ent.angle * DEG_TO_RAD)
+            found_spawn2 = true
+            continue
+        }
+
+        if cls == "info_intermission" {
+            let mvec = ent.mangle
+            intermission_cams.push(IntermissionCam {
+                origin: ent.origin
+                yaw: wrap_angle(mvec.y * DEG_TO_RAD)
+                pitch: clamp_f64(-mvec.x * DEG_TO_RAD, MIN_PITCH_RAD, MAX_PITCH_UP_RAD)
+            })
+            continue
+        }
+
+        if cls == "event_lightning" {
+            event_lightnings.push(EventLightning {
+                targetname: ent.targetname.clone()
+                origin: ent.origin
+                active_timer: 0.0
+                beam_timer: 0.0
+                le1_idx: -1
+                le2_idx: -1
+            })
+            continue
+        }
+
+        if cls == "trap_spikeshooter" || cls == "trap_shooter" {
+            let wt = if ent.wait > 0.0 { ent.wait } else { 1.0 }
+            let is_cont = cls == "trap_shooter"
+            spikeshooters.push(SpikeShooter {
+                origin: ent.origin
+                dir: quake_movedir(ent.angle)
+                targetname: ent.targetname.clone()
+                spawnflags: ent.spawnflags
+                wait: wt
+                timer: wt
+                continuous: is_cont
+            })
+            continue
+        }
+
+        if cls == "misc_fireball" {
+            let fspd = if ent.speed > 0.0 { ent.speed } else { 1000.0 }
+            fireballs.push(FireballEmitter {
+                origin: ent.origin
+                speed: fspd
+                timer: init_rng.next_f64() * 5.0
+            })
+            continue
+        }
+
+        if cls == "ambient_comp_hum" {
+            ambients.push(AmbientEmitter { origin: ent.origin, kind: AMBIENT_COMP })
+            continue
+        }
+        if cls == "ambient_drip" {
+            ambients.push(AmbientEmitter { origin: ent.origin, kind: AMBIENT_DRIP })
+            continue
+        }
+        if cls == "ambient_drone" {
+            ambients.push(AmbientEmitter { origin: ent.origin, kind: AMBIENT_DRONE })
+            continue
+        }
+        if cls == "ambient_swamp1" || cls == "ambient_swamp2" {
+            ambients.push(AmbientEmitter { origin: ent.origin, kind: AMBIENT_SWAMP })
+            continue
+        }
+        if cls == "ambient_suck_wind" || cls == "ambient_light_buzz" {
+            ambients.push(AmbientEmitter { origin: ent.origin, kind: AMBIENT_HUM })
+            continue
+        }
+        if cls == "light_fluoro" || cls == "light_fluorospark" {
+            ambients.push(AmbientEmitter { origin: ent.origin, kind: AMBIENT_FL_HUM })
             continue
         }
 
@@ -1248,6 +1487,7 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
                 frame: 0
                 fullbright: true
             })
+            ambients.push(AmbientEmitter { origin: ent.origin, kind: AMBIENT_FIRE })
             continue
         }
 
@@ -1259,6 +1499,7 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
                 frame: 1
                 fullbright: true
             })
+            ambients.push(AmbientEmitter { origin: ent.origin, kind: AMBIENT_FIRE })
             continue
         }
 
@@ -1270,6 +1511,7 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
                 frame: 0
                 fullbright: true
             })
+            ambients.push(AmbientEmitter { origin: ent.origin, kind: AMBIENT_FIRE })
             continue
         }
 
@@ -1351,7 +1593,15 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
                 let raw_pos1 = vec3_zero()
                 let raw_pos2 = dir.scale(travel)
                 let spd = if ent.speed > 0.0 { ent.speed } else { 100.0 }
-                let wt = if ent.wait != 0.0 { ent.wait } else { 3.0 }
+                let is_keyed = (ent.spawnflags & (DOOR_SILVER_KEY | DOOR_GOLD_KEY)) != 0
+                // Authentic QuakeC doors.qc: keyed doors force wait = -1 so they stay permanently open!
+                let wt = if is_keyed {
+                    -1.0
+                } else if ent.wait != 0.0 {
+                    ent.wait
+                } else {
+                    3.0
+                }
                 let start_open = (ent.spawnflags & DOOR_START_OPEN) != 0
                 // Authentic Quake 1 DOOR_START_OPEN: spawn at pos2, swap pos1 & pos2, stay STATE_BOTTOM!
                 let init_org = if start_open { raw_pos2 } else { raw_pos1 }
@@ -1374,6 +1624,7 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
                     max_health: ent.health
                     delay: ent.delay
                     spawnflags: ent.spawnflags
+                    sounds: ent.sounds
                     solid: true
                     visible: true
                     target: ent.target.clone()
@@ -1562,6 +1813,10 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
             if cls == "trigger_teleport" {
                 // Targeted teleporters (monster ambush / delayed) start disabled until triggered
                 let starts_active = ent.targetname.is_empty()
+                if (ent.spawnflags & TELEPORT_SILENT) == 0 {
+                    let t_center = bm.mins.add(bm.maxs).scale(0.5)
+                    ambients.push(AmbientEmitter { origin: t_center, kind: AMBIENT_HUM })
+                }
                 brushes.push(BrushEntity {
                     kind: BRUSH_TELEPORT
                     model_idx: midx
@@ -1584,6 +1839,37 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
                     killtarget: ent.killtarget.clone()
                     map_name: ent.map_name.clone()
                     message: ent.message.clone()
+                    triggered_once: false
+                })
+                continue
+            }
+
+            if cls == "trigger_monsterjump" {
+                let jspd = if ent.speed > 0.0 { ent.speed } else { 200.0 }
+                let jh = if ent.height > 0.0 { ent.height } else { 200.0 }
+                let jdir = quake_movedir(if ent.angle == 0.0 { 360.0 } else { ent.angle })
+                brushes.push(BrushEntity {
+                    kind: BRUSH_MONSTERJUMP
+                    model_idx: midx
+                    origin: vec3_zero()
+                    pos1: vec3_zero()
+                    pos2: vec3_zero()
+                    mins: bm.mins
+                    maxs: bm.maxs
+                    state: STATE_BOTTOM
+                    speed: jspd
+                    wait: 0.0
+                    timer: 0.0
+                    dmg: jh
+                    spawnflags: ent.spawnflags
+                    solid: false
+                    visible: false
+                    target: ent.target.clone()
+                    targetname: ent.targetname.clone()
+                    killtarget: ent.killtarget.clone()
+                    map_name: ent.map_name.clone()
+                    message: ent.message.clone()
+                    push_dir: jdir
                     triggered_once: false
                 })
                 continue
@@ -1991,7 +2277,23 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
         }
         if mon_kind != 0 {
             let is_crucified = mon_kind == MON_ZOMBIE && (ent.spawnflags & 1) != 0
-            monsters.push(make_monster_opts(mon_kind, ent.origin, wrap_angle(ent.angle * DEG_TO_RAD), ent.spawnflags))
+            let m = make_monster_opts(mon_kind, ent.origin, wrap_angle(ent.angle * DEG_TO_RAD), ent.spawnflags)
+            m.target = ent.target.clone()
+            m.killtarget = ent.killtarget.clone()
+            m.targetname = ent.targetname.clone()
+            m.ideal_yaw = m.yaw
+            if mon_kind == MON_BOSS {
+                let boss_hp: i32 = if skill == 0 { 1 } else { 3 }
+                m.hp = boss_hp
+                m.max_hp = boss_hp
+                if !ent.targetname.is_empty() {
+                    m.boss_submerged = true
+                    m.active = false
+                    m.solid = false
+                    m.shootable = false
+                }
+            }
+            monsters.push(m)
             if !is_crucified {
                 total_monsters += 1
             }
@@ -2005,12 +2307,24 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
         let mk = monsters[i].kind
         let is_cruc = mk == MON_ZOMBIE && (monsters[i].spawnflags & 1) != 0
         if mk != MON_WIZARD && mk != MON_FISH && mk != MON_BOSS && !is_cruc {
-            monsters[i].origin = drop_to_floor_brushes(bsp, brushes, monsters[i].origin, 1)
+            let m_hull = monster_hull_idx(mk)
+            monsters[i].origin = drop_to_floor_brushes(bsp, brushes, monsters[i].origin, m_hull)
+        }
+        // Monster patrol setup: if target matches a path_corner, start in AI_WALK!
+        if !monsters[i].target.is_empty() && mk != MON_BOSS && !is_cruc {
+            if find_path_corner(path_corners, monsters[i].target) >= 0 {
+                monsters[i].patrol_target = monsters[i].target.clone()
+                monsters[i].state = AI_WALK
+                let (r0, r1) = monster_run_range(mk)
+                set_monster_anim(mut monsters[i], r0, r1, true)
+            }
         }
     }
 
-    let settled_spawn = drop_to_floor_brushes(bsp, brushes, spawn_pos, 1)
-    let player = default_player(settled_spawn, spawn_yaw)
+    let final_spawn_pos = if completed_episodes != 0 && found_spawn2 { spawn2_pos } else { spawn_pos }
+    let final_spawn_yaw = if completed_episodes != 0 && found_spawn2 { spawn2_yaw } else { spawn_yaw }
+    let settled_spawn = drop_to_floor_brushes(bsp, brushes, final_spawn_pos, 1)
+    let player = default_player(settled_spawn, final_spawn_yaw)
     player.on_ground = true
 
     GameState {
@@ -2021,6 +2335,11 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
         counters
         path_corners
         delayed: []
+        event_lightnings
+        spikeshooters
+        fireballs
+        intermission_cams
+        ambients
         barrels
         props
         items
@@ -2038,6 +2357,12 @@ pub fn GameState.from_bsp_opts(bsp: BspMap, skill: u8, is_registered: bool, comp
         skill
         is_registered
         completed_episodes
+        worldtype
+        intermission: false
+        intermission_timer: 0.0
+        intermission_map: ""
+        intermission_cam: IntermissionCam { origin: settled_spawn, yaw: final_spawn_yaw, pitch: 0.0 }
+        show_scoreboard: false
         message: ""
         message_timer: 0.0
         next_map: ""
@@ -2158,8 +2483,209 @@ priv fn clip_velocity(vel: Vec3, normal: Vec3, overbounce: f64) -> Vec3 {
     vec3(ox, oy, oz)
 }
 
-/// Quake `PM_FlyMove` sliding collision across up to 4 clip planes.
-priv fn slide_move(bsp: BspMap, brushes: Vec<BrushEntity>, hull_idx: u64, start_pos: Vec3, start_vel: Vec3, dt: f64) -> (Vec3, Vec3, bool) {
+priv fn make_aabb_trace(fraction: f64, endpos: Vec3, normal: Vec3, startsolid: bool) -> TraceResult {
+    TraceResult {
+        allsolid: false
+        startsolid
+        inopen: !startsolid
+        inwater: false
+        fraction
+        endpos
+        plane: Plane { normal, dist: 0.0, kind: 0 }
+        hit_model: -1
+    }
+}
+
+/// Swept point-vs-AABB slab test used for Minkowski-sum solid entity collision.
+/// Allows separation if `start` already slightly overlaps `box_a` and `end` moves outward.
+priv fn trace_ray_aabb(start: Vec3, end: Vec3, box_a: Aabb) -> TraceResult {
+    let up_n = vec3(0.0, 0.0, 1.0)
+    let delta = end.sub(start)
+    let inside =
+        start.x > box_a.mins.x && start.x < box_a.maxs.x &&
+        start.y > box_a.mins.y && start.y < box_a.maxs.y &&
+        start.z > box_a.mins.z && start.z < box_a.maxs.z
+    if inside {
+        let center = box_a.center()
+        let out_vec = start.sub(center)
+        if delta.dot(out_vec) >= 0.0 {
+            return make_aabb_trace(1.0, end, up_n, false)
+        }
+        let n = if out_vec.len_sq() > 0.0001 { out_vec.normalize() } else { up_n }
+        return make_aabb_trace(0.0, start, n, true)
+    }
+
+    let tmin: f64 = -1.0
+    let tmax: f64 = 1.0
+    let hit_nx: f64 = 0.0
+    let hit_ny: f64 = 0.0
+    let hit_nz: f64 = 1.0
+
+    // X slab
+    if abs_f64(delta.x) < 0.0000001 {
+        if start.x <= box_a.mins.x || start.x >= box_a.maxs.x {
+            return make_aabb_trace(1.0, end, up_n, false)
+        }
+    } else {
+        let inv = 1.0 / delta.x
+        let t0 = (box_a.mins.x - start.x) * inv
+        let t1 = (box_a.maxs.x - start.x) * inv
+        let te = if t0 < t1 { t0 } else { t1 }
+        let tx = if t0 < t1 { t1 } else { t0 }
+        let nx = if t0 < t1 { -1.0 } else { 1.0 }
+        if te > tmin {
+            tmin = te
+            hit_nx = nx
+            hit_ny = 0.0
+            hit_nz = 0.0
+        }
+        if tx < tmax { tmax = tx }
+        if tmin > tmax {
+            return make_aabb_trace(1.0, end, up_n, false)
+        }
+    }
+
+    // Y slab
+    if abs_f64(delta.y) < 0.0000001 {
+        if start.y <= box_a.mins.y || start.y >= box_a.maxs.y {
+            return make_aabb_trace(1.0, end, up_n, false)
+        }
+    } else {
+        let inv = 1.0 / delta.y
+        let t0 = (box_a.mins.y - start.y) * inv
+        let t1 = (box_a.maxs.y - start.y) * inv
+        let te = if t0 < t1 { t0 } else { t1 }
+        let tx = if t0 < t1 { t1 } else { t0 }
+        let ny = if t0 < t1 { -1.0 } else { 1.0 }
+        if te > tmin {
+            tmin = te
+            hit_nx = 0.0
+            hit_ny = ny
+            hit_nz = 0.0
+        }
+        if tx < tmax { tmax = tx }
+        if tmin > tmax {
+            return make_aabb_trace(1.0, end, up_n, false)
+        }
+    }
+
+    // Z slab
+    if abs_f64(delta.z) < 0.0000001 {
+        if start.z <= box_a.mins.z || start.z >= box_a.maxs.z {
+            return make_aabb_trace(1.0, end, up_n, false)
+        }
+    } else {
+        let inv = 1.0 / delta.z
+        let t0 = (box_a.mins.z - start.z) * inv
+        let t1 = (box_a.maxs.z - start.z) * inv
+        let te = if t0 < t1 { t0 } else { t1 }
+        let tx = if t0 < t1 { t1 } else { t0 }
+        let nz = if t0 < t1 { -1.0 } else { 1.0 }
+        if te > tmin {
+            tmin = te
+            hit_nx = 0.0
+            hit_ny = 0.0
+            hit_nz = nz
+        }
+        if tx < tmax { tmax = tx }
+        if tmin > tmax {
+            return make_aabb_trace(1.0, end, up_n, false)
+        }
+    }
+
+    if tmin >= 0.0 && tmin < 1.0 && tmax >= 0.0 {
+        let dist = delta.len()
+        let eps = if dist > 0.03125 { 0.03125 / dist } else { 0.0 }
+        let frac = max_f64(tmin - eps, 0.0)
+        return make_aabb_trace(frac, start.add_scaled(delta, frac), vec3(hit_nx, hit_ny, hit_nz), false)
+    }
+
+    make_aabb_trace(1.0, end, up_n, false)
+}
+
+/// Traces `hull_idx` against world BSP, active solid brush submodels, AND solid entity AABBs
+/// (solid monsters, active exploding barrels, and optionally the player).
+priv fn trace_world_brushes_and_entities(
+    bsp: BspMap,
+    brushes: Vec<BrushEntity>,
+    monsters: Vec<Monster>,
+    barrels: Vec<ExploBox>,
+    player: Player,
+    hull_idx: u64,
+    mover_mins: Vec3,
+    mover_maxs: Vec3,
+    ignore_mon: i32,
+    include_player: bool,
+    start: Vec3,
+    end: Vec3
+) -> (TraceResult, i32) {
+    let (best, hit_brush) = trace_world_and_brushes(bsp, brushes, hull_idx, start, end)
+    if best.allsolid {
+        return (best, hit_brush)
+    }
+
+    // Check solid monsters (Minkowski sum expanded AABB)
+    for i in 0..monsters.len() {
+        if i.to_i32() == ignore_mon {
+            continue
+        }
+        if !monsters[i].active || !monsters[i].solid || monsters[i].hp <= 0 {
+            continue
+        }
+        let mbox = monster_aabb(monsters[i])
+        let exp_box = aabb(mbox.mins.sub(mover_maxs), mbox.maxs.sub(mover_mins))
+        let tr = trace_ray_aabb(start, end, exp_box)
+        if tr.fraction < best.fraction || (tr.startsolid && !best.startsolid && tr.fraction <= best.fraction) {
+            best = tr
+            hit_brush = -1
+        }
+    }
+
+    // Check solid active exploding barrels (misc_explobox: [0..32, 0..32, 0..64])
+    for i in 0..barrels.len() {
+        if !barrels[i].active {
+            continue
+        }
+        let bo = barrels[i].origin
+        let bbox = aabb(bo, vec3(bo.x + 32.0, bo.y + 32.0, bo.z + 64.0))
+        let exp_box = aabb(bbox.mins.sub(mover_maxs), bbox.maxs.sub(mover_mins))
+        let tr = trace_ray_aabb(start, end, exp_box)
+        if tr.fraction < best.fraction || (tr.startsolid && !best.startsolid && tr.fraction <= best.fraction) {
+            best = tr
+            hit_brush = -1
+        }
+    }
+
+    // Check player if requested (for monster movement!)
+    if include_player && player.alive {
+        let pbox = player_aabb(player)
+        let exp_box = aabb(pbox.mins.sub(mover_maxs), pbox.maxs.sub(mover_mins))
+        let tr = trace_ray_aabb(start, end, exp_box)
+        if tr.fraction < best.fraction || (tr.startsolid && !best.startsolid && tr.fraction <= best.fraction) {
+            best = tr
+            hit_brush = -1
+        }
+    }
+
+    (best, hit_brush)
+}
+
+/// Quake `PM_FlyMove` sliding collision across up to 4 clip planes, including solid entities.
+priv fn slide_move_ent(
+    bsp: BspMap,
+    brushes: Vec<BrushEntity>,
+    monsters: Vec<Monster>,
+    barrels: Vec<ExploBox>,
+    player: Player,
+    hull_idx: u64,
+    mover_mins: Vec3,
+    mover_maxs: Vec3,
+    ignore_mon: i32,
+    include_player: bool,
+    start_pos: Vec3,
+    start_vel: Vec3,
+    dt: f64
+) -> (Vec3, Vec3, bool) {
     let pos = start_pos
     let vel = start_vel
     let primal_vel = start_vel
@@ -2175,7 +2701,11 @@ priv fn slide_move(bsp: BspMap, brushes: Vec<BrushEntity>, hull_idx: u64, start_
             break
         }
         let end = pos.add_scaled(vel, time_left)
-        let (tr, _) = trace_world_and_brushes(bsp, brushes, hull_idx, pos, end)
+        let (tr, _) = trace_world_brushes_and_entities(
+            bsp, brushes, monsters, barrels, player,
+            hull_idx, mover_mins, mover_maxs, ignore_mon, include_player,
+            pos, end
+        )
         if tr.allsolid {
             vel = vec3_zero()
             return (pos, vel, true)
@@ -2221,16 +2751,33 @@ priv fn slide_move(bsp: BspMap, brushes: Vec<BrushEntity>, hull_idx: u64, start_
     (pos, vel, hit_wall)
 }
 
-/// Quake `PM_StepSlideMove`: tries regular slide AND a step-up (up to 18 units) for stairs.
-priv fn step_slide_move(bsp: BspMap, brushes: Vec<BrushEntity>, start_pos: Vec3, start_vel: Vec3, dt: f64) -> (Vec3, Vec3, f64) {
-    let (down_pos, down_vel, hit_wall) = slide_move(bsp, brushes, 1, start_pos, start_vel, dt)
+/// Quake `PM_StepSlideMove` (ground-only!): tries regular slide AND a step-up (up to 18 units) for stairs.
+priv fn step_slide_move_ent(
+    bsp: BspMap,
+    brushes: Vec<BrushEntity>,
+    monsters: Vec<Monster>,
+    barrels: Vec<ExploBox>,
+    player: Player,
+    start_pos: Vec3,
+    start_vel: Vec3,
+    dt: f64
+) -> (Vec3, Vec3, f64) {
+    let p_mins = vec3(-PLAYER_HALF_XY, -PLAYER_HALF_XY, PLAYER_MIN_Z)
+    let p_maxs = vec3(PLAYER_HALF_XY, PLAYER_HALF_XY, PLAYER_MAX_Z)
+    let (down_pos, down_vel, hit_wall) = slide_move_ent(
+        bsp, brushes, monsters, barrels, player, 1, p_mins, p_maxs, -1, false,
+        start_pos, start_vel, dt
+    )
     if !hit_wall {
         return (down_pos, down_vel, 0.0)
     }
 
     // Trace straight up STEP_SIZE
     let up_target = vec3(start_pos.x, start_pos.y, start_pos.z + STEP_SIZE)
-    let (up_tr, _) = trace_world_and_brushes(bsp, brushes, 1, start_pos, up_target)
+    let (up_tr, _) = trace_world_brushes_and_entities(
+        bsp, brushes, monsters, barrels, player, 1, p_mins, p_maxs, -1, false,
+        start_pos, up_target
+    )
     if up_tr.startsolid || up_tr.allsolid {
         return (down_pos, down_vel, 0.0)
     }
@@ -2241,11 +2788,17 @@ priv fn step_slide_move(bsp: BspMap, brushes: Vec<BrushEntity>, start_pos: Vec3,
     }
 
     // Slide horizontally from raised origin
-    let (step_pos_hi, step_vel, _) = slide_move(bsp, brushes, 1, up_start, start_vel, dt)
+    let (step_pos_hi, step_vel, _) = slide_move_ent(
+        bsp, brushes, monsters, barrels, player, 1, p_mins, p_maxs, -1, false,
+        up_start, start_vel, dt
+    )
 
     // Trace back down to land on the step
     let down_target = vec3(step_pos_hi.x, step_pos_hi.y, step_pos_hi.z - raised - 2.0)
-    let (land_tr, _) = trace_world_and_brushes(bsp, brushes, 1, step_pos_hi, down_target)
+    let (land_tr, _) = trace_world_brushes_and_entities(
+        bsp, brushes, monsters, barrels, player, 1, p_mins, p_maxs, -1, false,
+        step_pos_hi, down_target
+    )
     let step_pos = if land_tr.fraction < 1.0 && !land_tr.startsolid {
         land_tr.endpos
     } else {
@@ -2260,6 +2813,14 @@ priv fn step_slide_move(bsp: BspMap, brushes: Vec<BrushEntity>, start_pos: Vec3,
         return (step_pos, vec3(step_vel.x, step_vel.y, down_vel.z), max_f64(step_dz, 0.0))
     }
     (down_pos, down_vel, 0.0)
+}
+
+/// Quake `PM_FlyMove` sliding collision across up to 4 clip planes (world + brushes).
+priv fn slide_move(bsp: BspMap, brushes: Vec<BrushEntity>, hull_idx: u64, start_pos: Vec3, start_vel: Vec3, dt: f64) -> (Vec3, Vec3, bool) {
+    let empty_mons: Vec<Monster> = []
+    let empty_bars: Vec<ExploBox> = []
+    let dummy_p = default_player(vec3_zero(), 0.0)
+    slide_move_ent(bsp, brushes, empty_mons, empty_bars, dummy_p, hull_idx, vec3_zero(), vec3_zero(), -1, false, start_pos, start_vel, dt)
 }
 
 priv fn spawn_effect(mut game: GameState, kind: u8, origin: Vec3, target: Vec3, duration: f64, radius: f64) -> () {
@@ -2370,7 +2931,13 @@ priv fn check_ground(bsp: BspMap, brushes: Vec<BrushEntity>, mut game: GameState
         return
     }
     let end = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z - 2.0)
-    let (tr, brush_idx) = trace_world_and_brushes(bsp, brushes, 1, game.player.origin, end)
+    let p_mins = vec3(-PLAYER_HALF_XY, -PLAYER_HALF_XY, PLAYER_MIN_Z)
+    let p_maxs = vec3(PLAYER_HALF_XY, PLAYER_HALF_XY, PLAYER_MAX_Z)
+    let (tr, brush_idx) = trace_world_brushes_and_entities(
+        bsp, brushes, game.monsters, game.barrels, game.player,
+        1, p_mins, p_maxs, -1, false,
+        game.player.origin, end
+    )
     if tr.fraction < 1.0 && !tr.allsolid && tr.plane.normal.z >= 0.7 {
         game.player.on_ground = true
         game.player.ground_brush_idx = brush_idx
@@ -2403,6 +2970,10 @@ pub fn damage_player(mut game: GameState, dmg: i32) -> () {
     }
     if game.player.invuln_timer > 0.0 {
         game.player.pain_flash = min_f64(game.player.pain_flash + 0.15, 0.5)
+        if game.player.invuln_sound_cd <= 0.0 {
+            game.player.invuln_sound_cd = 2.0
+            game.sfx.push(SFX_PROTECT_HIT, 230, 0)
+        }
         return
     }
     let save_ratio = if game.player.armor_type == 3 {
@@ -2414,7 +2985,7 @@ pub fn damage_player(mut game: GameState, dmg: i32) -> () {
     } else {
         0.0
     }
-    let save_raw = (dmg.to_f64() * save_ratio + 0.5).to_i32()
+    let save_raw = std.f64.ceil(dmg.to_f64() * save_ratio).to_i32()
     let save = if save_raw > game.player.armor { game.player.armor } else { save_raw }
     game.player.armor -= save
     if game.player.armor <= 0 {
@@ -2424,6 +2995,7 @@ pub fn damage_player(mut game: GameState, dmg: i32) -> () {
     let take = dmg - save
     game.player.health -= take
     game.player.pain_flash = min_f64(game.player.pain_flash + 0.55, 1.0)
+    game.player.pain_punch = min_f64(game.player.pain_punch + 0.035, 0.08)
     if game.player.health <= 0 {
         game.player.health = 0
         game.player.alive = false
@@ -2504,6 +3076,7 @@ priv fn sync_powerup_timers(mut p: Player, dt: f64) -> () {
 
 /// Immediately applies mouse-look milliradian deltas to a live player's view angles.
 /// Convention: +yaw_delta_mrad = CCW (left), +pitch_delta_mrad = look DOWN (-pitch in Z-up basis).
+/// Authentic Quake 1 pitch clamp: [-80 deg down, +70 deg up] (`[MIN_PITCH_RAD, MAX_PITCH_UP_RAD]`).
 pub fn apply_player_look_delta(mut player: Player, yaw_delta_mrad: i32, pitch_delta_mrad: i32) -> () {
     if !player.alive {
         return
@@ -2512,12 +3085,12 @@ pub fn apply_player_look_delta(mut player: Player, yaw_delta_mrad: i32, pitch_de
         player.yaw = wrap_angle(player.yaw + yaw_delta_mrad.to_f64() * 0.001)
     }
     if pitch_delta_mrad != 0 {
-        player.pitch = clamp_f64(player.pitch - pitch_delta_mrad.to_f64() * 0.001, -MAX_PITCH_RAD, MAX_PITCH_RAD)
+        player.pitch = clamp_f64(player.pitch - pitch_delta_mrad.to_f64() * 0.001, MIN_PITCH_RAD, MAX_PITCH_UP_RAD)
     }
 }
 
 priv fn player_cam_z(p: Player) -> f64 {
-    let bob_z = det_sin(p.bob_phase) * p.bob_amp * 2.5
+    let bob_z = clamp_f64(p.bob_amp * (0.3 + 0.7 * det_sin(p.bob_phase)), -7.0, 4.0)
     p.origin.z + p.view_offset + bob_z - p.step_smooth
 }
 
@@ -2535,6 +3108,10 @@ priv fn snapshot_prev_render_state(mut game: GameState) -> () {
         m.prev_origin = m.origin
         m.has_prev_origin = true
     }
+    for p in mut game.projectiles {
+        p.prev_origin = p.origin
+        p.has_prev_origin = true
+    }
 }
 
 priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, dt: f64) -> () {
@@ -2548,8 +3125,23 @@ priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, 
     if game.player.use_cooldown > 0.0 {
         game.player.use_cooldown = max_f64(game.player.use_cooldown - dt, 0.0)
     }
+    if game.player.invuln_sound_cd > 0.0 {
+        game.player.invuln_sound_cd = max_f64(game.player.invuln_sound_cd - dt, 0.0)
+    }
+    if game.player.fly_sound_cd > 0.0 {
+        game.player.fly_sound_cd = max_f64(game.player.fly_sound_cd - dt, 0.0)
+    }
+    if game.player.pain_punch > 0.0 {
+        game.player.pain_punch = max_f64(game.player.pain_punch - dt * 0.25, 0.0)
+    }
+    if game.player.teleport_timer > 0.0 {
+        game.player.teleport_timer = max_f64(game.player.teleport_timer - dt, 0.0)
+    }
     if game.player.step_smooth > 0.0 {
         game.player.step_smooth = max_f64(game.player.step_smooth - dt * 120.0, 0.0)
+    }
+    if (inp.buttons & BTN_JUMP) == 0 {
+        game.player.jump_released = true
     }
     sync_powerup_timers(mut game.player, dt)
 
@@ -2561,6 +3153,7 @@ priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, 
         game.player.origin = npos
         game.player.vel = nvel
         game.player.view_offset = max_f64(game.player.view_offset - dt * 30.0, -10.0)
+        game.player.view_roll = 0.0
         if game.player.death_timer > 0.0 {
             game.player.death_timer = max_f64(game.player.death_timer - dt, 0.0)
         } else {
@@ -2584,10 +3177,10 @@ priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, 
         game.player.yaw = wrap_angle(game.player.yaw - key_yaw_rate)
     }
     if (inp.buttons & BTN_LOOK_UP) != 0 {
-        game.player.pitch = clamp_f64(game.player.pitch + key_pitch_rate, -MAX_PITCH_RAD, MAX_PITCH_RAD)
+        game.player.pitch = clamp_f64(game.player.pitch + key_pitch_rate, MIN_PITCH_RAD, MAX_PITCH_UP_RAD)
     }
     if (inp.buttons & BTN_LOOK_DOWN) != 0 {
-        game.player.pitch = clamp_f64(game.player.pitch - key_pitch_rate, -MAX_PITCH_RAD, MAX_PITCH_RAD)
+        game.player.pitch = clamp_f64(game.player.pitch - key_pitch_rate, MIN_PITCH_RAD, MAX_PITCH_UP_RAD)
     }
     if inp.yaw_delta_mrad != 0 || inp.pitch_delta_mrad != 0 {
         apply_player_look_delta(mut game.player, inp.yaw_delta_mrad, inp.pitch_delta_mrad)
@@ -2607,43 +3200,79 @@ priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, 
     let basis = angles_to_basis(game.player.yaw, game.player.pitch, 0.0)
     let flat_fwd = vec3(det_cos(game.player.yaw), det_sin(game.player.yaw), 0.0)
     let flat_right = vec3(det_sin(game.player.yaw), -det_cos(game.player.yaw), 0.0)
+    let p_mins = vec3(-PLAYER_HALF_XY, -PLAYER_HALF_XY, PLAYER_MIN_Z)
+    let p_maxs = vec3(PLAYER_HALF_XY, PLAYER_HALF_XY, PLAYER_MAX_Z)
 
-    if game.player.waterlevel >= 2 {
-        // Swimming in water/slime/lava: 3D movement along view pitch + jump swims upward
-        let speed_3d = game.player.vel.len()
-        if speed_3d > 0.1 {
-            let newspeed = max_f64(speed_3d - dt * speed_3d * 1.5, 0.0) / speed_3d
-            game.player.vel = game.player.vel.scale(newspeed)
+    // Authentic Quake FL_WATERJUMP (`Quake/sv_user.c:285-296`)
+    if game.player.waterjump_timer > 0.0 {
+        game.player.waterjump_timer = max_f64(game.player.waterjump_timer - dt, 0.0)
+        if game.player.waterlevel == 0 || game.player.waterjump_timer <= 0.0 {
+            game.player.waterjump_timer = 0.0
         } else {
-            game.player.vel = vec3_zero()
+            game.player.vel = vec3(game.player.waterjump_dir.x, game.player.waterjump_dir.y, game.player.vel.z)
         }
+    }
 
+    if game.player.waterjump_timer > 0.0 {
+        game.player.vel = vec3(game.player.vel.x, game.player.vel.y, game.player.vel.z - SV_GRAVITY * dt * 0.5)
+        let (npos, nvel, _) = slide_move_ent(
+            bsp, game.brushes, game.monsters, game.barrels, game.player,
+            1, p_mins, p_maxs, -1, false,
+            game.player.origin, game.player.vel, dt
+        )
+        game.player.origin = npos
+        game.player.vel = vec3(nvel.x, nvel.y, nvel.z - SV_GRAVITY * dt * 0.5)
+        check_ground(bsp, game.brushes, mut game)
+    } else if game.player.waterlevel >= 2 {
+        // Authentic Quake `SV_WaterMove` (`sv_user.c:236-282`): friction = SV_FRICTION (4.0), accel = SV_ACCELERATE (10.0)
         let wishvel = basis.forward.scale(fmove * SV_MAXSPEED).add_scaled(basis.right, smove * SV_MAXSPEED)
         if (inp.buttons & BTN_JUMP) != 0 {
             wishvel = vec3(wishvel.x, wishvel.y, wishvel.z + 200.0)
         } else if abs_f64(fmove) < 0.01 && abs_f64(smove) < 0.01 {
             wishvel = vec3(wishvel.x, wishvel.y, wishvel.z - 60.0)
         }
-        let wishspeed = min_f64(wishvel.len(), SV_MAXSPEED * 0.7)
-        if wishspeed > 0.1 {
-            let wishdir = wishvel.normalize()
-            game.player.vel = apply_quake_accelerate(game.player.vel, wishdir, wishspeed, SV_ACCELERATE * 0.8, dt)
+        let wishspeed = min_f64(wishvel.len(), SV_MAXSPEED) * 0.7
+
+        let speed_3d = game.player.vel.len()
+        let newspeed = if speed_3d > 0.01 {
+            let ns = max_f64(speed_3d - dt * speed_3d * SV_FRICTION, 0.0)
+            game.player.vel = game.player.vel.scale(ns / speed_3d)
+            ns
+        } else {
+            game.player.vel = vec3_zero()
+            0.0
         }
 
-        // Water jump out onto ledge when waist-deep and pushing into a low wall
-        if game.player.waterlevel == 2 && (inp.buttons & BTN_JUMP) != 0 && fmove > 0.1 {
-            let ahead = game.player.origin.add_scaled(flat_fwd, 28.0)
-            let (low_tr, _) = trace_world_and_brushes(bsp, game.brushes, 0, game.player.origin, ahead)
-            let hi_start = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z + 24.0)
-            let hi_end = hi_start.add_scaled(flat_fwd, 28.0)
-            let (hi_tr, _) = trace_world_and_brushes(bsp, game.brushes, 0, hi_start, hi_end)
-            if low_tr.fraction < 1.0 && hi_tr.fraction >= 1.0 {
-                game.player.vel = vec3(flat_fwd.x * 160.0, flat_fwd.y * 160.0, 240.0)
+        if wishspeed > 0.1 {
+            let addspeed = wishspeed - newspeed
+            if addspeed > 0.0 {
+                let wishdir = wishvel.normalize()
+                let accelspeed = min_f64(SV_ACCELERATE * wishspeed * dt, addspeed)
+                game.player.vel = game.player.vel.add_scaled(wishdir, accelspeed)
+            }
+        }
+
+        // Authentic `CheckWaterJump` (`qc/client.qc:865`): waist-deep at a ledge -> launch out with FL_WATERJUMP!
+        if game.player.waterlevel == 2 && (fmove > 0.1 || (inp.buttons & BTN_JUMP) != 0) {
+            let start_lo = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z + 8.0)
+            let end_lo = start_lo.add_scaled(flat_fwd, 24.0)
+            let (low_tr, _) = trace_world_and_brushes(bsp, game.brushes, 1, start_lo, end_lo)
+            let start_hi = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z + 24.0)
+            let end_hi = start_hi.add_scaled(flat_fwd, 24.0)
+            let (hi_tr, _) = trace_world_and_brushes(bsp, game.brushes, 1, start_hi, end_hi)
+            if low_tr.fraction < 1.0 && !hi_tr.allsolid && !hi_tr.startsolid && hi_tr.fraction >= 1.0 {
+                game.player.waterjump_timer = 2.0
+                game.player.waterjump_dir = flat_fwd.scale(50.0)
+                game.player.vel = vec3(flat_fwd.x * 50.0, flat_fwd.y * 50.0, 225.0)
                 game.sfx.push(SFX_WATER_JUMP, 200, 0)
             }
         }
 
-        let (npos, nvel, _) = slide_move(bsp, game.brushes, 1, game.player.origin, game.player.vel, dt)
+        let (npos, nvel, _) = slide_move_ent(
+            bsp, game.brushes, game.monsters, game.barrels, game.player,
+            1, p_mins, p_maxs, -1, false,
+            game.player.origin, game.player.vel, dt
+        )
         game.player.origin = npos
         game.player.vel = nvel
         game.player.on_ground = false
@@ -2659,9 +3288,10 @@ priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, 
             vec3_zero()
         }
 
-        // Wishjump / authentic bunnyhop: jumping on ground happens BEFORE ground friction!
+        // Authentic Quake FL_JUMPRELEASED: holding jump does NOT pogo-stick; jump triggers before ground friction!
         let jumped_this_tick = false
-        if game.player.on_ground && (inp.buttons & BTN_JUMP) != 0 {
+        if game.player.on_ground && (inp.buttons & BTN_JUMP) != 0 && game.player.jump_released {
+            game.player.jump_released = false
             game.player.vel = vec3(game.player.vel.x, game.player.vel.y, JUMP_VELOCITY)
             game.player.on_ground = false
             game.player.ground_brush_idx = -1
@@ -2670,11 +3300,29 @@ priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, 
         }
 
         if game.player.on_ground {
-            game.player.vel = apply_quake_friction(game.player.vel, SV_FRICTION, SV_STOPSPEED, dt)
-            if wishspeed > 0.001 {
+            // Authentic Quake `SV_UserFriction` edgefriction probe 16u ahead (`Quake/sv_user.c:135-146`)
+            let xy_spd = game.player.vel.len_xy()
+            let eff_friction = SV_FRICTION
+            if xy_spd > 1.0 {
+                let probe_start = vec3(
+                    game.player.origin.x + game.player.vel.x / xy_spd * 16.0,
+                    game.player.origin.y + game.player.vel.y / xy_spd * 16.0,
+                    game.player.origin.z + PLAYER_MIN_Z
+                )
+                let probe_stop = vec3(probe_start.x, probe_start.y, probe_start.z - 34.0)
+                let (ef_tr, _) = trace_world_and_brushes(bsp, game.brushes, 0, probe_start, probe_stop)
+                if ef_tr.fraction >= 1.0 {
+                    eff_friction = SV_FRICTION * SV_EDGEFRICTION
+                }
+            }
+            game.player.vel = apply_quake_friction(game.player.vel, eff_friction, SV_STOPSPEED, dt)
+            if wishspeed > 0.001 && game.player.teleport_timer <= 0.0 {
                 game.player.vel = apply_quake_accelerate(game.player.vel, wishdir, wishspeed, SV_ACCELERATE, dt)
             }
-            let (npos, nvel, step_dz) = step_slide_move(bsp, game.brushes, game.player.origin, game.player.vel, dt)
+            let (npos, nvel, step_dz) = step_slide_move_ent(
+                bsp, game.brushes, game.monsters, game.barrels, game.player,
+                game.player.origin, game.player.vel, dt
+            )
             game.player.origin = npos
             game.player.vel = nvel
             if step_dz > 0.5 {
@@ -2682,7 +3330,7 @@ priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, 
             }
         } else {
             // Airborne: authentic Quake air-strafing (`SV_AirAccelerate` with wishspeed cap 30!)
-            if wishspeed > 0.001 {
+            if wishspeed > 0.001 && game.player.teleport_timer <= 0.0 {
                 game.player.vel = apply_quake_air_accelerate(game.player.vel, wishdir, wishspeed, SV_AIRACCELERATE, dt)
             }
             // Track falling velocity before slide_move clips Z against the floor
@@ -2691,14 +3339,16 @@ priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, 
             }
             // Half-step gravity (Quake SV_AddGravity symmetry)
             game.player.vel = vec3(game.player.vel.x, game.player.vel.y, game.player.vel.z - SV_GRAVITY * dt * 0.5)
-            let (npos, nvel, step_dz) = step_slide_move(bsp, game.brushes, game.player.origin, game.player.vel, dt)
+            // Authentic Quake `SV_WalkMove`: NEVER stair-step while airborne! Use `slide_move_ent` only.
+            let (npos, nvel, _) = slide_move_ent(
+                bsp, game.brushes, game.monsters, game.barrels, game.player,
+                1, p_mins, p_maxs, -1, false,
+                game.player.origin, game.player.vel, dt
+            )
             game.player.origin = npos
             game.player.vel = vec3(nvel.x, nvel.y, nvel.z - SV_GRAVITY * dt * 0.5)
             if game.player.vel.z < game.player.jump_flag {
                 game.player.jump_flag = game.player.vel.z
-            }
-            if step_dz > 0.5 {
-                game.player.step_smooth = min_f64(game.player.step_smooth + step_dz, STEP_SIZE)
             }
         }
 
@@ -2758,13 +3408,21 @@ priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, 
         }
     }
 
-    // 5. View & weapon bobbing
+    // 5. Authentic Quake `V_CalcRoll` + `V_CalcBob` (`Quake/view.c:79-145`)
+    let side_vel = game.player.vel.dot(flat_right)
+    let roll_sign = if side_vel < 0.0 { -1.0 } else { 1.0 }
+    let side_abs = abs_f64(side_vel)
+    let max_roll = 2.0 * DEG_TO_RAD
+    let roll_mag = if side_abs < 200.0 { side_abs * max_roll / 200.0 } else { max_roll }
+    game.player.view_roll = roll_mag * roll_sign
+
     let xy_speed = game.player.vel.len_xy()
     if game.player.on_ground && xy_speed > 20.0 {
-        game.player.bob_phase = wrap_angle(game.player.bob_phase + dt * 10.0)
-        game.player.bob_amp = clamp_f64(xy_speed / SV_MAXSPEED, 0.0, 1.2)
+        // cl_bobcycle = 0.6s -> TAU / 0.6 = 10.472 rad/s, cl_bob = 0.02
+        game.player.bob_phase = wrap_angle(game.player.bob_phase + dt * (TAU / 0.6))
+        game.player.bob_amp = clamp_f64(xy_speed * 0.02, 0.0, 6.4)
     } else {
-        game.player.bob_amp = max_f64(game.player.bob_amp - dt * 5.0, 0.0)
+        game.player.bob_amp = max_f64(game.player.bob_amp - dt * 16.0, 0.0)
     }
 }
 
@@ -2996,6 +3654,7 @@ priv fn activate_button_depth(mut game: GameState, idx: u64, depth: u32) -> () {
         return
     }
     game.brushes[idx].state = STATE_UP
+    game.brushes[idx].frame = 1
     let center = brush_world_aabb(game.brushes[idx], 0.0).center()
     let basis = angles_to_basis(game.player.yaw, 0.0, 0.0)
     game.sfx.push_3d(SFX_BUTTON, center, game.player.origin, basis.right, 230)
@@ -3011,6 +3670,195 @@ priv fn activate_button_depth(mut game: GameState, idx: u64, depth: u32) -> () {
 
 priv fn activate_button(mut game: GameState, idx: u64) -> () {
     activate_button_depth(mut game, idx, 0)
+}
+
+priv fn fire_monster_death_targets(mut game: GameState, idx: u64) -> () {
+    if idx >= game.monsters.len() {
+        return
+    }
+    let tgt = game.monsters[idx].target.clone()
+    let kt = game.monsters[idx].killtarget.clone()
+    if !tgt.is_empty() || !kt.is_empty() {
+        schedule_or_fire_targets(mut game, tgt, kt, "", 0.0, 0)
+    }
+}
+
+priv fn fire_spikeshooter_idx(mut game: GameState, idx: u64) -> () {
+    if idx >= game.spikeshooters.len() {
+        return
+    }
+    let org = game.spikeshooters[idx].origin
+    let dir = game.spikeshooters[idx].dir
+    let sf = game.spikeshooters[idx].spawnflags
+    let is_super = (sf & 1) != 0
+    let basis = angles_to_basis(game.player.yaw, 0.0, 0.0)
+    game.sfx.push_3d(SFX_SUPER_NAIL, org, game.player.origin, basis.right, 210)
+    let pvel = dir.scale(500.0)
+    game.projectiles.push(Projectile {
+        kind: if is_super { PROJ_SUPER_NAIL } else { PROJ_ENEMY_SPIKE }
+        origin: org
+        prev_origin: org
+        has_prev_origin: false
+        vel: pvel
+        yaw: det_atan2(pvel.y, pvel.x)
+        pitch: det_atan2(pvel.z, pvel.len_xy())
+        dmg: if is_super { 18 } else { 9 }
+        splash_dmg: 0
+        splash_radius: 0.0
+        owner_is_player: false
+        owner_mon: -1
+        active: true
+        ttl: 4.0
+        model_id: if is_super { MDL_S_SPIKE } else { MDL_SPIKE }
+    })
+}
+
+priv fn electrode_tip_pos(b: BrushEntity) -> Vec3 {
+    let wb = brush_world_aabb(b, 0.0)
+    let c = wb.center()
+    vec3(c.x, c.y, wb.mins.z - 16.0)
+}
+
+/// Authentic QuakeC `boss.qc` `lightning_use`: discharges electricity between the two
+/// electrode `func_door`s (`target == "lightning"`) in `e1m7` and shocks Chthon when both are extended (`STATE_TOP`).
+priv fn trigger_event_lightning(mut game: GameState, ev_idx: u64) -> () {
+    if ev_idx >= game.event_lightnings.len() {
+        return
+    }
+    if game.event_lightnings[ev_idx].active_timer > 0.0 {
+        return
+    }
+    let le1: i64 = -1
+    let le2: i64 = -1
+    for i in 0..game.brushes.len() {
+        if game.brushes[i].kind == BRUSH_DOOR && game.brushes[i].target == "lightning" {
+            if le1 < 0 {
+                le1 = i.to_i64()
+            } else if le2 < 0 {
+                le2 = i.to_i64()
+                break
+            }
+        }
+    }
+    if le1 < 0 || le2 < 0 {
+        return
+    }
+    let s1 = game.brushes[le1.to_u64()].state
+    let s2 = game.brushes[le2.to_u64()].state
+    if (s1 != STATE_TOP && s1 != STATE_BOTTOM) || (s2 != STATE_TOP && s2 != STATE_BOTTOM) || s1 != s2 {
+        return
+    }
+
+    // Hold electrodes open while arc fires for 1.0s
+    game.brushes[le1.to_u64()].timer = 2.0
+    game.brushes[le2.to_u64()].timer = 2.0
+    game.event_lightnings[ev_idx].active_timer = 1.0
+    game.event_lightnings[ev_idx].beam_timer = 0.0
+    game.event_lightnings[ev_idx].le1_idx = le1
+    game.event_lightnings[ev_idx].le2_idx = le2
+
+    let basis = angles_to_basis(game.player.yaw, 0.0, 0.0)
+    let p1 = electrode_tip_pos(game.brushes[le1.to_u64()])
+    let p2 = electrode_tip_pos(game.brushes[le2.to_u64()])
+    game.sfx.push_3d(SFX_EVENT_LIGHTNING, p1.add(p2).scale(0.5), game.player.origin, basis.right, 250)
+    spawn_effect(mut game, FX_LIGHTNING, p1, p2, 0.14, 14.0)
+
+    // Shock Chthon if both electrodes are extended (STATE_TOP)
+    if s1 == STATE_TOP {
+        for i in 0..game.monsters.len() {
+            if game.monsters[i].kind == MON_BOSS && game.monsters[i].active && game.monsters[i].hp > 0 {
+                game.monsters[i].hp -= 1
+                let b_org = game.monsters[i].origin
+                if game.monsters[i].hp <= 0 {
+                    game.monsters[i].hp = 0
+                    game.monsters[i].state = AI_DEAD
+                    game.monsters[i].solid = false
+                    game.monsters[i].shootable = false
+                    game.kills += 1
+                    set_monster_anim(mut game.monsters[i], 48, 56, false)
+                    game.sfx.push_3d(SFX_BOSS_DEATH, b_org, game.player.origin, basis.right, 250)
+                    spawn_effect(mut game, FX_EXPLOSION, vec3(b_org.x, b_org.y, b_org.z + 64.0), vec3_zero(), 0.7, 72.0)
+                    fire_monster_death_targets(mut game, i)
+                } else {
+                    game.monsters[i].state = AI_PAIN
+                    set_monster_anim(mut game.monsters[i], 80, 89, false)
+                    game.sfx.push_3d(SFX_BOSS_PAIN, b_org, game.player.origin, basis.right, 250)
+                }
+                break
+            }
+        }
+    }
+}
+
+priv fn step_event_lightnings(mut game: GameState, dt: f64) -> () {
+    for i in 0..game.event_lightnings.len() {
+        if game.event_lightnings[i].active_timer <= 0.0 {
+            continue
+        }
+        game.event_lightnings[i].active_timer -= dt
+        game.event_lightnings[i].beam_timer -= dt
+        let le1 = game.event_lightnings[i].le1_idx
+        let le2 = game.event_lightnings[i].le2_idx
+        if le1 >= 0 && le2 >= 0 && le1.to_u64() < game.brushes.len() && le2.to_u64() < game.brushes.len() {
+            if game.event_lightnings[i].active_timer <= 0.0 {
+                game.event_lightnings[i].active_timer = 0.0
+                if game.brushes[le1.to_u64()].state == STATE_TOP {
+                    game.brushes[le1.to_u64()].state = STATE_DOWN
+                }
+                if game.brushes[le2.to_u64()].state == STATE_TOP {
+                    game.brushes[le2.to_u64()].state = STATE_DOWN
+                }
+            } else if game.event_lightnings[i].beam_timer <= 0.0 {
+                game.event_lightnings[i].beam_timer = 0.1
+                let p1 = electrode_tip_pos(game.brushes[le1.to_u64()])
+                let p2 = electrode_tip_pos(game.brushes[le2.to_u64()])
+                spawn_effect(mut game, FX_LIGHTNING, p1, p2, 0.12, 14.0)
+            }
+        }
+    }
+}
+
+priv fn step_traps_and_fireballs(mut game: GameState, dt: f64) -> () {
+    // Continuous trap_shooter entities
+    for i in 0..game.spikeshooters.len() {
+        if !game.spikeshooters[i].continuous {
+            continue
+        }
+        game.spikeshooters[i].timer -= dt
+        if game.spikeshooters[i].timer <= 0.0 {
+            game.spikeshooters[i].timer = game.spikeshooters[i].wait
+            fire_spikeshooter_idx(mut game, i)
+        }
+    }
+    // Authentic QuakeC misc.qc misc_fireball emitters (lavaballs leaping out of lava!)
+    for fb in mut game.fireballs {
+        fb.timer -= dt
+        if fb.timer <= 0.0 {
+            fb.timer = 3.0 + game.rng.next_f64() * 5.0
+            let org = fb.origin
+            let vx = game.rng.next_f64() * 100.0 - 50.0
+            let vy = game.rng.next_f64() * 100.0 - 50.0
+            let vz = fb.speed + game.rng.next_f64() * 200.0
+            let fvel = vec3(vx, vy, vz)
+            game.projectiles.push(Projectile {
+                kind: PROJ_LAVABALL
+                origin: org
+                prev_origin: org
+                has_prev_origin: false
+                vel: fvel
+                yaw: det_atan2(vy, vx)
+                pitch: det_atan2(vz, fvel.len_xy())
+                dmg: 20
+                splash_dmg: 0
+                splash_radius: 0.0
+                owner_is_player: false
+                owner_mon: -1
+                active: true
+                ttl: 5.0
+                model_id: MDL_LAVABALL
+            })
+        }
+    }
 }
 
 priv fn fire_targets_depth(mut game: GameState, target_name: str, kill_name: str, depth: u32) -> () {
@@ -3036,6 +3884,13 @@ priv fn fire_targets_depth(mut game: GameState, target_name: str, kill_name: str
                 game.counters[i].active = false
             }
         }
+        for i in 0..game.monsters.len() {
+            if game.monsters[i].targetname == kill_name {
+                game.monsters[i].active = false
+                game.monsters[i].solid = false
+                game.monsters[i].shootable = false
+            }
+        }
     }
 
     if target_name.is_empty() {
@@ -3058,7 +3913,10 @@ priv fn fire_targets_depth(mut game: GameState, target_name: str, kill_name: str
         if !game.brushes[i].active {
             continue
         }
-        if k == BRUSH_DOOR {
+        if k == BRUSH_WALL {
+            // Authentic QuakeC misc.qc func_wall_use: toggle alternate texture frame!
+            game.brushes[i].frame = if game.brushes[i].frame == 0 { 1 } else { 0 }
+        } else if k == BRUSH_DOOR {
             open_door_group(mut game, i, depth + 1)
         } else if k == BRUSH_DOOR_SECRET {
             open_secret_door(mut game, i, depth + 1)
@@ -3079,6 +3937,8 @@ priv fn fire_targets_depth(mut game: GameState, target_name: str, kill_name: str
         } else if k == BRUSH_TRAIN {
             if game.brushes[i].state == STATE_BOTTOM {
                 game.brushes[i].state = STATE_UP
+                let center = brush_world_aabb(game.brushes[i], 0.0).center()
+                game.sfx.push_3d(SFX_TRAIN_MOVE, center, game.player.origin, basis.right, 210)
             }
         } else if k == BRUSH_TRIGGER {
             trigger_brush_fire(mut game, i, depth + 1)
@@ -3130,6 +3990,46 @@ priv fn fire_targets_depth(mut game: GameState, target_name: str, kill_name: str
             let kt = game.counters[i].killtarget.clone()
             let dly = game.counters[i].delay
             schedule_or_fire_targets(mut game, tgt, kt, "", dly, depth + 1)
+        }
+    }
+
+    // 5. Fire matching event_lightning entities (e1m7 Chthon electrodes!)
+    for i in 0..game.event_lightnings.len() {
+        if game.event_lightnings[i].targetname == target_name {
+            trigger_event_lightning(mut game, i)
+        }
+    }
+
+    // 6. Fire matching trap_spikeshooter entities
+    for i in 0..game.spikeshooters.len() {
+        if game.spikeshooters[i].targetname == target_name {
+            fire_spikeshooter_idx(mut game, i)
+        }
+    }
+
+    // 7. Wake matching monsters via targetname (`monster_use` & `boss_awake`!)
+    for i in 0..game.monsters.len() {
+        if game.monsters[i].targetname != target_name {
+            continue
+        }
+        let mk = game.monsters[i].kind
+        if mk == MON_BOSS && game.monsters[i].boss_submerged {
+            game.monsters[i].boss_submerged = false
+            game.monsters[i].active = true
+            game.monsters[i].solid = true
+            game.monsters[i].shootable = true
+            game.monsters[i].state = AI_BOSS_RISE
+            set_monster_anim(mut game.monsters[i], 0, 16, false)
+            let b_org = game.monsters[i].origin
+            game.sfx.push_3d(SFX_BOSS_OUT, b_org, game.player.origin, basis.right, 250)
+            spawn_effect(mut game, FX_EXPLOSION, b_org, vec3_zero(), 0.6, 64.0)
+        } else if game.monsters[i].active && game.monsters[i].hp > 0 && (game.monsters[i].state == AI_IDLE || game.monsters[i].state == AI_WALK) {
+            let (r0, r1) = monster_run_range(mk)
+            game.monsters[i].state = AI_CHASE
+            game.monsters[i].enemy_idx = -1
+            set_monster_anim(mut game.monsters[i], r0, r1, true)
+            let m_org = game.monsters[i].origin
+            game.sfx.push_3d(monster_sight_sfx(mk), m_org, game.player.origin, basis.right, 220)
         }
     }
 }
@@ -3235,7 +4135,207 @@ priv fn move_vec_toward(cur: Vec3, dst: Vec3, max_step: f64) -> (Vec3, bool) {
     (cur.add_scaled(diff, max_step / dist), false)
 }
 
-priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64) -> () {
+priv fn key_name_for_worldtype(worldtype: i32, is_gold: bool) -> str {
+    if is_gold {
+        if worldtype == 2 { "gold keycard" }
+        else if worldtype == 1 { "gold runekey" }
+        else { "gold key" }
+    } else {
+        if worldtype == 2 { "silver keycard" }
+        else if worldtype == 1 { "silver runekey" }
+        else { "silver key" }
+    }
+}
+
+/// Tests whether an entity at `pos` with `hull_idx` & `(mins, maxs)` is embedded in world or any solid brush.
+priv fn test_entity_in_solid(
+    bsp: BspMap,
+    brushes: Vec<BrushEntity>,
+    hull_idx: u64,
+    pos: Vec3,
+    ent_mins: Vec3,
+    ent_maxs: Vec3
+) -> bool {
+    let wtr = bsp.trace_hull(hull_idx, pos, pos)
+    if wtr.allsolid || wtr.startsolid {
+        return true
+    }
+    let ebox = aabb(pos.add(ent_mins), pos.add(ent_maxs))
+    for i in 0..brushes.len() {
+        if !brushes[i].active || !brushes[i].solid {
+            continue
+        }
+        if brushes[i].model_idx > 0 && brushes[i].model_idx < bsp.models.len() {
+            let btr = bsp.trace_hull_model(brushes[i].model_idx, hull_idx, brushes[i].origin, pos, pos)
+            if btr.allsolid || btr.startsolid {
+                return true
+            }
+        } else if brush_world_aabb(brushes[i], 0.0).intersects(ebox) {
+            return true
+        }
+    }
+    false
+}
+
+/// Authentic Quake `SV_PushMove` (`Quake/sv_phys.c:433-575`):
+/// Moves brush `idx` by `delta`, carrying riding entities and pushing intersecting player/monsters.
+/// If any pushed solid entity is crushed into world/another brush, reverts brush & moved entities,
+/// applies crush damage, and returns `false` so the caller can reverse direction (`plat_crush`/`door_blocked`).
+priv fn push_move_brush(bsp: BspMap, mut game: GameState, idx: u64, delta: Vec3) -> bool {
+    if delta.len_sq() <= 0.0000001 {
+        return true
+    }
+    let old_origin = game.brushes[idx].origin
+    let new_origin = old_origin.add(delta)
+    let is_solid_brush = game.brushes[idx].solid
+    let old_top_z = game.brushes[idx].maxs.z + old_origin.z
+    let old_ride_box = brush_pos_aabb_xy_z(game.brushes[idx], old_origin, 4.0, 2.0, 10.0)
+    let new_box = brush_pos_aabb_xy_z(game.brushes[idx], new_origin, 0.0, 0.0, 0.0)
+
+    // Move brush to candidate position
+    game.brushes[idx].origin = new_origin
+
+    let player_moved = false
+    let player_old_org = game.player.origin
+    let moved_mon_idxs: Vec<u64> = []
+    let moved_mon_orgs: Vec<Vec3> = []
+    let crush_dmg = if game.brushes[idx].dmg > 0.0 { game.brushes[idx].dmg.to_i32() } else { 2 }
+
+    // 1. Check player (riding or intersected)
+    if game.player.alive {
+        let pbox = player_aabb(game.player)
+        let p_mins = vec3(-PLAYER_HALF_XY, -PLAYER_HALF_XY, PLAYER_MIN_Z)
+        let p_maxs = vec3(PLAYER_HALF_XY, PLAYER_HALF_XY, PLAYER_MAX_Z)
+        let riding = (game.player.ground_brush_idx == idx.to_i32() || pbox.intersects(old_ride_box)) &&
+            game.player.origin.z + PLAYER_MIN_Z >= old_top_z - 10.0
+        let hit_new = pbox.intersects(new_box) && (if !is_solid_brush { true } else {
+            if game.brushes[idx].model_idx > 0 && game.brushes[idx].model_idx < bsp.models.len() {
+                let btr = bsp.trace_hull_model(game.brushes[idx].model_idx, 1, new_origin, game.player.origin, game.player.origin)
+                btr.allsolid || btr.startsolid
+            } else {
+                true
+            }
+        })
+        if riding || hit_new {
+            let cand_p = game.player.origin.add(delta)
+            // Temporarily test without crushing into ceiling/floor/walls
+            let blocked = is_solid_brush && test_entity_in_solid(bsp, game.brushes, 1, cand_p, p_mins, p_maxs)
+            if blocked && !riding {
+                // Revert brush & deal crush damage
+                game.brushes[idx].origin = old_origin
+                if game.brushes[idx].msg_cooldown <= 0.0 {
+                    game.brushes[idx].msg_cooldown = 0.5
+                    damage_player(mut game, crush_dmg)
+                }
+                return false
+            } else if !blocked {
+                game.player.origin = cand_p
+                player_moved = true
+            } else {
+                // Riding up into a ceiling -> block & crush!
+                game.brushes[idx].origin = old_origin
+                if game.brushes[idx].msg_cooldown <= 0.0 {
+                    game.brushes[idx].msg_cooldown = 0.5
+                    damage_player(mut game, crush_dmg)
+                }
+                return false
+            }
+        }
+    }
+
+    // 2. Check all active monsters (riding or intersected)
+    for m_i in 0..game.monsters.len() {
+        if !game.monsters[m_i].active || !game.monsters[m_i].solid || game.monsters[m_i].hp <= 0 {
+            continue
+        }
+        let m_org = game.monsters[m_i].origin
+        let mk = game.monsters[m_i].kind
+        let m_hull = monster_hull_idx(mk)
+        let (m_mins, m_maxs) = monster_box_bounds(mk)
+        let mbox = monster_aabb(game.monsters[m_i])
+        let riding = (game.monsters[m_i].ground_brush_idx == idx.to_i32() || mbox.intersects(old_ride_box)) &&
+            m_org.z + m_mins.z >= old_top_z - 10.0
+        let hit_new = mbox.intersects(new_box) && (if !is_solid_brush { true } else {
+            if game.brushes[idx].model_idx > 0 && game.brushes[idx].model_idx < bsp.models.len() {
+                let btr = bsp.trace_hull_model(game.brushes[idx].model_idx, m_hull, new_origin, m_org, m_org)
+                btr.allsolid || btr.startsolid
+            } else {
+                true
+            }
+        })
+        if riding || hit_new {
+            let cand_m = m_org.add(delta)
+            let blocked = is_solid_brush && test_entity_in_solid(bsp, game.brushes, m_hull, cand_m, m_mins, m_maxs)
+            if blocked {
+                // Revert brush + player + all previously moved monsters
+                game.brushes[idx].origin = old_origin
+                if player_moved {
+                    game.player.origin = player_old_org
+                }
+                for k_i in 0..moved_mon_idxs.len() {
+                    game.monsters[moved_mon_idxs[k_i]].origin = moved_mon_orgs[k_i]
+                }
+                if game.brushes[idx].msg_cooldown <= 0.0 {
+                    game.brushes[idx].msg_cooldown = 0.5
+                    damage_monster_by(mut game, m_i, crush_dmg, vec3_zero(), false, -1)
+                }
+                return false
+            }
+            moved_mon_idxs.push(m_i)
+            moved_mon_orgs.push(m_org)
+            game.monsters[m_i].origin = cand_m
+        }
+    }
+
+    true
+}
+
+/// Authentic QuakeC `spawn_tdeath`: telefrags any overlapping creature at teleport destination.
+priv fn telefrag_at(mut game: GameState, dest_pos: Vec3, mover_is_player: bool, mover_mon_idx: i64) -> () {
+    let dest_box = aabb(
+        vec3(dest_pos.x - 20.0, dest_pos.y - 20.0, dest_pos.z - 26.0),
+        vec3(dest_pos.x + 20.0, dest_pos.y + 20.0, dest_pos.z + 42.0)
+    )
+    // Telefrag any monsters overlapping destination
+    for j in 0..game.monsters.len() {
+        if j.to_i64() == mover_mon_idx {
+            continue
+        }
+        if !game.monsters[j].active || game.monsters[j].hp <= 0 {
+            continue
+        }
+        if monster_aabb(game.monsters[j]).intersects(dest_box) {
+            // Instant telefrag death (50000 dmg, bypasses boss immunity only if non-boss; kills zombies too)
+            game.monsters[j].hp = 0
+            game.monsters[j].state = AI_DEAD
+            game.monsters[j].solid = false
+            game.monsters[j].shootable = false
+            game.monsters[j].active = false
+            game.kills += 1
+            game.sfx.push(SFX_GIB, 240, 0)
+            spawn_effect(mut game, FX_BLOOD, game.monsters[j].origin, vec3_zero(), 0.5, 28.0)
+            fire_monster_death_targets(mut game, j)
+        }
+    }
+    // If a monster teleports onto the player: kill player unless Pentagram invulnerability kills the monster!
+    if !mover_is_player && game.player.alive && player_aabb(game.player).intersects(dest_box) {
+        if game.player.invuln_timer > 0.0 && mover_mon_idx >= 0 && mover_mon_idx.to_u64() < game.monsters.len() {
+            let mi = mover_mon_idx.to_u64()
+            game.monsters[mi].hp = 0
+            game.monsters[mi].state = AI_DEAD
+            game.monsters[mi].solid = false
+            game.monsters[mi].shootable = false
+            game.monsters[mi].active = false
+            game.kills += 1
+            game.sfx.push(SFX_GIB, 240, 0)
+            fire_monster_death_targets(mut game, mi)
+        } else {
+            damage_player(mut game, 50000)
+        }
+    }
+}
+
+priv fn step_brushes_and_triggers(bsp: BspMap, mut game: GameState, inp: PlayerInput, dt: f64) -> () {
     step_delayed_triggers(mut game, dt)
 
     let pbox = player_aabb(game.player)
@@ -3252,52 +4352,62 @@ priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64
         let k = game.brushes[i].kind
 
         if k == BRUSH_DOOR {
-            // Quake 1 spawn_field: closed doorway expanded by 60 XY, 8 Z (plus 48 pad on BTN_USE)
+            // Quake 1 spawn_field: closed doorway expanded by 60 XY, 8 Z; keyed doors require close physical touch (pad=4)!
             let field_box = brush_pos_aabb_xy_z(game.brushes[i], game.brushes[i].pos1, 60.0, 8.0, 8.0)
-            let close_box = brush_world_aabb(game.brushes[i], if use_pressed { 48.0 } else { 20.0 })
+            let touch_box = brush_world_aabb(game.brushes[i], 4.0)
+            let close_box = brush_world_aabb(game.brushes[i], if use_pressed { 32.0 } else { 12.0 })
             let in_field = game.player.alive && pbox.intersects(field_box)
+            let is_touch = game.player.alive && pbox.intersects(touch_box)
             let is_close = game.player.alive && pbox.intersects(close_box)
 
-            if in_field || is_close {
-                let sf = game.brushes[i].spawnflags
-                let need_silver = (sf & DOOR_SILVER_KEY) != 0
-                let need_gold = (sf & DOOR_GOLD_KEY) != 0
-                let has_tn = !game.brushes[i].targetname.is_empty()
-                let is_shoot = game.brushes[i].health > 0.0
+            let sf = game.brushes[i].spawnflags
+            let need_silver = (sf & DOOR_SILVER_KEY) != 0
+            let need_gold = (sf & DOOR_GOLD_KEY) != 0
+            let has_tn = !game.brushes[i].targetname.is_empty()
+            let is_shoot = game.brushes[i].health > 0.0
 
+            if in_field || is_close {
                 if need_silver {
-                    if (game.player.items_mask & ITEM_KEY_SILVER) != 0 {
-                        unlock_door_group(mut game, i, DOOR_SILVER_KEY)
-                        game.sfx.push(SFX_KEY_PICKUP, 225, 0)
-                        set_message(mut game, "You unlocked the Silver Key door")
-                        open_door_group(mut game, i, 0)
-                    } else if is_close && game.brushes[i].msg_cooldown <= 0.0 {
-                        game.brushes[i].msg_cooldown = 2.0
-                        game.sfx.push(SFX_DOOR_LOCKED, 210, 0)
-                        set_message(mut game, "You need the silver key")
+                    // Authentic doors.qc door_touch: keyed doors require physical contact (touch_box, NOT 60u field_box!)
+                    if is_touch || is_close {
+                        if (game.player.items_mask & ITEM_KEY_SILVER) != 0 {
+                            unlock_door_group(mut game, i, DOOR_SILVER_KEY)
+                            game.sfx.push(SFX_KEY_PICKUP, 225, 0)
+                            let kn = key_name_for_worldtype(game.worldtype, false)
+                            set_message(mut game, "You unlocked the $kn door")
+                            open_door_group(mut game, i, 0)
+                        } else if game.brushes[i].msg_cooldown <= 0.0 {
+                            game.brushes[i].msg_cooldown = 2.0
+                            game.sfx.push(SFX_DOOR_LOCKED, 210, 0)
+                            let kn = key_name_for_worldtype(game.worldtype, false)
+                            set_message(mut game, "You need the $kn")
+                        }
                     }
                 } else if need_gold {
-                    if (game.player.items_mask & ITEM_KEY_GOLD) != 0 {
-                        unlock_door_group(mut game, i, DOOR_GOLD_KEY)
-                        game.sfx.push(SFX_KEY_PICKUP, 225, 0)
-                        set_message(mut game, "You unlocked the Gold Key door")
-                        open_door_group(mut game, i, 0)
-                    } else if is_close && game.brushes[i].msg_cooldown <= 0.0 {
-                        game.brushes[i].msg_cooldown = 2.0
-                        game.sfx.push(SFX_DOOR_LOCKED, 210, 0)
-                        set_message(mut game, "You need the gold key")
+                    if is_touch || is_close {
+                        if (game.player.items_mask & ITEM_KEY_GOLD) != 0 {
+                            unlock_door_group(mut game, i, DOOR_GOLD_KEY)
+                            game.sfx.push(SFX_KEY_PICKUP, 225, 0)
+                            let kn = key_name_for_worldtype(game.worldtype, true)
+                            set_message(mut game, "You unlocked the $kn door")
+                            open_door_group(mut game, i, 0)
+                        } else if game.brushes[i].msg_cooldown <= 0.0 {
+                            game.brushes[i].msg_cooldown = 2.0
+                            game.sfx.push(SFX_DOOR_LOCKED, 210, 0)
+                            let kn = key_name_for_worldtype(game.worldtype, true)
+                            set_message(mut game, "You need the $kn")
+                        }
                     }
                 } else if has_tn {
                     if is_close && !game.brushes[i].message.is_empty() && game.brushes[i].msg_cooldown <= 0.0 {
                         game.brushes[i].msg_cooldown = 2.5
                         let msg = game.brushes[i].message.clone()
                         set_message(mut game, msg)
+                        game.sfx.push(SFX_TALK, 190, 0)
                     }
                 } else if is_shoot {
-                    if use_pressed && is_close {
-                        game.player.use_cooldown = 0.35
-                        open_door_group(mut game, i, 0)
-                    } else if is_close && !game.brushes[i].message.is_empty() && game.brushes[i].msg_cooldown <= 0.0 {
+                    // Authentic Quake 1: BTN_USE NEVER bypasses health > 0 shoot-only doors!
+                    if is_close && !game.brushes[i].message.is_empty() && game.brushes[i].msg_cooldown <= 0.0 {
                         game.brushes[i].msg_cooldown = 2.5
                         let msg = game.brushes[i].message.clone()
                         set_message(mut game, msg)
@@ -3310,12 +4420,29 @@ priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64
                 }
             }
 
+            // Authentic QuakeC doors.qc door_trigger_touch: unkeyed, untargeted, non-shoot doors open for living monsters too!
+            if !need_silver && !need_gold && !has_tn && !is_shoot && (game.brushes[i].state == STATE_BOTTOM || game.brushes[i].state == STATE_DOWN) {
+                for mi in 0..game.monsters.len() {
+                    if !game.monsters[mi].active || game.monsters[mi].hp <= 0 || game.monsters[mi].state == AI_IDLE || game.monsters[mi].state == AI_DEAD {
+                        continue
+                    }
+                    if monster_aabb(game.monsters[mi]).intersects(field_box) {
+                        open_door_group(mut game, i, 0)
+                        break
+                    }
+                }
+            }
+
             if game.brushes[i].state == STATE_UP {
                 let (next_o, done) = move_vec_toward(game.brushes[i].origin, game.brushes[i].pos2, game.brushes[i].speed * dt)
-                game.brushes[i].origin = next_o
-                if done {
-                    game.brushes[i].state = STATE_TOP
-                    game.brushes[i].timer = game.brushes[i].wait
+                let delta = next_o.sub(game.brushes[i].origin)
+                if push_move_brush(bsp, mut game, i, delta) {
+                    if done {
+                        game.brushes[i].state = STATE_TOP
+                        game.brushes[i].timer = game.brushes[i].wait
+                    }
+                } else if game.brushes[i].wait >= 0.0 {
+                    game.brushes[i].state = STATE_DOWN
                 }
             } else if game.brushes[i].state == STATE_TOP {
                 let is_toggle = (game.brushes[i].spawnflags & DOOR_TOGGLE) != 0
@@ -3329,43 +4456,40 @@ priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64
                 }
             } else if game.brushes[i].state == STATE_DOWN {
                 let (next_o, done) = move_vec_toward(game.brushes[i].origin, game.brushes[i].pos1, game.brushes[i].speed * dt)
-                // Door blocked safety: reverse direction instead of trapping player inside closing door!
+                let delta = next_o.sub(game.brushes[i].origin)
                 let next_box = brush_pos_aabb_xy_z(game.brushes[i], next_o, 0.0, 0.0, 0.0)
-                if game.player.alive && pbox.intersects(next_box) {
+                if !game.brushes[i].solid && game.player.alive && pbox.intersects(next_box) {
                     if game.brushes[i].dmg > 0.0 && game.brushes[i].msg_cooldown <= 0.0 {
                         game.brushes[i].msg_cooldown = 0.5
                         damage_player(mut game, game.brushes[i].dmg.to_i32())
                     }
                     open_door_group(mut game, i, 0)
-                } else {
-                    game.brushes[i].origin = next_o
+                } else if push_move_brush(bsp, mut game, i, delta) {
                     if done {
                         game.brushes[i].state = STATE_BOTTOM
                     }
+                } else {
+                    open_door_group(mut game, i, 0)
                 }
             }
         } else if k == BRUSH_DOOR_SECRET {
-            let is_close = game.player.alive && pbox.intersects(brush_world_aabb(game.brushes[i], if use_pressed { 48.0 } else { 18.0 }))
-            if is_close {
-                if use_pressed && game.brushes[i].health > 0.0 {
-                    game.player.use_cooldown = 0.35
-                    open_secret_door(mut game, i, 0)
-                } else if !game.brushes[i].message.is_empty() && game.brushes[i].msg_cooldown <= 0.0 {
-                    game.brushes[i].msg_cooldown = 2.5
-                    let msg = game.brushes[i].message.clone()
-                    set_message(mut game, msg)
-                }
+            let is_close = game.player.alive && pbox.intersects(brush_world_aabb(game.brushes[i], 12.0))
+            if is_close && !game.brushes[i].message.is_empty() && game.brushes[i].msg_cooldown <= 0.0 {
+                // Authentic Quake 1: BTN_USE NEVER bypasses health > 0 shoot-only secret doors!
+                game.brushes[i].msg_cooldown = 2.5
+                let msg = game.brushes[i].message.clone()
+                set_message(mut game, msg)
             }
             if game.brushes[i].state == STATE_SECRET_S1 {
                 let (next_o, done) = move_vec_toward(game.brushes[i].origin, game.brushes[i].pos_mid, game.brushes[i].speed * dt)
-                game.brushes[i].origin = next_o
-                if done {
+                let delta = next_o.sub(game.brushes[i].origin)
+                if push_move_brush(bsp, mut game, i, delta) && done {
                     game.brushes[i].state = STATE_UP
                 }
             } else if game.brushes[i].state == STATE_UP {
                 let (next_o, done) = move_vec_toward(game.brushes[i].origin, game.brushes[i].pos2, game.brushes[i].speed * dt)
-                game.brushes[i].origin = next_o
-                if done {
+                let delta = next_o.sub(game.brushes[i].origin)
+                if push_move_brush(bsp, mut game, i, delta) && done {
                     game.brushes[i].state = STATE_TOP
                     game.brushes[i].timer = game.brushes[i].wait
                 }
@@ -3380,25 +4504,23 @@ priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64
                 }
             } else if game.brushes[i].state == STATE_SECRET_RET1 {
                 let (next_o, done) = move_vec_toward(game.brushes[i].origin, game.brushes[i].pos_mid, game.brushes[i].speed * dt)
-                let next_box = brush_pos_aabb_xy_z(game.brushes[i], next_o, 0.0, 0.0, 0.0)
-                if game.player.alive && pbox.intersects(next_box) {
-                    game.brushes[i].state = STATE_UP
-                } else {
-                    game.brushes[i].origin = next_o
+                let delta = next_o.sub(game.brushes[i].origin)
+                if push_move_brush(bsp, mut game, i, delta) {
                     if done {
                         game.brushes[i].state = STATE_DOWN
                     }
+                } else {
+                    game.brushes[i].state = STATE_UP
                 }
             } else if game.brushes[i].state == STATE_DOWN {
                 let (next_o, done) = move_vec_toward(game.brushes[i].origin, game.brushes[i].pos1, game.brushes[i].speed * dt)
-                let next_box = brush_pos_aabb_xy_z(game.brushes[i], next_o, 0.0, 0.0, 0.0)
-                if game.player.alive && pbox.intersects(next_box) {
-                    game.brushes[i].state = STATE_SECRET_S1
-                } else {
-                    game.brushes[i].origin = next_o
+                let delta = next_o.sub(game.brushes[i].origin)
+                if push_move_brush(bsp, mut game, i, delta) {
                     if done {
                         game.brushes[i].state = STATE_BOTTOM
                     }
+                } else {
+                    game.brushes[i].state = STATE_SECRET_S1
                 }
             }
         } else if k == BRUSH_PLAT {
@@ -3414,13 +4536,17 @@ priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64
                 let c = brush_world_aabb(game.brushes[i], 0.0).center()
                 game.sfx.push_3d(SFX_PLAT, c, game.player.origin, basis.right, 220)
             }
-            let old_o = game.brushes[i].origin
             if game.brushes[i].state == STATE_UP {
                 let (next_o, done) = move_vec_toward(game.brushes[i].origin, game.brushes[i].pos2, game.brushes[i].speed * dt)
-                game.brushes[i].origin = next_o
-                if done {
-                    game.brushes[i].state = STATE_TOP
-                    game.brushes[i].timer = game.brushes[i].wait
+                let delta = next_o.sub(game.brushes[i].origin)
+                if push_move_brush(bsp, mut game, i, delta) {
+                    if done {
+                        game.brushes[i].state = STATE_TOP
+                        game.brushes[i].timer = game.brushes[i].wait
+                    }
+                } else {
+                    // Authentic plats.qc plat_crush: reverse direction on block!
+                    game.brushes[i].state = STATE_DOWN
                 }
             } else if game.brushes[i].state == STATE_TOP {
                 // Targeted plat with timer < 0 stays parked at top until triggered
@@ -3438,33 +4564,38 @@ priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64
                 }
             } else if game.brushes[i].state == STATE_DOWN {
                 let (next_o, done) = move_vec_toward(game.brushes[i].origin, game.brushes[i].pos1, game.brushes[i].speed * dt)
-                game.brushes[i].origin = next_o
-                if done {
-                    game.brushes[i].state = STATE_BOTTOM
-                }
-            }
-            // Carry player smoothly when standing on this platform
-            let delta = game.brushes[i].origin.sub(old_o)
-            if delta.len_sq() > 0.000001 && (game.player.ground_brush_idx == i.to_i32() || near) {
-                if game.player.origin.z + PLAYER_MIN_Z >= game.brushes[i].maxs.z + old_o.z - 10.0 {
-                    game.player.origin = game.player.origin.add(delta)
+                let delta = next_o.sub(game.brushes[i].origin)
+                if push_move_brush(bsp, mut game, i, delta) {
+                    if done {
+                        game.brushes[i].state = STATE_BOTTOM
+                    }
+                } else {
+                    // Authentic plats.qc plat_crush: descending plat blocked by player/monster underneath reverses UP!
+                    game.brushes[i].state = STATE_UP
+                    let c = brush_world_aabb(game.brushes[i], 0.0).center()
+                    game.sfx.push_3d(SFX_PLAT, c, game.player.origin, basis.right, 220)
                 }
             }
         } else if k == BRUSH_TRAIN {
-            let old_o = game.brushes[i].origin
             if game.brushes[i].state == STATE_UP {
                 if game.brushes[i].timer > 0.0 {
                     game.brushes[i].timer = max_f64(game.brushes[i].timer - dt, 0.0)
+                    if game.brushes[i].timer <= 0.0 {
+                        let c = brush_world_aabb(game.brushes[i], 0.0).center()
+                        game.sfx.push_3d(SFX_TRAIN_MOVE, c, game.player.origin, basis.right, 200)
+                    }
                 } else {
                     let pc_idx = find_path_corner(game.path_corners, game.brushes[i].train_target)
                     if pc_idx >= 0 {
                         let pc = pc_idx.to_u64()
                         let dst = game.path_corners[pc].origin.sub(game.brushes[i].mins)
                         let (next_o, done) = move_vec_toward(game.brushes[i].origin, dst, game.brushes[i].speed * dt)
-                        game.brushes[i].origin = next_o
-                        if done {
+                        let delta = next_o.sub(game.brushes[i].origin)
+                        if push_move_brush(bsp, mut game, i, delta) && done {
                             game.brushes[i].train_target = game.path_corners[pc].target.clone()
                             let pc_w = game.path_corners[pc].wait
+                            let c = brush_world_aabb(game.brushes[i], 0.0).center()
+                            game.sfx.push_3d(SFX_TRAIN_STOP, c, game.player.origin, basis.right, 200)
                             if pc_w < 0.0 {
                                 game.brushes[i].state = STATE_TOP
                             } else {
@@ -3476,24 +4607,11 @@ priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64
                     }
                 }
             }
-            let delta = game.brushes[i].origin.sub(old_o)
-            if delta.len_sq() > 0.000001 {
-                let on_train = game.player.ground_brush_idx == i.to_i32() ||
-                    pbox.intersects(brush_pos_aabb_xy_z(game.brushes[i], old_o, 6.0, 2.0, 12.0))
-                if on_train && game.player.origin.z + PLAYER_MIN_Z >= game.brushes[i].maxs.z + old_o.z - 10.0 {
-                    game.player.origin = game.player.origin.add(delta)
-                }
-            }
         } else if k == BRUSH_BUTTON {
+            // Authentic Quake 1 buttons.qc: touch pad=4.0; BTN_USE NEVER bypasses health > 0 shoot-only buttons!
             let is_shoot_only = game.brushes[i].health > 0.0
-            let pad = if use_pressed { 48.0 } else { 16.0 }
-            if game.player.alive && pbox.intersects(brush_world_aabb(game.brushes[i], pad)) {
-                if !is_shoot_only || use_pressed {
-                    activate_button(mut game, i)
-                    if use_pressed {
-                        game.player.use_cooldown = 0.35
-                    }
-                }
+            if !is_shoot_only && game.player.alive && pbox.intersects(brush_world_aabb(game.brushes[i], 4.0)) {
+                activate_button(mut game, i)
             }
             if game.brushes[i].state == STATE_UP {
                 let (next_o, done) = move_vec_toward(game.brushes[i].origin, game.brushes[i].pos2, game.brushes[i].speed * dt)
@@ -3514,14 +4632,22 @@ priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64
                 game.brushes[i].origin = next_o
                 if done {
                     game.brushes[i].state = STATE_BOTTOM
+                    game.brushes[i].frame = 0
                 }
             }
         } else if k == BRUSH_TELEPORT {
-            if game.player.alive && pbox.intersects(brush_world_aabb(game.brushes[i], 2.0)) {
-                let tgt = game.brushes[i].target.clone()
+            let tele_box = brush_world_aabb(game.brushes[i], 2.0)
+            let is_player_only = (game.brushes[i].spawnflags & TELEPORT_PLAYER_ONLY) != 0
+            let is_silent = (game.brushes[i].spawnflags & TELEPORT_SILENT) != 0
+            let tgt = game.brushes[i].target.clone()
+
+            // 1. Player teleportation
+            if game.player.alive && pbox.intersects(tele_box) {
                 for d in game.tele_dests {
                     if d.targetname == tgt {
+                        let old_pos = game.player.origin
                         let dest_pos = vec3(d.origin.x, d.origin.y, d.origin.z + 27.0)
+                        telefrag_at(mut game, dest_pos, true, -1)
                         game.player.origin = dest_pos
                         game.player.prev_origin = dest_pos
                         game.player.prev_cam_z = dest_pos.z + game.player.view_offset
@@ -3530,12 +4656,60 @@ priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64
                         game.player.pitch = 0.0
                         let fwd = vec3(det_cos(d.yaw), det_sin(d.yaw), 0.0)
                         game.player.vel = fwd.scale(300.0)
+                        game.player.teleport_timer = 0.7
                         game.player.on_ground = false
                         game.player.ground_brush_idx = -1
                         game.player.pickup_flash = 0.65
-                        game.sfx.push(SFX_TELEPORT, 245, 0)
+                        if !is_silent {
+                            game.sfx.push(SFX_TELEPORT, 245, 0)
+                        }
+                        spawn_effect(mut game, FX_TELEPORT, old_pos, vec3_zero(), 0.45, 34.0)
                         spawn_effect(mut game, FX_TELEPORT, dest_pos.add_scaled(fwd, 32.0), vec3_zero(), 0.45, 34.0)
                         break
+                    }
+                }
+            }
+
+            // 2. Authentic QuakeC triggers.qc teleport_touch: teleport living monsters unless PLAYER_ONLY(1)!
+            if !is_player_only {
+                for mi in 0..game.monsters.len() {
+                    if !game.monsters[mi].active || !game.monsters[mi].solid || game.monsters[mi].hp <= 0 {
+                        continue
+                    }
+                    if monster_aabb(game.monsters[mi]).intersects(tele_box) {
+                        for d in game.tele_dests {
+                            if d.targetname == tgt {
+                                let old_mpos = game.monsters[mi].origin
+                                let dest_pos = vec3(d.origin.x, d.origin.y, d.origin.z + 27.0)
+                                let mk = game.monsters[mi].kind
+                                let settled = if mk == MON_WIZARD || mk == MON_FISH {
+                                    dest_pos
+                                } else {
+                                    drop_to_floor_brushes(bsp, game.brushes, dest_pos, monster_hull_idx(mk))
+                                }
+                                telefrag_at(mut game, settled, false, mi.to_i64())
+                                if game.monsters[mi].active && game.monsters[mi].hp > 0 {
+                                    game.monsters[mi].origin = settled
+                                    game.monsters[mi].prev_origin = settled
+                                    game.monsters[mi].has_prev_origin = false
+                                    game.monsters[mi].yaw = d.yaw
+                                    game.monsters[mi].ideal_yaw = d.yaw
+                                    game.monsters[mi].enemy_idx = -1
+                                    if game.monsters[mi].state == AI_IDLE || game.monsters[mi].state == AI_WALK {
+                                        let (r0, r1) = monster_run_range(mk)
+                                        game.monsters[mi].state = AI_CHASE
+                                        set_monster_anim(mut game.monsters[mi], r0, r1, true)
+                                    }
+                                    if !is_silent {
+                                        game.sfx.push_3d(SFX_TELEPORT, settled, game.player.origin, basis.right, 235)
+                                    }
+                                    let fwd = vec3(det_cos(d.yaw), det_sin(d.yaw), 0.0)
+                                    spawn_effect(mut game, FX_TELEPORT, old_mpos, vec3_zero(), 0.45, 34.0)
+                                    spawn_effect(mut game, FX_TELEPORT, settled.add_scaled(fwd, 32.0), vec3_zero(), 0.45, 34.0)
+                                }
+                                break
+                            }
+                        }
                     }
                 }
             }
@@ -3543,7 +4717,37 @@ priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64
             if game.player.alive && pbox.intersects(brush_world_aabb(game.brushes[i], 2.0)) {
                 let mname = game.brushes[i].map_name.clone()
                 if !mname.is_empty() {
-                    game.next_map = mname
+                    let no_intermission = (game.brushes[i].spawnflags & 1) != 0
+                    if !no_intermission && !game.intermission_cams.is_empty() {
+                        game.intermission = true
+                        game.intermission_timer = 0.0
+                        game.intermission_map = mname
+                        game.intermission_cam = game.intermission_cams[0]
+                    } else {
+                        game.next_map = mname
+                    }
+                }
+            }
+        } else if k == BRUSH_MONSTERJUMP {
+            let jbox = brush_world_aabb(game.brushes[i], 2.0)
+            let jdir = game.brushes[i].push_dir
+            let jspd = game.brushes[i].speed
+            let jh = game.brushes[i].dmg
+            for mi in 0..game.monsters.len() {
+                if !game.monsters[mi].active || game.monsters[mi].hp <= 0 {
+                    continue
+                }
+                let mk = game.monsters[mi].kind
+                if mk == MON_WIZARD || mk == MON_FISH || mk == MON_BOSS {
+                    continue
+                }
+                if monster_aabb(game.monsters[mi]).intersects(jbox) {
+                    if !game.monsters[mi].airborne {
+                        game.monsters[mi].vel = vec3(jdir.x * jspd, jdir.y * jspd, jh)
+                        game.monsters[mi].airborne = true
+                    } else {
+                        game.monsters[mi].vel = vec3(jdir.x * jspd, jdir.y * jspd, game.monsters[mi].vel.z)
+                    }
                 }
             }
         } else if k == BRUSH_TRIGGER {
@@ -3599,6 +4803,10 @@ priv fn step_brushes_and_triggers(mut game: GameState, inp: PlayerInput, dt: f64
                 game.player.vel = game.brushes[i].push_dir.scale(game.brushes[i].speed * 0.5)
                 game.player.on_ground = false
                 game.player.ground_brush_idx = -1
+                if game.player.fly_sound_cd <= 0.0 {
+                    game.player.fly_sound_cd = 1.5
+                    game.sfx.push(SFX_WINDFLY, 210, 0)
+                }
                 if (game.brushes[i].spawnflags & 1) != 0 {
                     game.brushes[i].active = false
                 }
@@ -3683,25 +4891,41 @@ priv fn step_pickups(mut game: GameState) -> () {
             }
         } else if it_kind == PICKUP_SHELLS {
             if game.player.shells < 100 {
+                let was_empty = !weapon_has_ammo(game.player, game.player.weapon.current) || game.player.weapon.current == WPN_AXE
                 game.player.shells = if game.player.shells + it_amt > 100 { 100 } else { game.player.shells + it_amt }
+                if was_empty {
+                    game.player.weapon.current = pick_best_weapon(game.player)
+                }
                 picked = true
                 msg = "Picked up shells"
             }
         } else if it_kind == PICKUP_SPIKES {
             if game.player.nails < 200 {
+                let was_empty = !weapon_has_ammo(game.player, game.player.weapon.current) || game.player.weapon.current == WPN_AXE
                 game.player.nails = if game.player.nails + it_amt > 200 { 200 } else { game.player.nails + it_amt }
+                if was_empty {
+                    game.player.weapon.current = pick_best_weapon(game.player)
+                }
                 picked = true
                 msg = "Picked up nails"
             }
         } else if it_kind == PICKUP_ROCKETS {
             if game.player.rockets < 100 {
+                let was_empty = !weapon_has_ammo(game.player, game.player.weapon.current) || game.player.weapon.current == WPN_AXE
                 game.player.rockets = if game.player.rockets + it_amt > 100 { 100 } else { game.player.rockets + it_amt }
+                if was_empty {
+                    game.player.weapon.current = pick_best_weapon(game.player)
+                }
                 picked = true
                 msg = "Picked up rockets"
             }
         } else if it_kind == PICKUP_CELLS {
             if game.player.cells < 100 {
+                let was_empty = !weapon_has_ammo(game.player, game.player.weapon.current) || game.player.weapon.current == WPN_AXE
                 game.player.cells = if game.player.cells + it_amt > 100 { 100 } else { game.player.cells + it_amt }
+                if was_empty {
+                    game.player.weapon.current = pick_best_weapon(game.player)
+                }
                 picked = true
                 msg = "Picked up cells"
             }
@@ -3710,7 +4934,7 @@ priv fn step_pickups(mut game: GameState) -> () {
             if !had || game.player.shells < 100 {
                 game.player.owned_weapons = game.player.owned_weapons | (1 << 3)
                 game.player.shells = if game.player.shells + it_amt > 100 { 100 } else { game.player.shells + it_amt }
-                if !had {
+                if weapon_rank(WPN_SUPER_SHOTGUN) < weapon_rank(game.player.weapon.current) || !weapon_has_ammo(game.player, game.player.weapon.current) {
                     game.player.weapon.current = WPN_SUPER_SHOTGUN
                     game.player.weapon.anim_frame = 0
                     game.player.weapon.anim_timer = 0.0
@@ -3723,7 +4947,7 @@ priv fn step_pickups(mut game: GameState) -> () {
             if !had || game.player.nails < 200 {
                 game.player.owned_weapons = game.player.owned_weapons | (1 << 4)
                 game.player.nails = if game.player.nails + it_amt > 200 { 200 } else { game.player.nails + it_amt }
-                if !had {
+                if weapon_rank(WPN_NAILGUN) < weapon_rank(game.player.weapon.current) || !weapon_has_ammo(game.player, game.player.weapon.current) {
                     game.player.weapon.current = WPN_NAILGUN
                     game.player.weapon.anim_frame = 0
                     game.player.weapon.anim_timer = 0.0
@@ -3736,7 +4960,7 @@ priv fn step_pickups(mut game: GameState) -> () {
             if !had || game.player.nails < 200 {
                 game.player.owned_weapons = game.player.owned_weapons | (1 << 5)
                 game.player.nails = if game.player.nails + it_amt > 200 { 200 } else { game.player.nails + it_amt }
-                if !had {
+                if weapon_rank(WPN_SUPER_NAILGUN) < weapon_rank(game.player.weapon.current) || !weapon_has_ammo(game.player, game.player.weapon.current) {
                     game.player.weapon.current = WPN_SUPER_NAILGUN
                     game.player.weapon.anim_frame = 0
                     game.player.weapon.anim_timer = 0.0
@@ -3749,7 +4973,7 @@ priv fn step_pickups(mut game: GameState) -> () {
             if !had || game.player.rockets < 100 {
                 game.player.owned_weapons = game.player.owned_weapons | (1 << 6)
                 game.player.rockets = if game.player.rockets + it_amt > 100 { 100 } else { game.player.rockets + it_amt }
-                if !had {
+                if weapon_rank(WPN_GRENADE_LAUNCHER) < weapon_rank(game.player.weapon.current) || !weapon_has_ammo(game.player, game.player.weapon.current) {
                     game.player.weapon.current = WPN_GRENADE_LAUNCHER
                     game.player.weapon.anim_frame = 0
                     game.player.weapon.anim_timer = 0.0
@@ -3762,7 +4986,7 @@ priv fn step_pickups(mut game: GameState) -> () {
             if !had || game.player.rockets < 100 {
                 game.player.owned_weapons = game.player.owned_weapons | (1 << 7)
                 game.player.rockets = if game.player.rockets + it_amt > 100 { 100 } else { game.player.rockets + it_amt }
-                if !had {
+                if weapon_rank(WPN_ROCKET_LAUNCHER) < weapon_rank(game.player.weapon.current) || !weapon_has_ammo(game.player, game.player.weapon.current) {
                     game.player.weapon.current = WPN_ROCKET_LAUNCHER
                     game.player.weapon.anim_frame = 0
                     game.player.weapon.anim_timer = 0.0
@@ -3775,7 +4999,7 @@ priv fn step_pickups(mut game: GameState) -> () {
             if !had || game.player.cells < 100 {
                 game.player.owned_weapons = game.player.owned_weapons | (1 << 8)
                 game.player.cells = if game.player.cells + it_amt > 100 { 100 } else { game.player.cells + it_amt }
-                if !had {
+                if weapon_rank(WPN_LIGHTNING) < weapon_rank(game.player.weapon.current) || !weapon_has_ammo(game.player, game.player.weapon.current) {
                     game.player.weapon.current = WPN_LIGHTNING
                     game.player.weapon.anim_frame = 0
                     game.player.weapon.anim_timer = 0.0
@@ -3982,7 +5206,7 @@ priv fn enter_monster_death(mut game: GameState, idx: u64) -> () {
     }
 }
 
-priv fn damage_monster_ex(mut game: GameState, idx: u64, raw_dmg: i32, knockback: Vec3, is_explosive: bool) -> () {
+priv fn damage_monster_by(mut game: GameState, idx: u64, raw_dmg: i32, knockback: Vec3, is_explosive: bool, attacker_mon: i32) -> () {
     if idx >= game.monsters.len() || raw_dmg <= 0 {
         return
     }
@@ -3990,6 +5214,10 @@ priv fn damage_monster_ex(mut game: GameState, idx: u64, raw_dmg: i32, knockback
         return
     }
     let m_kind = game.monsters[idx].kind
+    // Authentic QuakeC boss.qc: Chthon is immune to normal weapons; only event_lightning shocks damage him!
+    if m_kind == MON_BOSS {
+        return
+    }
     // Authentic Quake 1 combat.qc: Shambler takes 50% damage from rockets/grenades/explosions
     let dmg = if m_kind == MON_SHAMBLER && is_explosive {
         let half = raw_dmg / 2
@@ -4014,6 +5242,7 @@ priv fn damage_monster_ex(mut game: GameState, idx: u64, raw_dmg: i32, knockback
             game.kills += 1
             game.sfx.push_3d(SFX_ZOMBIE_GIB, m_origin, game.player.origin, basis.right, 240)
             spawn_effect(mut game, FX_BLOOD, vec3(m_origin.x, m_origin.y, m_origin.z + 12.0), vec3_zero(), 0.5, 28.0)
+            fire_monster_death_targets(mut game, idx)
             return
         }
         game.monsters[idx].hp -= dmg
@@ -4026,7 +5255,7 @@ priv fn damage_monster_ex(mut game: GameState, idx: u64, raw_dmg: i32, knockback
             game.monsters[idx].shootable = false
             set_monster_anim(mut game.monsters[idx], 162, 191, false)
             game.sfx.push_3d(SFX_ZOMBIE_PAIN, m_origin, game.player.origin, basis.right, 215)
-        } else if game.monsters[idx].state == AI_IDLE {
+        } else if game.monsters[idx].state == AI_IDLE || game.monsters[idx].state == AI_WALK {
             let (r0, r1) = monster_run_range(MON_ZOMBIE)
             game.monsters[idx].state = AI_CHASE
             set_monster_anim(mut game.monsters[idx], r0, r1, true)
@@ -4046,6 +5275,7 @@ priv fn damage_monster_ex(mut game: GameState, idx: u64, raw_dmg: i32, knockback
         game.monsters[idx].solid = false
         game.monsters[idx].shootable = false
         game.monsters[idx].leap_active = false
+        game.monsters[idx].airborne = false
         game.monsters[idx].muzzle_flash = 0.0
         game.kills += 1
         enter_monster_death(mut game, idx)
@@ -4082,8 +5312,22 @@ priv fn damage_monster_ex(mut game: GameState, idx: u64, raw_dmg: i32, knockback
                 })
             }
         }
+        // Authentic QuakeC combat.qc Killed: unconditionally fires SUB_UseTargets on monster death!
+        fire_monster_death_targets(mut game, idx)
     } else {
-        if game.monsters[idx].state == AI_IDLE {
+        // Authentic QuakeC combat.qc: monster infighting when hurt by another monster!
+        if attacker_mon >= 0 && attacker_mon.to_u64() < game.monsters.len() && attacker_mon != idx.to_i32() {
+            let atk_kind = game.monsters[attacker_mon.to_u64()].kind
+            if atk_kind != MON_BOSS && (atk_kind != m_kind || m_kind == MON_ARMY) {
+                game.monsters[idx].enemy_idx = attacker_mon
+                if game.monsters[idx].state == AI_IDLE || game.monsters[idx].state == AI_WALK {
+                    let (r0, r1) = monster_run_range(m_kind)
+                    game.monsters[idx].state = AI_CHASE
+                    set_monster_anim(mut game.monsters[idx], r0, r1, true)
+                }
+            }
+        }
+        if game.monsters[idx].state == AI_IDLE || game.monsters[idx].state == AI_WALK {
             let (r0, r1) = monster_run_range(m_kind)
             game.monsters[idx].state = AI_CHASE
             set_monster_anim(mut game.monsters[idx], r0, r1, true)
@@ -4093,6 +5337,10 @@ priv fn damage_monster_ex(mut game: GameState, idx: u64, raw_dmg: i32, knockback
             game.sfx.push_3d(monster_pain_sfx(m_kind), m_origin, game.player.origin, basis.right, 210)
         }
     }
+}
+
+priv fn damage_monster_ex(mut game: GameState, idx: u64, raw_dmg: i32, knockback: Vec3, is_explosive: bool) -> () {
+    damage_monster_by(mut game, idx, raw_dmg, knockback, is_explosive, -1)
 }
 
 pub fn damage_monster(mut game: GameState, idx: u64, dmg: i32, knockback: Vec3) -> () {
@@ -4226,23 +5474,27 @@ priv fn fire_hitscan_ex(
 }
 
 priv fn alert_nearby_monsters(bsp: BspMap, mut game: GameState, range: f64) -> () {
+    game.player.show_hostile = game.time + 1.0
     let r2 = range * range
     let basis = angles_to_basis(game.player.yaw, 0.0, 0.0)
     let eye_p = player_eye_pos(game.player)
     for i in 0..game.monsters.len() {
-        if !game.monsters[i].active || game.monsters[i].state != AI_IDLE || game.monsters[i].hp <= 0 {
+        let st = game.monsters[i].state
+        if !game.monsters[i].active || (st != AI_IDLE && st != AI_WALK) || game.monsters[i].hp <= 0 {
+            continue
+        }
+        // Authentic QuakeC ai.qc: SPAWNFLAG_AMBUSH (1) monsters NEVER wake on gunfire/sound propagation!
+        if (game.monsters[i].spawnflags & SPAWNFLAG_AMBUSH) != 0 {
             continue
         }
         let mk = game.monsters[i].kind
-        if mk == MON_ZOMBIE && (game.monsters[i].spawnflags & 1) != 0 {
-            continue
-        }
         let m_origin = game.monsters[i].origin
         if m_origin.dist_sq(game.player.origin) <= r2 {
             let eye_m = monster_eye_pos(game.monsters[i])
             if has_los(bsp, game.brushes, eye_m, eye_p) {
                 let (r0, r1) = monster_run_range(mk)
                 game.monsters[i].state = AI_CHASE
+                game.monsters[i].enemy_idx = -1
                 set_monster_anim(mut game.monsters[i], r0, r1, true)
                 game.sfx.push_3d(monster_sight_sfx(mk), m_origin, game.player.origin, basis.right, 200)
             }
@@ -4573,12 +5825,22 @@ priv fn step_weapons(bsp: BspMap, mut game: GameState, inp: PlayerInput, dt: f64
     game.player.weapon.muzzle_flash = 0.1
     game.player.weapon.kick_pitch = 0.015
     let beam_start = eye.add_scaled(basis.forward, 12.0).add_scaled(basis.up, -4.0)
-    let (_, _, hit_pt) = fire_hitscan_ex(bsp, mut game, eye, basis.forward, 600.0, 30 * quad_mult, 40.0, true)
+    // Authentic QuakeC weapons.qc LightningDamage: 3-ray wide beam (center + +/-16u right)
+    let (hit_c, hit_wall_c, hit_pt) = fire_hitscan_ex(bsp, mut game, eye, basis.forward, 600.0, 30 * quad_mult, 40.0, true)
+    if !hit_c || hit_wall_c {
+        let side_r = eye.add_scaled(basis.right, 16.0)
+        let (hit_r, hit_wall_r, _) = fire_hitscan_ex(bsp, mut game, side_r, basis.forward, 600.0, 30 * quad_mult, 40.0, false)
+        if !hit_r || hit_wall_r {
+            let side_l = eye.add_scaled(basis.right, -16.0)
+            let _ = fire_hitscan_ex(bsp, mut game, side_l, basis.forward, 600.0, 30 * quad_mult, 40.0, false)
+        }
+    }
     spawn_effect(mut game, FX_LIGHTNING, beam_start, hit_pt, 0.12, 8.0)
     alert_nearby_monsters(bsp, mut game, 1024.0)
 }
 
-/// Applies Quake radial splash damage and 3D knockback with world + solid brush `CanDamage` occlusion.
+/// Applies exact QuakeC `T_RadiusDamage` (`points = damage - 0.5 * dist`, `combat.qc:245-275`)
+/// and 3D knockback with world + solid brush `CanDamage` occlusion.
 priv fn explode_at_depth(bsp: BspMap, mut game: GameState, center: Vec3, max_dmg: i32, radius: f64, direct_mon: i64, depth: u32) -> () {
     let basis = angles_to_basis(game.player.yaw, 0.0, 0.0)
     game.sfx.push_3d(SFX_EXPLODE, center, game.player.origin, basis.right, 250)
@@ -4595,11 +5857,11 @@ priv fn explode_at_depth(bsp: BspMap, mut game: GameState, center: Vec3, max_dmg
         let m_pos = game.monsters[i].origin
         let diff = m_pos.sub(center)
         let dist = diff.len()
-        if dist < radius && can_damage(bsp, game.brushes, center, vec3(m_pos.x, m_pos.y, m_pos.z + 8.0)) {
-            let scale = 1.0 - (dist / radius)
-            let sdmg = (max_dmg.to_f64() * scale).to_i32()
+        let points = max_dmg.to_f64() - 0.5 * dist
+        if dist < radius && points > 0.0 && can_damage(bsp, game.brushes, center, vec3(m_pos.x, m_pos.y, m_pos.z + 8.0)) {
+            let sdmg = points.to_i32()
             let dir = if dist > 0.1 { diff.scale(1.0 / dist) } else { vec3(0.0, 0.0, 1.0) }
-            damage_monster_ex(mut game, i, sdmg, dir.scale(sdmg.to_f64() * 8.0), true)
+            damage_monster_ex(mut game, i, sdmg, dir.scale(points * 8.0), true)
         }
     }
 
@@ -4610,9 +5872,9 @@ priv fn explode_at_depth(bsp: BspMap, mut game: GameState, center: Vec3, max_dmg
         }
         let bc = vec3(game.barrels[i].origin.x + 16.0, game.barrels[i].origin.y + 16.0, game.barrels[i].origin.z + 32.0)
         let dist = bc.sub(center).len()
-        if dist < radius && can_damage(bsp, game.brushes, center, bc) {
-            let scale = 1.0 - (dist / radius)
-            let sdmg = (max_dmg.to_f64() * scale).to_i32()
+        let points = max_dmg.to_f64() - 0.5 * dist
+        if dist < radius && points > 0.0 && can_damage(bsp, game.brushes, center, bc) {
+            let sdmg = points.to_i32()
             damage_barrel(bsp, mut game, i, sdmg, depth)
         }
     }
@@ -4622,17 +5884,16 @@ priv fn explode_at_depth(bsp: BspMap, mut game: GameState, center: Vec3, max_dmg
         let pcenter = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z + 8.0)
         let diff = pcenter.sub(center)
         let dist = diff.len()
-        if dist < radius && can_damage(bsp, game.brushes, center, pcenter) {
-            let scale = 1.0 - (dist / radius)
-            let raw_dmg = max_dmg.to_f64() * scale
+        let points = max_dmg.to_f64() - 0.5 * dist
+        if dist < radius && points > 0.0 && can_damage(bsp, game.brushes, center, pcenter) {
             let dir = if dist > 0.1 { diff.scale(1.0 / dist) } else { vec3(0.0, 0.0, 1.0) }
-            let impulse = raw_dmg * 6.5
+            let impulse = points * 6.5
             game.player.vel = game.player.vel.add_scaled(dir, impulse)
             if dir.z > 0.2 {
                 game.player.on_ground = false
                 game.player.ground_brush_idx = -1
             }
-            let self_dmg = (raw_dmg * 0.5).to_i32()
+            let self_dmg = (points * 0.5).to_i32()
             if self_dmg > 0 {
                 damage_player(mut game, self_dmg)
             }
@@ -4767,22 +6028,63 @@ priv fn step_projectiles(bsp: BspMap, mut game: GameState, dt: f64) -> () {
                     }
                 }
             }
-        } else if game.player.alive {
-            // Check player hit (enemy projectiles) strictly before any wall/closed door!
-            let po = game.player.origin
-            let p_aabb = aabb(vec3(po.x - 18.0, po.y - 18.0, po.z - 24.0), vec3(po.x + 18.0, po.y + 18.0, po.z + 32.0))
-            let t = ray_aabb_hit(p_origin, seg_dir, seg_len, p_aabb)
-            if t >= 0.0 && (!wall_hit || t < seg_len) {
-                let pt = p_origin.add_scaled(seg_dir, t)
-                let pc = vec3(po.x, po.y, clamp_f64(pt.z, po.z - 20.0, po.z + 28.0))
-                if has_los(bsp, game.brushes, pt, pc) {
-                    if p_kind == PROJ_ZOM_GIB {
-                        game.sfx.push(SFX_ZOMBIE_HIT, 215, 0)
+        } else {
+            // Enemy / trap projectiles check BOTH player AND other monsters (enabling authentic monster infighting!)
+            let p_owner_mon = game.projectiles[i].owner_mon
+            let best_t = seg_len
+            let hit_player = false
+            let hit_mon: i64 = -1
+
+            if game.player.alive {
+                let po = game.player.origin
+                let p_aabb = aabb(vec3(po.x - 18.0, po.y - 18.0, po.z - 24.0), vec3(po.x + 18.0, po.y + 18.0, po.z + 32.0))
+                let t = ray_aabb_hit(p_origin, seg_dir, best_t, p_aabb)
+                if t >= 0.0 && (!wall_hit || t < seg_len) && t <= best_t {
+                    let pt = p_origin.add_scaled(seg_dir, t)
+                    let pc = vec3(po.x, po.y, clamp_f64(pt.z, po.z - 20.0, po.z + 28.0))
+                    if has_los(bsp, game.brushes, pt, pc) {
+                        best_t = t
+                        hit_player = true
                     }
-                    damage_player(mut game, p_dmg)
-                    explode_pos = pt
-                    exploded = true
                 }
+            }
+
+            for j in 0..game.monsters.len() {
+                if j.to_i32() == p_owner_mon {
+                    continue
+                }
+                if !game.monsters[j].active || !game.monsters[j].shootable || game.monsters[j].hp <= 0 {
+                    continue
+                }
+                let mo = game.monsters[j].origin
+                let mr = game.monsters[j].radius
+                let mh = game.monsters[j].height
+                let hr = mr + 4.0
+                let m_aabb = aabb(vec3(mo.x - hr, mo.y - hr, mo.z - 24.0), vec3(mo.x + hr, mo.y + hr, mo.z + mh - 10.0))
+                let t = ray_aabb_hit(p_origin, seg_dir, best_t, m_aabb)
+                if t >= 0.0 && (!wall_hit || t < seg_len) && t <= best_t {
+                    let pt = p_origin.add_scaled(seg_dir, t)
+                    let mc = vec3(mo.x, mo.y, clamp_f64(pt.z, mo.z - 20.0, mo.z + mh - 14.0))
+                    if has_los(bsp, game.brushes, pt, mc) {
+                        best_t = t
+                        hit_player = false
+                        hit_mon = j.to_i64()
+                    }
+                }
+            }
+
+            if hit_player {
+                if p_kind == PROJ_ZOM_GIB {
+                    game.sfx.push(SFX_ZOMBIE_HIT, 215, 0)
+                }
+                damage_player(mut game, p_dmg)
+                explode_pos = p_origin.add_scaled(seg_dir, best_t)
+                exploded = true
+            } else if hit_mon >= 0 {
+                damage_monster_by(mut game, hit_mon.to_u64(), p_dmg, p_vel.normalize().scale(140.0), is_explosive, p_owner_mon)
+                direct_mon = hit_mon
+                explode_pos = p_origin.add_scaled(seg_dir, best_t)
+                exploded = true
             }
         }
 
@@ -4846,6 +6148,8 @@ priv fn step_projectiles(bsp: BspMap, mut game: GameState, dt: f64) -> () {
                 kept.push(Projectile {
                     kind: p.kind
                     origin: p.origin
+                    prev_origin: p.prev_origin
+                    has_prev_origin: p.has_prev_origin
                     vel: p.vel
                     yaw: p.yaw
                     pitch: p.pitch
@@ -4853,6 +6157,7 @@ priv fn step_projectiles(bsp: BspMap, mut game: GameState, dt: f64) -> () {
                     splash_dmg: p.splash_dmg
                     splash_radius: p.splash_radius
                     owner_is_player: p.owner_is_player
+                    owner_mon: p.owner_mon
                     active: p.active
                     ttl: p.ttl
                     model_id: p.model_id
@@ -4971,7 +6276,8 @@ priv fn spawn_enemy_projectile(
     splash_dmg: i32,
     splash_radius: f64,
     ttl: f64,
-    model_id: i32
+    model_id: i32,
+    owner_mon: i32
 ) -> bool {
     let dir = p_eye.sub(m_eye).normalize()
     let desired_muzzle = m_eye.add_scaled(dir, 14.0)
@@ -4983,6 +6289,8 @@ priv fn spawn_enemy_projectile(
     game.projectiles.push(Projectile {
         kind
         origin: desired_muzzle
+        prev_origin: desired_muzzle
+        has_prev_origin: false
         vel: pvel
         yaw: det_atan2(pvel.y, pvel.x)
         pitch: det_atan2(pvel.z, pvel.len_xy())
@@ -4990,6 +6298,7 @@ priv fn spawn_enemy_projectile(
         splash_dmg
         splash_radius
         owner_is_player: false
+        owner_mon
         active: true
         ttl
         model_id
@@ -5001,27 +6310,292 @@ priv fn max_i32(a: i32, b: i32) -> i32 {
     if a > b { a } else { b }
 }
 
+/// Authentic QuakeC `ai.qc` `infront`: dot(normalize(targ - self), v_forward) > 0.3 (~145 deg cone).
+priv fn monster_infront(m: Monster, target_pos: Vec3) -> bool {
+    let diff = vec3(target_pos.x - m.origin.x, target_pos.y - m.origin.y, 0.0)
+    let dlen = diff.len()
+    if dlen < 0.001 {
+        return true
+    }
+    let fwd = vec3(det_cos(m.yaw), det_sin(m.yaw), 0.0)
+    fwd.dot(diff.scale(1.0 / dlen)) > 0.3
+}
+
+/// Resolves a monster's current combat target: `(valid, origin, eye, target_mon_idx)` (`-1 = player`).
+priv fn monster_resolve_target(game: GameState, idx: u64) -> (bool, Vec3, Vec3, i32) {
+    let eidx = game.monsters[idx].enemy_idx
+    if eidx >= 0 && eidx.to_u64() < game.monsters.len() {
+        let eu = eidx.to_u64()
+        if game.monsters[eu].active && game.monsters[eu].hp > 0 {
+            return (true, game.monsters[eu].origin, monster_eye_pos(game.monsters[eu]), eidx)
+        }
+    }
+    if game.player.alive {
+        return (true, game.player.origin, player_eye_pos(game.player), -1)
+    }
+    (false, vec3_zero(), vec3_zero(), -1)
+}
+
+priv fn damage_monster_target(mut game: GameState, attacker_idx: u64, target_mon: i32, dmg: i32) -> () {
+    if target_mon < 0 {
+        damage_player(mut game, dmg)
+    } else if target_mon.to_u64() < game.monsters.len() {
+        damage_monster_by(mut game, target_mon.to_u64(), dmg, vec3_zero(), false, attacker_idx.to_i32())
+    }
+}
+
+/// Authentic Quake `SV_CheckBottom` (`Quake/sv_move.c:39-109`):
+/// Returns false if any corner of the monster's base overhangs a dropoff deeper than `STEP_SIZE` (18u).
+priv fn sv_check_bottom(bsp: BspMap, brushes: Vec<BrushEntity>, pos: Vec3, m_mins: Vec3, m_maxs: Vec3) -> bool {
+    let mins = pos.add(m_mins)
+    let maxs = pos.add(m_maxs)
+    let all_solid = true
+    for ix in 0..2 {
+        for iy in 0..2 {
+            let cx = if ix == 1 { maxs.x } else { mins.x }
+            let cy = if iy == 1 { maxs.y } else { mins.y }
+            if bsp.point_contents(vec3(cx, cy, mins.z - 1.0)) != CONTENTS_SOLID {
+                all_solid = false
+            }
+        }
+    }
+    if all_solid {
+        return true
+    }
+
+    let mid_x = (mins.x + maxs.x) * 0.5
+    let mid_y = (mins.y + maxs.y) * 0.5
+    let mid_start = vec3(mid_x, mid_y, mins.z + 1.0)
+    let mid_stop = vec3(mid_x, mid_y, mins.z - 2.0 * STEP_SIZE)
+    let (mtr, _) = trace_world_and_brushes(bsp, brushes, 0, mid_start, mid_stop)
+    if mtr.fraction >= 1.0 {
+        return false
+    }
+    let mid_z = mtr.endpos.z
+
+    for ix in 0..2 {
+        for iy in 0..2 {
+            let cx = if ix == 1 { maxs.x } else { mins.x }
+            let cy = if iy == 1 { maxs.y } else { mins.y }
+            let c_start = vec3(cx, cy, mins.z + 1.0)
+            let c_stop = vec3(cx, cy, mins.z - 2.0 * STEP_SIZE)
+            let (ctr, _) = trace_world_and_brushes(bsp, brushes, 0, c_start, c_stop)
+            if ctr.fraction >= 1.0 || mid_z - ctr.endpos.z > STEP_SIZE {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Authentic Quake `SV_movestep` (`Quake/sv_move.c:112-235`):
+/// Moves monster `idx` by `move_vec`, climbing stairs up to 18u (`STEP_SIZE`), using Hull 2 for large
+/// monsters, respecting solid entity collision (player/monsters/barrels), and checking `SV_CheckBottom`.
+priv fn sv_movestep(bsp: BspMap, mut game: GameState, idx: u64, move_vec: Vec3) -> bool {
+    let mk = game.monsters[idx].kind
+    let oldorg = game.monsters[idx].origin
+    let m_hull = monster_hull_idx(mk)
+    let (m_mins, m_maxs) = monster_box_bounds(mk)
+
+    // Flying (Scrag) / Swimming (Rotfish) monsters move in 3D without stair stepping
+    if mk == MON_WIZARD || mk == MON_FISH {
+        let neworg = oldorg.add(move_vec)
+        let (tr, _) = trace_world_brushes_and_entities(
+            bsp, game.brushes, game.monsters, game.barrels, game.player,
+            m_hull, m_mins, m_maxs, idx.to_i32(), true,
+            oldorg, neworg
+        )
+        if tr.fraction >= 0.99 && !tr.allsolid && !tr.startsolid {
+            if mk == MON_FISH && bsp.point_contents(tr.endpos) == CONTENTS_EMPTY {
+                return false
+            }
+            game.monsters[idx].origin = tr.endpos
+            return true
+        }
+        return false
+    }
+
+    // 1. Lift up to STEP_SIZE (18u), sweep horizontally (preventing thin-wall tunneling & respecting solid entities)
+    let lift_base = vec3(oldorg.x, oldorg.y, oldorg.z + 1.0)
+    let up_target = vec3(oldorg.x, oldorg.y, oldorg.z + STEP_SIZE)
+    let (up_tr, _) = trace_world_brushes_and_entities(
+        bsp, game.brushes, game.monsters, game.barrels, game.player,
+        m_hull, m_mins, m_maxs, idx.to_i32(), true,
+        lift_base, up_target
+    )
+    let lift_start = if up_tr.allsolid || up_tr.startsolid { lift_base } else { up_tr.endpos }
+    let horiz_end = vec3(oldorg.x + move_vec.x, oldorg.y + move_vec.y, lift_start.z)
+    let (htr, _) = trace_world_brushes_and_entities(
+        bsp, game.brushes, game.monsters, game.barrels, game.player,
+        m_hull, m_mins, m_maxs, idx.to_i32(), true,
+        lift_start, horiz_end
+    )
+    if htr.allsolid || htr.startsolid || htr.fraction < 0.95 {
+        return false
+    }
+
+    // 2. Push down from raised position up to 2 * STEP_SIZE below lift_start (18u below oldorg)
+    let down_end = vec3(htr.endpos.x, htr.endpos.y, oldorg.z - STEP_SIZE)
+    let (dtr, hit_brush) = trace_world_brushes_and_entities(
+        bsp, game.brushes, game.monsters, game.barrels, game.player,
+        m_hull, m_mins, m_maxs, idx.to_i32(), true,
+        htr.endpos, down_end
+    )
+    if dtr.allsolid {
+        return false
+    }
+    let land_tr = dtr
+    let land_brush = hit_brush
+    if land_tr.startsolid {
+        let retry_start = vec3(oldorg.x + move_vec.x, oldorg.y + move_vec.y, oldorg.z + 1.0)
+        let (rtr, rbrush) = trace_world_brushes_and_entities(
+            bsp, game.brushes, game.monsters, game.barrels, game.player,
+            m_hull, m_mins, m_maxs, idx.to_i32(), true,
+            retry_start, down_end
+        )
+        if rtr.allsolid || rtr.startsolid {
+            return false
+        }
+        land_tr = rtr
+        land_brush = rbrush
+    }
+
+    if land_tr.fraction >= 1.0 {
+        if game.monsters[idx].partial_ground {
+            game.monsters[idx].origin = oldorg.add(move_vec)
+            return true
+        }
+        return false
+    }
+
+    // 3. Check SV_CheckBottom so monster doesn't walk off cliffs (unless recovering from partial_ground)
+    let cand_pos = vec3(land_tr.endpos.x, land_tr.endpos.y, land_tr.endpos.z + 0.125)
+    if !sv_check_bottom(bsp, game.brushes, cand_pos, m_mins, m_maxs) {
+        if game.monsters[idx].partial_ground {
+            game.monsters[idx].origin = cand_pos
+            game.monsters[idx].ground_brush_idx = land_brush
+            return true
+        }
+        return false
+    }
+
+    game.monsters[idx].origin = cand_pos
+    game.monsters[idx].partial_ground = false
+    game.monsters[idx].ground_brush_idx = land_brush
+    true
+}
+
+priv fn sv_step_direction(bsp: BspMap, mut game: GameState, idx: u64, yaw_rad: f64, dist: f64) -> bool {
+    let mv = vec3(det_cos(yaw_rad) * dist, det_sin(yaw_rad) * dist, 0.0)
+    if sv_movestep(bsp, mut game, idx, mv) {
+        game.monsters[idx].ideal_yaw = wrap_angle(yaw_rad)
+        game.monsters[idx].yaw = wrap_angle(yaw_rad)
+        return true
+    }
+    false
+}
+
+/// Authentic Quake `SV_NewChaseDir` (`Quake/sv_move.c:284-390`):
+/// 8-direction compass obstacle avoidance around corners, pillars, and ledges.
+priv fn sv_new_chase_dir(bsp: BspMap, mut game: GameState, idx: u64, goal_pos: Vec3, dist: f64) -> () {
+    let old_deg = ((game.monsters[idx].ideal_yaw / DEG_TO_RAD / 45.0).to_i64() * 45) % 360
+    let old_deg_norm = if old_deg < 0 { old_deg + 360 } else { old_deg }
+    let turn_deg = (old_deg_norm + 180) % 360
+
+    let dx = goal_pos.x - game.monsters[idx].origin.x
+    let dy = goal_pos.y - game.monsters[idx].origin.y
+    let d1: i64 = if dx > 10.0 { 0 } else if dx < -10.0 { 180 } else { -1 }
+    let d2: i64 = if dy < -10.0 { 270 } else if dy > 10.0 { 90 } else { -1 }
+
+    // 1. Try diagonal route directly toward goal
+    if d1 >= 0 && d2 >= 0 {
+        let diag: i64 = if d1 == 0 {
+            if d2 == 90 { 45 } else { 315 }
+        } else {
+            if d2 == 90 { 135 } else { 225 }
+        }
+        if diag != turn_deg && sv_step_direction(bsp, mut game, idx, diag.to_f64() * DEG_TO_RAD, dist) {
+            return
+        }
+    }
+
+    // 2. Try primary & secondary cardinal directions
+    let first = d1
+    let second = d2
+    if (game.rng.next_u32() & 1) != 0 || abs_f64(dy) > abs_f64(dx) {
+        first = d2
+        second = d1
+    }
+    if first >= 0 && first != turn_deg && sv_step_direction(bsp, mut game, idx, first.to_f64() * DEG_TO_RAD, dist) {
+        return
+    }
+    if second >= 0 && second != turn_deg && sv_step_direction(bsp, mut game, idx, second.to_f64() * DEG_TO_RAD, dist) {
+        return
+    }
+
+    // 3. Try continuing in old direction
+    if sv_step_direction(bsp, mut game, idx, old_deg_norm.to_f64() * DEG_TO_RAD, dist) {
+        return
+    }
+
+    // 4. Sweep all 8 compass directions
+    if (game.rng.next_u32() & 1) != 0 {
+        let step_i: i64 = 0
+        while step_i <= 315 {
+            if step_i != turn_deg && sv_step_direction(bsp, mut game, idx, step_i.to_f64() * DEG_TO_RAD, dist) {
+                return
+            }
+            step_i += 45
+        }
+    } else {
+        let step_i: i64 = 315
+        while step_i >= 0 {
+            if step_i != turn_deg && sv_step_direction(bsp, mut game, idx, step_i.to_f64() * DEG_TO_RAD, dist) {
+                return
+            }
+            step_i -= 45
+        }
+    }
+
+    // 5. Last resort: turnaround
+    if sv_step_direction(bsp, mut game, idx, turn_deg.to_f64() * DEG_TO_RAD, dist) {
+        return
+    }
+
+    // Stuck on partial ground? Enable partial_ground recovery (`SV_FixCheckBottom`)
+    let (m_mins, m_maxs) = monster_box_bounds(game.monsters[idx].kind)
+    if !sv_check_bottom(bsp, game.brushes, game.monsters[idx].origin, m_mins, m_maxs) {
+        game.monsters[idx].partial_ground = true
+    }
+}
+
 priv fn trigger_monster_attack_frame(bsp: BspMap, mut game: GameState, idx: u64, frame: u64) -> () {
     let mk = game.monsters[idx].kind
     let m_origin = game.monsters[idx].origin
     let m_eye = monster_eye_pos(game.monsters[idx])
-    let p_eye = player_eye_pos(game.player)
-    let to_p = game.player.origin.sub(m_origin)
-    let dist = to_p.len()
+    let (t_valid, t_origin, t_eye, t_mon) = monster_resolve_target(game, idx)
+    let to_t = t_origin.sub(m_origin)
+    let dist = to_t.len()
     let basis = angles_to_basis(game.player.yaw, 0.0, 0.0)
-    let los = game.player.alive && has_los(bsp, game.brushes, m_eye, p_eye)
+    let los = t_valid && has_los(bsp, game.brushes, m_eye, t_eye)
+    let my_idx_i32 = idx.to_i32()
 
     if mk == MON_ARMY {
         // Authentic soldier.qc: shoot5 (frame 85) fires 4 pellets x 4 dmg with spread 0.1 + EF_MUZZLEFLASH
         if frame == 85 && los && dist < 850.0 {
             game.monsters[idx].muzzle_flash = 0.12
             game.sfx.push_3d(SFX_SOLDIER_ATK, m_origin, game.player.origin, basis.right, 220)
-            let p_target = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z + 16.0)
-            let aim_dir = p_target.sub(m_eye).normalize()
+            let t_target = vec3(t_origin.x, t_origin.y, t_origin.z + 16.0)
+            let aim_dir = t_target.sub(m_eye).normalize()
             spawn_effect(mut game, FX_MUZZLE, m_eye.add_scaled(aim_dir, 14.0), vec3_zero(), 0.08, 12.0)
             let m_right = vec3(det_sin(game.monsters[idx].yaw), -det_cos(game.monsters[idx].yaw), 0.0)
             let m_up = vec3(0.0, 0.0, 1.0)
             let total_dmg: i32 = 0
+            let t_box = if t_mon < 0 {
+                player_aabb(game.player)
+            } else {
+                monster_aabb(game.monsters[t_mon.to_u64()])
+            }
             for _ in 0..4 {
                 let sr = game.rng.next_signed_f64() * 0.1
                 let su = game.rng.next_signed_f64() * 0.1
@@ -5029,9 +6603,7 @@ priv fn trigger_monster_attack_frame(bsp: BspMap, mut game: GameState, idx: u64,
                 let end = m_eye.add_scaled(ray_dir, 1024.0)
                 let (tr, _) = trace_world_and_brushes(bsp, game.brushes, 0, m_eye, end)
                 let wall_dist = 1024.0 * tr.fraction
-                let po = game.player.origin
-                let p_box = aabb(vec3(po.x - 16.0, po.y - 16.0, po.z - 24.0), vec3(po.x + 16.0, po.y + 16.0, po.z + 32.0))
-                let ht = ray_aabb_hit(m_eye, ray_dir, wall_dist, p_box)
+                let ht = ray_aabb_hit(m_eye, ray_dir, wall_dist, t_box)
                 if ht >= 0.0 && !tr.allsolid && !tr.startsolid && (tr.fraction >= 1.0 || ht < wall_dist) {
                     total_dmg += 4
                 } else if tr.fraction < 1.0 && !tr.startsolid {
@@ -5039,7 +6611,7 @@ priv fn trigger_monster_attack_frame(bsp: BspMap, mut game: GameState, idx: u64,
                 }
             }
             if total_dmg > 0 {
-                damage_player(mut game, total_dmg)
+                damage_monster_target(mut game, idx, t_mon, total_dmg)
             }
         }
         return
@@ -5047,14 +6619,12 @@ priv fn trigger_monster_attack_frame(bsp: BspMap, mut game: GameState, idx: u64,
 
     if mk == MON_DOG {
         if game.monsters[idx].attack_sub == 0 {
-            // Bite hits on frame 3 (attack4): range <= 100, (r+r+r)*8 avg 12
-            if frame == 3 && los && dist <= 100.0 && abs_f64(to_p.z) <= 44.0 {
+            if frame == 3 && los && dist <= 100.0 && abs_f64(to_t.z) <= 44.0 {
                 let rsum = game.rng.next_f64() + game.rng.next_f64() + game.rng.next_f64()
                 let dmg = max_i32((rsum * 8.0).to_i32(), 4)
-                damage_player(mut game, dmg)
+                damage_monster_target(mut game, idx, t_mon, dmg)
             }
         } else if frame == 61 {
-            // Leap launch on frame 61 (leap2): fwd*300 + up*200
             let yaw = game.monsters[idx].yaw
             game.monsters[idx].vel = vec3(det_cos(yaw) * 300.0, det_sin(yaw) * 300.0, 200.0)
             game.monsters[idx].leap_active = true
@@ -5065,41 +6635,37 @@ priv fn trigger_monster_attack_frame(bsp: BspMap, mut game: GameState, idx: u64,
 
     if mk == MON_OGRE {
         if game.monsters[idx].attack_sub == 0 {
-            // Grenade fires on frame 63 (shoot3) + EF_MUZZLEFLASH
             if frame == 63 && los {
                 game.monsters[idx].muzzle_flash = 0.12
-                if spawn_enemy_projectile(bsp, mut game, m_eye, p_eye, PROJ_ENEMY_GRENADE, 600.0, 200.0, 40, 40, 100.0, 2.5, MDL_GRENADE) {
+                if spawn_enemy_projectile(bsp, mut game, m_eye, t_eye, PROJ_ENEMY_GRENADE, 600.0, 200.0, 40, 40, 100.0, 2.5, MDL_GRENADE, my_idx_i32) {
                     game.sfx.push_3d(SFX_GRENADE_FIRE, m_origin, game.player.origin, basis.right, 225)
                     spawn_effect(mut game, FX_MUZZLE, m_eye, vec3_zero(), 0.08, 14.0)
                 }
             }
         } else {
-            // Chainsaw hits on swing 38..41 or smash 52..56
             let hit_frame = (frame >= 38 && frame <= 41) || (frame >= 52 && frame <= 56)
-            if hit_frame && los && dist <= 100.0 && abs_f64(to_p.z) <= 48.0 {
+            if hit_frame && los && dist <= 100.0 && abs_f64(to_t.z) <= 48.0 {
                 let rsum = game.rng.next_f64() + game.rng.next_f64() + game.rng.next_f64()
                 let dmg = max_i32((rsum * 4.0).to_i32(), 2)
-                damage_player(mut game, dmg)
+                damage_monster_target(mut game, idx, t_mon, dmg)
             }
         }
         return
     }
 
     if mk == MON_KNIGHT {
-        // Standing slash hits on 47..49; charging run-slash hits on 21..25
         let hit_frame = (frame >= 47 && frame <= 49) || (frame >= 21 && frame <= 25)
-        if hit_frame && los && dist <= 68.0 && abs_f64(to_p.z) <= 44.0 {
+        if hit_frame && los && dist <= 68.0 && abs_f64(to_t.z) <= 44.0 {
             let rsum = game.rng.next_f64() + game.rng.next_f64() + game.rng.next_f64()
             let dmg = max_i32((rsum * 3.0).to_i32(), 2)
-            damage_player(mut game, dmg)
+            damage_monster_target(mut game, idx, t_mon, dmg)
         }
         return
     }
 
     if mk == MON_ZOMBIE {
-        // Throws flesh chunk on final frame: A=64, B=78, C=90
         if (frame == 64 || frame == 78 || frame == 90) && los {
-            if spawn_enemy_projectile(bsp, mut game, m_eye, p_eye, PROJ_ZOM_GIB, 600.0, 200.0, 10, 0, 0.0, 3.0, MDL_ZOM_GIB) {
+            if spawn_enemy_projectile(bsp, mut game, m_eye, t_eye, PROJ_ZOM_GIB, 600.0, 200.0, 10, 0, 0.0, 3.0, MDL_ZOM_GIB, my_idx_i32) {
                 game.sfx.push_3d(SFX_ZOMBIE_ATK, m_origin, game.player.origin, basis.right, 215)
             }
         }
@@ -5108,14 +6674,12 @@ priv fn trigger_monster_attack_frame(bsp: BspMap, mut game: GameState, idx: u64,
 
     if mk == MON_DEMON {
         if game.monsters[idx].attack_sub == 0 {
-            // Melee claw hits on frame 58 (attacka5) AND frame 64 (attacka11)
-            if (frame == 58 || frame == 64) && los && dist <= 100.0 && abs_f64(to_p.z) <= 48.0 {
+            if (frame == 58 || frame == 64) && los && dist <= 100.0 && abs_f64(to_t.z) <= 48.0 {
                 let dmg = game.rng.next_range(10, 15)
-                damage_player(mut game, dmg)
+                damage_monster_target(mut game, idx, t_mon, dmg)
                 game.sfx.push_3d(SFX_DEMON_ATK, m_origin, game.player.origin, basis.right, 230)
             }
         } else if frame == 30 {
-            // Leap launch on frame 30 (leap4): fwd*600 + up*250
             let yaw = game.monsters[idx].yaw
             game.monsters[idx].vel = vec3(det_cos(yaw) * 600.0, det_sin(yaw) * 600.0, 250.0)
             game.monsters[idx].leap_active = true
@@ -5125,9 +6689,8 @@ priv fn trigger_monster_attack_frame(bsp: BspMap, mut game: GameState, idx: u64,
     }
 
     if mk == MON_WIZARD {
-        // Twin floating green acid bolts on frames 31 and 36
         if (frame == 31 || frame == 36) && los {
-            if spawn_enemy_projectile(bsp, mut game, m_eye, p_eye, PROJ_WIZ_SPIKE, 600.0, 0.0, 9, 0, 0.0, 4.0, MDL_W_SPIKE) {
+            if spawn_enemy_projectile(bsp, mut game, m_eye, t_eye, PROJ_WIZ_SPIKE, 600.0, 0.0, 9, 0, 0.0, 4.0, MDL_W_SPIKE, my_idx_i32) {
                 game.sfx.push_3d(SFX_WIZ_ATK, m_origin, game.player.origin, basis.right, 220)
             }
         }
@@ -5139,13 +6702,12 @@ priv fn trigger_monster_attack_frame(bsp: BspMap, mut game: GameState, idx: u64,
             if frame >= 67 && frame <= 70 {
                 game.monsters[idx].muzzle_flash = 0.12
             }
-            // Hitscan lightning bolt (600u, 10 dmg) on frames 70 (+ sboom), 73, 74
-            if (frame == 70 || frame == 73 || frame == 74) && game.player.alive {
+            if (frame == 70 || frame == 73 || frame == 74) && t_valid {
                 if frame == 70 {
                     game.sfx.push_3d(SFX_SHAM_BOOM, m_origin, game.player.origin, basis.right, 245)
                 }
-                let p_target = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z + 16.0)
-                let diff = p_target.sub(m_eye)
+                let t_target = vec3(t_origin.x, t_origin.y, t_origin.z + 16.0)
+                let diff = t_target.sub(m_eye)
                 let d = diff.len()
                 let dir = if d > 0.1 { diff.scale(1.0 / d) } else { vec3(1.0, 0.0, 0.0) }
                 let reach = min_f64(d, 600.0)
@@ -5153,23 +6715,21 @@ priv fn trigger_monster_attack_frame(bsp: BspMap, mut game: GameState, idx: u64,
                 let (tr, _) = trace_world_and_brushes(bsp, game.brushes, 0, m_eye, end_pt)
                 spawn_effect(mut game, FX_LIGHTNING, m_eye, tr.endpos, 0.14, 10.0)
                 if d <= 600.0 && !tr.allsolid && !tr.startsolid && tr.fraction >= 1.0 {
-                    damage_player(mut game, 10)
+                    damage_monster_target(mut game, idx, t_mon, 10)
                 }
             }
         } else if game.monsters[idx].attack_sub == 1 {
-            // Smash hits on frame 44 for (r+r+r)*40 avg 60
-            if frame == 44 && los && dist <= 100.0 && abs_f64(to_p.z) <= 56.0 {
+            if frame == 44 && los && dist <= 100.0 && abs_f64(to_t.z) <= 56.0 {
                 let rsum = game.rng.next_f64() + game.rng.next_f64() + game.rng.next_f64()
                 let dmg = max_i32((rsum * 40.0).to_i32(), 20)
-                damage_player(mut game, dmg)
+                damage_monster_target(mut game, idx, t_mon, dmg)
                 game.sfx.push_3d(SFX_SHAM_SMACK, m_origin, game.player.origin, basis.right, 240)
             }
         } else {
-            // Swing right (53) or left (62) hits for (r+r+r)*20 avg 30
-            if (frame == 53 || frame == 62) && los && dist <= 100.0 && abs_f64(to_p.z) <= 56.0 {
+            if (frame == 53 || frame == 62) && los && dist <= 100.0 && abs_f64(to_t.z) <= 56.0 {
                 let rsum = game.rng.next_f64() + game.rng.next_f64() + game.rng.next_f64()
                 let dmg = max_i32((rsum * 20.0).to_i32(), 12)
-                damage_player(mut game, dmg)
+                damage_monster_target(mut game, idx, t_mon, dmg)
                 game.sfx.push_3d(SFX_SHAM_SMACK, m_origin, game.player.origin, basis.right, 235)
             }
         }
@@ -5177,9 +6737,8 @@ priv fn trigger_monster_attack_frame(bsp: BspMap, mut game: GameState, idx: u64,
     }
 
     if mk == MON_BOSS {
-        // Chthon throws fiery lavaballs on frames 65 and 76
         if (frame == 65 || frame == 76) && los {
-            if spawn_enemy_projectile(bsp, mut game, m_eye, p_eye, PROJ_LAVABALL, 600.0, 150.0, 35, 50, 120.0, 4.0, MDL_LAVABALL) {
+            if spawn_enemy_projectile(bsp, mut game, m_eye, t_eye, PROJ_LAVABALL, 600.0, 150.0, 35, 50, 120.0, 4.0, MDL_LAVABALL, my_idx_i32) {
                 game.sfx.push_3d(SFX_BOSS_THROW, m_origin, game.player.origin, basis.right, 245)
             }
         }
@@ -5187,8 +6746,8 @@ priv fn trigger_monster_attack_frame(bsp: BspMap, mut game: GameState, idx: u64,
     }
 
     // MON_FISH bite on frame 3
-    if frame == 3 && los && dist <= 68.0 && abs_f64(to_p.z) <= 44.0 {
-        damage_player(mut game, 6)
+    if frame == 3 && los && dist <= 68.0 && abs_f64(to_t.z) <= 44.0 {
+        damage_monster_target(mut game, idx, t_mon, 6)
     }
 }
 
@@ -5213,6 +6772,8 @@ priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
 
         let m_state = game.monsters[i].state
         let m_kind = game.monsters[i].kind
+        let m_hull = monster_hull_idx(m_kind)
+        let (m_mins, m_maxs) = monster_box_bounds(m_kind)
 
         // 1. AI_DEAD: play full collapse animation at 10 Hz, then rest permanently on final corpse frame!
         if m_state == AI_DEAD {
@@ -5223,7 +6784,6 @@ priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
                     game.monsters[i].frame += 1
                 }
             }
-            // Flying Scrag falls to floor with gravity while dying
             if m_kind == MON_WIZARD {
                 let vz = game.monsters[i].vel.z - SV_GRAVITY * dt
                 let m_org = game.monsters[i].origin
@@ -5264,13 +6824,48 @@ priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
             continue
         }
 
+        // 2b. AI_BOSS_RISE: Chthon emerges from lava (frames 0..16), then enters AI_CHASE!
+        if m_state == AI_BOSS_RISE {
+            game.monsters[i].anim_frame_timer += dt
+            while game.monsters[i].anim_frame_timer >= 0.1 {
+                game.monsters[i].anim_frame_timer -= 0.1
+                game.monsters[i].frame += 1
+                if game.monsters[i].frame > game.monsters[i].anim_end {
+                    let (r0, r1) = monster_run_range(MON_BOSS)
+                    game.monsters[i].state = AI_CHASE
+                    set_monster_anim(mut game.monsters[i], r0, r1, true)
+                    game.sfx.push_3d(SFX_BOSS_SIGHT, game.monsters[i].origin, game.player.origin, basis.right, 250)
+                    break
+                }
+            }
+            continue
+        }
+
+        // 2c. Airborne ballistic motion from trigger_monsterjump!
+        if game.monsters[i].airborne {
+            let av = game.monsters[i].vel
+            let nvel = vec3(av.x, av.y, av.z - SV_GRAVITY * dt)
+            let (apos, clipped_v, _) = slide_move_ent(
+                bsp, game.brushes, game.monsters, game.barrels, game.player,
+                m_hull, m_mins, m_maxs, i.to_i32(), true,
+                game.monsters[i].origin, nvel, dt
+            )
+            game.monsters[i].origin = apos
+            game.monsters[i].vel = clipped_v
+            let down_end = vec3(apos.x, apos.y, apos.z - 2.0)
+            let (gtr, _) = trace_world_and_brushes(bsp, game.brushes, m_hull, apos, down_end)
+            if gtr.fraction < 1.0 && clipped_v.z <= 0.0 {
+                game.monsters[i].airborne = false
+                game.monsters[i].vel = vec3_zero()
+            }
+            continue
+        }
+
         let m_origin = game.monsters[i].origin
-        let to_p = game.player.origin.sub(m_origin)
-        let dist = to_p.len()
         let m_eye = monster_eye_pos(game.monsters[i])
 
-        // 3. AI_IDLE: 10 Hz stand animation loop; Crucified Zombie stays forever in cruc_1..6
-        if m_state == AI_IDLE {
+        // 3. AI_IDLE & AI_WALK: 10 Hz animation + authentic `infront` sight cone (`dot > 0.3`) / close range (< 120u)
+        if m_state == AI_IDLE || m_state == AI_WALK {
             game.monsters[i].anim_frame_timer += dt
             while game.monsters[i].anim_frame_timer >= 0.1 {
                 game.monsters[i].anim_frame_timer -= 0.1
@@ -5281,14 +6876,52 @@ priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
                 }
             }
             let is_cruc = m_kind == MON_ZOMBIE && (game.monsters[i].spawnflags & 1) != 0
-            if !is_cruc {
-                let sight_dist = if game.player.invis_timer > 0.0 { 96.0 } else { 960.0 }
-                if game.player.alive && dist < sight_dist && has_los(bsp, game.brushes, m_eye, p_eye) {
+            if !is_cruc && game.player.alive {
+                let to_p = game.player.origin.sub(m_origin)
+                let dist_p = to_p.len()
+                let sight_dist = if game.player.invis_timer > 0.0 { 64.0 } else { 960.0 }
+                let can_see_angle = dist_p < 120.0 ||
+                    monster_infront(game.monsters[i], game.player.origin) ||
+                    (dist_p < 500.0 && game.player.show_hostile > game.time && (game.monsters[i].spawnflags & SPAWNFLAG_AMBUSH) == 0)
+                if dist_p < sight_dist && can_see_angle && has_los(bsp, game.brushes, m_eye, p_eye) {
                     let (r0, r1) = monster_run_range(m_kind)
                     game.monsters[i].state = AI_CHASE
+                    game.monsters[i].enemy_idx = -1
                     set_monster_anim(mut game.monsters[i], r0, r1, true)
-                    game.monsters[i].yaw = det_atan2(to_p.y, to_p.x)
+                    let syaw = det_atan2(to_p.y, to_p.x)
+                    game.monsters[i].yaw = syaw
+                    game.monsters[i].ideal_yaw = syaw
                     game.sfx.push_3d(monster_sight_sfx(m_kind), m_origin, game.player.origin, basis.right, 220)
+                    continue
+                }
+            }
+            // AI_WALK patrol along linked `path_corner` chain
+            if m_state == AI_WALK {
+                let pc_idx = find_path_corner(game.path_corners, game.monsters[i].patrol_target)
+                if pc_idx >= 0 {
+                    let pc = pc_idx.to_u64()
+                    let pc_org = game.path_corners[pc].origin
+                    let d_pc = vec3(pc_org.x - m_origin.x, pc_org.y - m_origin.y, 0.0)
+                    if d_pc.len() < 32.0 {
+                        let nxt = game.path_corners[pc].target.clone()
+                        if !nxt.is_empty() {
+                            game.monsters[i].patrol_target = nxt
+                        } else {
+                            let (s0, s1) = monster_stand_range(m_kind, game.monsters[i].spawnflags)
+                            game.monsters[i].state = AI_IDLE
+                            set_monster_anim(mut game.monsters[i], s0, s1, true)
+                        }
+                    } else {
+                        let walk_dist = game.monsters[i].speed * 0.5 * dt
+                        let p_yaw = det_atan2(d_pc.y, d_pc.x)
+                        if !sv_step_direction(bsp, mut game, i, p_yaw, walk_dist) {
+                            sv_new_chase_dir(bsp, mut game, i, pc_org, walk_dist)
+                        }
+                    }
+                } else {
+                    let (s0, s1) = monster_stand_range(m_kind, game.monsters[i].spawnflags)
+                    game.monsters[i].state = AI_IDLE
+                    set_monster_anim(mut game.monsters[i], s0, s1, true)
                 }
             }
             continue
@@ -5310,57 +6943,60 @@ priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
             continue
         }
 
-        if !game.player.alive {
+        // Resolve infighting or player target; if infighting target died, fall back to player!
+        let (t_valid, t_origin, t_eye, t_mon) = monster_resolve_target(game, i)
+        if !t_valid {
+            game.monsters[i].enemy_idx = -1
             let (s0, s1) = monster_stand_range(m_kind, game.monsters[i].spawnflags)
             game.monsters[i].state = AI_IDLE
             set_monster_anim(mut game.monsters[i], s0, s1, true)
             continue
         }
+        if t_mon < 0 && game.monsters[i].enemy_idx >= 0 {
+            game.monsters[i].enemy_idx = -1
+        }
 
-        let desired_yaw = det_atan2(to_p.y, to_p.x)
-        if !game.monsters[i].leap_active {
+        let to_t = t_origin.sub(m_origin)
+        let dist = to_t.len()
+        let desired_yaw = det_atan2(to_t.y, to_t.x)
+        if !game.monsters[i].leap_active && m_state == AI_ATTACK {
             game.monsters[i].yaw = desired_yaw
         }
 
         // 5. AI_ATTACK: authentic 10 Hz windup -> exact fire/hit frame -> recovery
         if m_state == AI_ATTACK {
-            // Handle airborne leap motion & touch damage for Dog & Fiend
+            // Handle airborne leap motion & touch damage for Dog (Hull 1) & Fiend (Hull 2!)
             if game.monsters[i].leap_active {
                 let lv = game.monsters[i].vel
                 let nvel = vec3(lv.x, lv.y, lv.z - SV_GRAVITY * dt)
-                let (lpos, clipped_vel, _) = slide_move(bsp, game.brushes, 1, game.monsters[i].origin, nvel, dt)
+                let (lpos, clipped_vel, _) = slide_move_ent(
+                    bsp, game.brushes, game.monsters, game.barrels, game.player,
+                    m_hull, m_mins, m_maxs, i.to_i32(), false,
+                    game.monsters[i].origin, nvel, dt
+                )
                 game.monsters[i].origin = lpos
                 game.monsters[i].vel = clipped_vel
                 let spd = clipped_vel.len()
-                let cur_dist = game.player.origin.sub(lpos).len()
+                let cur_dist = t_origin.sub(lpos).len()
                 if game.monsters[i].did_fire == 0 && cur_dist <= game.monsters[i].radius + 26.0 && spd > 180.0 {
-                    if has_los(bsp, game.brushes, monster_eye_pos(game.monsters[i]), p_eye) {
+                    if has_los(bsp, game.brushes, monster_eye_pos(game.monsters[i]), t_eye) {
                         let ldmg = if m_kind == MON_DEMON {
                             game.rng.next_range(40, 50)
                         } else {
                             game.rng.next_range(10, 20)
                         }
-                        damage_player(mut game, ldmg)
+                        damage_monster_target(mut game, i, t_mon, ldmg)
                         game.monsters[i].did_fire = 1
                     }
                 }
                 let down_end = vec3(lpos.x, lpos.y, lpos.z - 2.0)
-                let (gtr, _) = trace_world_and_brushes(bsp, game.brushes, 1, lpos, down_end)
+                let (gtr, _) = trace_world_and_brushes(bsp, game.brushes, m_hull, lpos, down_end)
                 if gtr.fraction < 1.0 && clipped_vel.z <= 0.0 {
                     game.monsters[i].leap_active = false
                     game.monsters[i].vel = vec3_zero()
                 }
             } else if m_kind == MON_KNIGHT && game.monsters[i].attack_sub == 1 {
-                // Knight charging slash advances forward during runattack1..11
-                let fdir = vec3(det_cos(desired_yaw), det_sin(desired_yaw), 0.0)
-                let step_try = game.monsters[i].origin.add_scaled(fdir, 140.0 * dt)
-                let (tr, _) = trace_world_and_brushes(bsp, game.brushes, 1, game.monsters[i].origin, vec3(step_try.x, step_try.y, game.monsters[i].origin.z + 2.0))
-                if tr.fraction > 0.2 {
-                    let moved = drop_to_floor_brushes(bsp, game.brushes, tr.endpos, 1)
-                    if abs_f64(moved.z - game.monsters[i].origin.z) <= 24.0 {
-                        game.monsters[i].origin = moved
-                    }
-                }
+                let _ = sv_step_direction(bsp, mut game, i, desired_yaw, 140.0 * dt)
             }
 
             game.monsters[i].anim_frame_timer += dt
@@ -5395,7 +7031,7 @@ priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
             continue
         }
 
-        // 6. AI_CHASE: 10 Hz run animation + movement + attack selection
+        // 6. AI_CHASE: 10 Hz run animation + authentic SV_MoveToGoal / SV_NewChaseDir + attack selection
         game.monsters[i].anim_frame_timer += dt
         while game.monsters[i].anim_frame_timer >= 0.1 {
             game.monsters[i].anim_frame_timer -= 0.1
@@ -5420,64 +7056,57 @@ priv fn step_monsters(bsp: BspMap, mut game: GameState, dt: f64) -> () {
         } else {
             540.0
         }
-        let has_los_now = dist < 960.0 && has_los(bsp, game.brushes, m_eye, p_eye)
-        let in_melee_z = abs_f64(to_p.z) <= 48.0
-        let can_attack_z = if is_melee_only {
-            in_melee_z
-        } else {
-            true
-        }
+        let has_los_now = dist < 960.0 && has_los(bsp, game.brushes, m_eye, t_eye)
+        let in_melee_z = abs_f64(to_t.z) <= 48.0
+        let can_attack_z = if is_melee_only { in_melee_z } else { true }
 
         if has_los_now && can_attack_z && dist <= atk_range && game.monsters[i].attack_cd <= 0.0 {
+            game.monsters[i].yaw = desired_yaw
             start_monster_attack(mut game, i, dist, in_melee_z)
             continue
         }
 
         if m_kind == MON_BOSS {
+            game.monsters[i].yaw = desired_yaw
             continue
         }
 
-        // Flying Scrag & Swimming Fish move in 3D without dropping to floor!
+        // Flying Scrag & Swimming Fish move in 3D via sv_movestep!
         if m_kind == MON_WIZARD || m_kind == MON_FISH {
             let move_ang = if dist < 220.0 && has_los_now {
                 wrap_angle(desired_yaw + game.monsters[i].strafe_dir * 0.85)
             } else {
                 desired_yaw
             }
-            let desired_z = game.player.origin.z + (if m_kind == MON_WIZARD { 28.0 } else { 0.0 })
+            let desired_z = t_origin.z + (if m_kind == MON_WIZARD { 28.0 } else { 0.0 })
             let dz = clamp_f64((desired_z - m_origin.z) * 1.5, -80.0, 80.0)
             let m_speed = game.monsters[i].speed
-            let fly_vel = vec3(det_cos(move_ang) * m_speed, det_sin(move_ang) * m_speed, dz)
-            let next_try = m_origin.add_scaled(fly_vel, dt)
-            let (tr, _) = trace_world_and_brushes(bsp, game.brushes, 1, m_origin, next_try)
-            if tr.fraction > 0.2 && !tr.startsolid && !tr.allsolid {
-                game.monsters[i].origin = tr.endpos
-            } else {
+            let mv = vec3(det_cos(move_ang) * m_speed * dt, det_sin(move_ang) * m_speed * dt, dz * dt)
+            game.monsters[i].yaw = desired_yaw
+            if !sv_movestep(bsp, mut game, i, mv) {
                 game.monsters[i].strafe_dir = -game.monsters[i].strafe_dir
             }
             continue
         }
 
-        let move_ang = desired_yaw
-        if !is_melee_only && dist < 240.0 && has_los_now {
-            move_ang = wrap_angle(desired_yaw + game.monsters[i].strafe_dir * 0.9)
-        }
-        let step_dir = vec3(det_cos(move_ang), det_sin(move_ang), 0.0)
-        let m_vel = game.monsters[i].vel
-        let m_speed = game.monsters[i].speed
-        let target_vel = vec3(step_dir.x * m_speed + m_vel.x * 0.8, step_dir.y * m_speed + m_vel.y * 0.8, m_vel.z - SV_GRAVITY * dt)
-        let next_try = m_origin.add_scaled(target_vel, dt)
-        let (tr, _) = trace_world_and_brushes(bsp, game.brushes, 1, m_origin, vec3(next_try.x, next_try.y, m_origin.z + 2.0))
-        if tr.fraction > 0.2 {
-            let moved = drop_to_floor_brushes(bsp, game.brushes, tr.endpos, 1)
-            if abs_f64(moved.z - m_origin.z) <= 24.0 {
-                game.monsters[i].origin = moved
+        // Ground monsters: authentic SV_MoveToGoal (18u stair climbing, Hull 2, SV_CheckBottom, SV_NewChaseDir!)
+        let step_dist = game.monsters[i].speed * dt
+        let try_yaw = if has_los_now {
+            if !is_melee_only && dist < 240.0 {
+                wrap_angle(desired_yaw + game.monsters[i].strafe_dir * 0.7)
             } else {
-                game.monsters[i].strafe_dir = -game.monsters[i].strafe_dir
+                desired_yaw
             }
         } else {
-            game.monsters[i].strafe_dir = -game.monsters[i].strafe_dir
+            game.monsters[i].ideal_yaw
         }
+        if !sv_step_direction(bsp, mut game, i, try_yaw, step_dist) {
+            sv_new_chase_dir(bsp, mut game, i, t_origin, step_dist)
+        }
+        if has_los_now {
+            game.monsters[i].yaw = desired_yaw
+        }
+        let m_vel = game.monsters[i].vel
         game.monsters[i].vel = vec3(m_vel.x * 0.8, m_vel.y * 0.8, 0.0)
     }
 }
@@ -5488,6 +7117,7 @@ pub fn step_game_tick(bsp: BspMap, mut game: GameState, inp: PlayerInput) -> () 
     let dt = FIXED_DT
     game.ticks += 1
     game.time += dt
+    game.show_scoreboard = (inp.buttons & BTN_SCOREBOARD) != 0
 
     if game.message_timer > 0.0 {
         game.message_timer = max_f64(game.message_timer - dt, 0.0)
@@ -5496,8 +7126,26 @@ pub fn step_game_tick(bsp: BspMap, mut game: GameState, inp: PlayerInput) -> () 
         }
     }
 
+    // Authentic QuakeC client.qc intermission hold (2.0s lock, then Fire/Jump/Use advances map)
+    if game.intermission {
+        game.intermission_timer += dt
+        if game.intermission_timer >= 2.0 {
+            let pressed = (inp.buttons & (BTN_FIRE | BTN_JUMP | BTN_USE)) != 0
+            let prev = (game.prev_buttons & (BTN_FIRE | BTN_JUMP | BTN_USE)) != 0
+            if pressed && !prev {
+                game.intermission = false
+                game.next_map = game.intermission_map.clone()
+                game.intermission_map = ""
+            }
+        }
+        game.prev_buttons = inp.buttons
+        return
+    }
+
     step_player_physics(bsp, mut game, inp, dt)
-    step_brushes_and_triggers(mut game, inp, dt)
+    step_brushes_and_triggers(bsp, mut game, inp, dt)
+    step_event_lightnings(mut game, dt)
+    step_traps_and_fireballs(mut game, dt)
     step_pickups(mut game)
     step_weapons(bsp, mut game, inp, dt)
     step_projectiles(bsp, mut game, dt)
@@ -5534,21 +7182,86 @@ priv fn resolve_weapon_render_frame(w: WeaponState, models: Vec<MdlModel>) -> u6
     w.anim_frame
 }
 
-/// Builds the complete `RenderScene` snapshot for `renderer.blood` with sub-tick render
-/// interpolation (`alpha` in `[0.0, 1.0]`). When `alpha <= 0.0`, outputs 100% bit-exact
-/// un-interpolated tick state so fixed-16ms parity tests remain bit-identical.
+/// Computes Quake leaf ambient levels (water, sky, slime, lava from `BspLeaf.ambient0..3`)
+/// plus static map ambient entity gains (`ATTN_STATIC`, 512u falloff) for `Engine.hud_json()`.
+pub fn compute_ambient_levels(bsp: BspMap, game: GameState) -> (u8, u8, u8, u8, u8, u8, u8, u8, u8, u8, u8) {
+    let cam = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z + game.player.view_offset)
+    let leaf_idx = bsp.find_leaf(cam)
+    let a0: u8 = if leaf_idx < bsp.leaves.len() { bsp.leaves[leaf_idx].ambient0 } else { 0 }
+    let a1: u8 = if leaf_idx < bsp.leaves.len() { bsp.leaves[leaf_idx].ambient1 } else { 0 }
+    let a2: u8 = if leaf_idx < bsp.leaves.len() { bsp.leaves[leaf_idx].ambient2 } else { 0 }
+    let a3: u8 = if leaf_idx < bsp.leaves.len() { bsp.leaves[leaf_idx].ambient3 } else { 0 }
+
+    let max_comp: f64 = 0.0
+    let max_drip: f64 = 0.0
+    let max_drone: f64 = 0.0
+    let max_swamp: f64 = 0.0
+    let max_hum: f64 = 0.0
+    let max_fire: f64 = 0.0
+    let max_fl: f64 = 0.0
+    let max_r = 512.0
+    let max_r2 = max_r * max_r
+
+    for amb in game.ambients {
+        let d2 = amb.origin.dist_sq(cam)
+        if d2 >= max_r2 {
+            continue
+        }
+        let gain = clamp_f64((1.0 - std.f64.sqrt(d2) / max_r) * 255.0, 0.0, 255.0)
+        if amb.kind == AMBIENT_COMP {
+            if gain > max_comp { max_comp = gain }
+        } else if amb.kind == AMBIENT_DRIP {
+            if gain > max_drip { max_drip = gain }
+        } else if amb.kind == AMBIENT_DRONE {
+            if gain > max_drone { max_drone = gain }
+        } else if amb.kind == AMBIENT_SWAMP {
+            if gain > max_swamp { max_swamp = gain }
+        } else if amb.kind == AMBIENT_HUM {
+            if gain > max_hum { max_hum = gain }
+        } else if amb.kind == AMBIENT_FIRE {
+            if gain > max_fire { max_fire = gain }
+        } else if amb.kind == AMBIENT_FL_HUM {
+            if gain > max_fl { max_fl = gain }
+        }
+    }
+
+    (
+        a0, a1, a2, a3,
+        max_comp.to_u8(),
+        max_drip.to_u8(),
+        max_drone.to_u8(),
+        max_swamp.to_u8(),
+        max_hum.to_u8(),
+        max_fire.to_u8(),
+        max_fl.to_u8()
+    )
+}
+
+priv fn push_dlight(mut dlights: Vec<RenderDLight>, origin: Vec3, radius: f64) -> () {
+    if radius <= 1.0 || dlights.len() >= 16 {
+        return
+    }
+    dlights.push(RenderDLight { origin, radius })
+}
+
+/// Builds the complete `RenderScene` snapshot for `renderer.blood` with TRUE sub-tick render
+/// interpolation (`prev + (cur - prev) * alpha` for `alpha` in `[0.0, 1.0]`).
+/// Never extrapolates past `cur`! When `alpha >= 1.0`, outputs 100% bit-exact current tick state.
 pub fn build_render_scene_interpolated(bsp: BspMap, game: GameState, models: Vec<MdlModel>, alpha: f64) -> RenderScene {
     let a = clamp_f64(alpha, 0.0, 1.0)
     let cur_cam_z = player_cam_z(game.player)
-    let cam_pos = if a > 0.0 && game.player.has_prev_state {
+
+    let cam_pos = if game.intermission {
+        game.intermission_cam.origin
+    } else if a < 1.0 && game.player.has_prev_state {
         let dx = game.player.origin.x - game.player.prev_origin.x
         let dy = game.player.origin.y - game.player.prev_origin.y
         let dz = cur_cam_z - game.player.prev_cam_z
         if dx * dx + dy * dy + dz * dz < 2304.0 {
             vec3(
-                game.player.origin.x + dx * a,
-                game.player.origin.y + dy * a,
-                cur_cam_z + dz * a
+                game.player.prev_origin.x + dx * a,
+                game.player.prev_origin.y + dy * a,
+                game.player.prev_cam_z + dz * a
             )
         } else {
             vec3(game.player.origin.x, game.player.origin.y, cur_cam_z)
@@ -5556,16 +7269,27 @@ pub fn build_render_scene_interpolated(bsp: BspMap, game: GameState, models: Vec
     } else {
         vec3(game.player.origin.x, game.player.origin.y, cur_cam_z)
     }
-    let cam_pitch = clamp_f64(game.player.pitch + game.player.weapon.kick_pitch, -MAX_PITCH_RAD, MAX_PITCH_RAD)
-    let render_time = if a > 0.0 { game.time + a * FIXED_DT } else { game.time }
+
+    let cam_yaw = if game.intermission { game.intermission_cam.yaw } else { game.player.yaw }
+    // Pass raw player.pitch; renderer adds hud.punch_pitch once (no double-apply!)
+    let cam_pitch = if game.intermission {
+        game.intermission_cam.pitch
+    } else {
+        clamp_f64(game.player.pitch, MIN_PITCH_RAD, MAX_PITCH_UP_RAD)
+    }
+    let render_time = if a < 1.0 && game.time >= FIXED_DT {
+        game.time - (1.0 - a) * FIXED_DT
+    } else {
+        game.time
+    }
 
     let submodels: Vec<RenderSubmodel> = Vec.with_capacity<RenderSubmodel>(game.brushes.len())
     for b in game.brushes {
         if b.active && b.visible {
-            let b_origin = if a > 0.0 && b.has_prev_origin {
+            let b_origin = if a < 1.0 && b.has_prev_origin {
                 let d = b.origin.sub(b.prev_origin)
                 if d.len_sq() < 2304.0 {
-                    b.origin.add_scaled(d, a)
+                    b.prev_origin.add_scaled(d, a)
                 } else {
                     b.origin
                 }
@@ -5576,7 +7300,21 @@ pub fn build_render_scene_interpolated(bsp: BspMap, game: GameState, models: Vec
                 model_idx: b.model_idx
                 origin: b_origin
                 visible: true
+                frame: b.frame
             })
+        }
+    }
+
+    let dlights: Vec<RenderDLight> = Vec.with_capacity<RenderDLight>(16)
+
+    // Player muzzle flash & Quad Damage dynamic lights
+    if !game.intermission && game.player.alive {
+        if game.player.weapon.muzzle_flash > 0.0 {
+            let basis = angles_to_basis(game.player.yaw, game.player.pitch, 0.0)
+            push_dlight(mut dlights, cam_pos.add_scaled(basis.forward, 24.0), 200.0)
+        }
+        if game.player.quad_timer > 0.0 {
+            push_dlight(mut dlights, cam_pos, 200.0)
         }
     }
 
@@ -5599,15 +7337,18 @@ pub fn build_render_scene_interpolated(bsp: BspMap, game: GameState, models: Vec
         if !m.active {
             continue
         }
-        let m_origin = if a > 0.0 && m.has_prev_origin {
+        let m_origin = if a < 1.0 && m.has_prev_origin {
             let d = m.origin.sub(m.prev_origin)
             if d.len_sq() < 2304.0 {
-                m.origin.add_scaled(d, a)
+                m.prev_origin.add_scaled(d, a)
             } else {
                 m.origin
             }
         } else {
             m.origin
+        }
+        if m.muzzle_flash > 0.0 {
+            push_dlight(mut dlights, vec3(m_origin.x, m_origin.y, m_origin.z + 20.0), 180.0)
         }
         entities.push(RenderEntity {
             model_id: m.model_id
@@ -5656,6 +7397,10 @@ pub fn build_render_scene_interpolated(bsp: BspMap, game: GameState, models: Vec
             })
         } else {
             let spin_yaw = wrap_angle(it.yaw + render_time * 1.8)
+            // Keep powerups/keys/sigil bright; let weapons/armor/backpacks be shaded by R_LightPoint!
+            let is_glowing = it.kind == PICKUP_QUAD || it.kind == PICKUP_INVULN ||
+                it.kind == PICKUP_INVIS || it.kind == PICKUP_SUIT ||
+                it.kind == PICKUP_KEY1 || it.kind == PICKUP_KEY2 || it.kind == PICKUP_SIGIL
             entities.push(RenderEntity {
                 model_id: it.model_id
                 origin: it.origin
@@ -5664,7 +7409,7 @@ pub fn build_render_scene_interpolated(bsp: BspMap, game: GameState, models: Vec
                 frame: 0
                 skin: it.skin
                 scale: 1.0
-                fullbright: true
+                fullbright: is_glowing
                 fallback_kind: it.fallback_kind
             })
         }
@@ -5673,10 +7418,18 @@ pub fn build_render_scene_interpolated(bsp: BspMap, game: GameState, models: Vec
         if !p.active {
             continue
         }
-        let p_origin = if a > 0.0 {
-            p.origin.add_scaled(p.vel, a * FIXED_DT)
+        let p_origin = if a < 1.0 && p.has_prev_origin {
+            let d = p.origin.sub(p.prev_origin)
+            if d.len_sq() < 16384.0 {
+                p.prev_origin.add_scaled(d, a)
+            } else {
+                p.origin
+            }
         } else {
             p.origin
+        }
+        if p.kind == PROJ_ROCKET || p.kind == PROJ_LAVABALL {
+            push_dlight(mut dlights, p_origin, 200.0)
         }
         entities.push(RenderEntity {
             model_id: p.model_id
@@ -5693,6 +7446,12 @@ pub fn build_render_scene_interpolated(bsp: BspMap, game: GameState, models: Vec
 
     let effects: Vec<RenderEffect> = Vec.with_capacity<RenderEffect>(game.effects.len())
     for fx in game.effects {
+        if fx.kind == FX_EXPLOSION && fx.duration > 0.001 {
+            let rem = clamp_f64(1.0 - fx.age / fx.duration, 0.0, 1.0)
+            push_dlight(mut dlights, fx.origin, 350.0 * rem)
+        } else if fx.kind == FX_LIGHTNING {
+            push_dlight(mut dlights, fx.target, 220.0)
+        }
         effects.push(RenderEffect {
             kind: fx.kind
             origin: fx.origin
@@ -5704,21 +7463,22 @@ pub fn build_render_scene_interpolated(bsp: BspMap, game: GameState, models: Vec
         })
     }
 
-    let r_bob_phase = if a > 0.0 && game.player.has_prev_state {
+    let r_bob_phase = if a < 1.0 && game.player.has_prev_state {
         let dp = wrap_angle(game.player.bob_phase - game.player.prev_bob_phase)
-        wrap_angle(game.player.bob_phase + dp * a)
+        wrap_angle(game.player.prev_bob_phase + dp * a)
     } else {
         game.player.bob_phase
     }
-    let r_bob_amp = if a > 0.0 && game.player.has_prev_state {
-        clamp_f64(game.player.bob_amp + (game.player.bob_amp - game.player.prev_bob_amp) * a, 0.0, 1.2)
+    let r_bob_amp = if a < 1.0 && game.player.has_prev_state {
+        clamp_f64(game.player.prev_bob_amp + (game.player.bob_amp - game.player.prev_bob_amp) * a, 0.0, 6.4)
     } else {
         game.player.bob_amp
     }
-    let w_bob_x = det_cos(r_bob_phase) * r_bob_amp * 4.0
-    let w_bob_y = abs_f64(det_sin(r_bob_phase)) * r_bob_amp * 4.0
+    let bob_norm = clamp_f64(r_bob_amp / 6.4, 0.0, 1.2)
+    let w_bob_x = det_cos(r_bob_phase) * bob_norm * 4.0
+    let w_bob_y = abs_f64(det_sin(r_bob_phase)) * bob_norm * 4.0
     let view_weapon = RenderViewWeapon {
-        model_id: weapon_model_id(game.player.weapon.current)
+        model_id: if game.intermission { -1 } else { weapon_model_id(game.player.weapon.current) }
         frame: resolve_weapon_render_frame(game.player.weapon, models)
         skin: 0
         bob_x: w_bob_x
@@ -5741,24 +7501,34 @@ pub fn build_render_scene_interpolated(bsp: BspMap, game: GameState, models: Vec
         items_mask: game.player.items_mask
         pain_flash: game.player.pain_flash
         pickup_flash: game.player.pickup_flash
-        show_crosshair: true
+        show_crosshair: !game.intermission
         alive: game.player.alive
         kills: game.kills
         total_monsters: game.total_monsters
         level_name: bsp.name.clone()
         message: game.message.clone()
         message_timer: game.message_timer
+        show_scoreboard: game.show_scoreboard
+        view_roll: if game.intermission { 0.0 } else { game.player.view_roll }
+        punch_pitch: if game.intermission { 0.0 } else { game.player.weapon.kick_pitch + game.player.pain_punch }
+        secrets_found: game.secrets_found
+        total_secrets: game.total_secrets
+        level_time: game.time
+        pentagram_active: game.player.invuln_timer > 0.0
+        intermission: game.intermission
+        sigils_mask: game.completed_episodes
     }
 
     RenderScene {
         cam_pos
-        cam_yaw: game.player.yaw
+        cam_yaw
         cam_pitch
         time: render_time
-        underwater_contents: game.player.eye_contents
+        underwater_contents: if game.intermission { CONTENTS_EMPTY } else { game.player.eye_contents }
         submodels
         entities
         effects
+        dlights
         view_weapon
         hud
     }
@@ -5766,7 +7536,7 @@ pub fn build_render_scene_interpolated(bsp: BspMap, game: GameState, models: Vec
 
 /// Builds the complete `RenderScene` snapshot for `renderer.blood` with model-aware demo fallback frame mapping.
 pub fn build_render_scene_with_models(bsp: BspMap, game: GameState, models: Vec<MdlModel>) -> RenderScene {
-    build_render_scene_interpolated(bsp, game, models, 0.0)
+    build_render_scene_interpolated(bsp, game, models, 1.0)
 }
 
 /// Builds the complete `RenderScene` snapshot for `renderer.blood` from `GameState`.

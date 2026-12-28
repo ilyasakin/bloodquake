@@ -337,13 +337,13 @@
       <span class="tag">Pure Blood · BSP29 + MDL · 0-Import Wasm</span>
     </div>
     <div class="toolbar">
-      <select id="map-select" title="Select Map (Tab / M to cycle)">
+      <select id="map-select" title="Select Map (M to cycle)">
         <option value="demo">demo</option>
       </select>
       <button class="primary" id="btn-open" title="Load Quake 1 pak0.pak">Open .PAK</button>
       <button id="btn-demo" title="Load built-in deterministic demo level">Demo</button>
       <button id="btn-sfx" title="Toggle PAK WAV / Synth SFX">SFX: ON</button>
-      <button id="btn-ambient" title="Toggle Dark Ambient Drone">Ambient: ON</button>
+      <button id="btn-ambient" title="Toggle Map Ambient Audio">Ambient: ON</button>
       <button id="btn-fs" title="Toggle Fullscreen 4:3 (F)">Fullscreen</button>
       <input type="file" id="pak-file" accept=".pak,.PAK" hidden />
     </div>
@@ -374,8 +374,8 @@
 
   <div class="settings-bar">
     <div class="setting-group">
-      <label for="sens-slider">Mouse Sens <span id="sens-val">1.0x</span></label>
-      <input type="range" id="sens-slider" min="0.2" max="3.0" step="0.1" value="1.0" />
+      <label for="sens-slider" title="QuakeSpasm sensitivity (m_yaw = 0.022 deg/px; default 3.0)">Sensitivity <span id="sens-val">3.0</span></label>
+      <input type="range" id="sens-slider" min="1.0" max="10.0" step="0.1" value="3.0" />
       <label><input type="checkbox" id="invert-y" /> Invert Y</label>
       <label for="vol-slider">Vol <span id="vol-val">85%</span></label>
       <input type="range" id="vol-slider" min="0" max="100" step="5" value="85" />
@@ -391,7 +391,7 @@
     <div>
       <b>WASD</b> Move/Air-Strafe · <b>Mouse / Arrows</b> 3D Look · <b>Space</b> Jump/Respawn ·
       <b>Click / Ctrl</b> Fire · <b>E</b> Use · <b>1–8 / Wheel</b> Weapons · <b>R</b> Restart (dead) ·
-      <b>F</b> Fullscreen · <b>Tab / M</b> Next Map · <b>Esc</b> Pause
+      <b>F</b> Fullscreen · <b>Tab</b> Scoreboard · <b>M</b> Next Map · <b>Esc</b> Pause
     </div>
     <div>Drop <code>pak0.pak</code> onto window</div>
   </div>
@@ -468,13 +468,17 @@
       } catch (_) { /* ignore storage restrictions */ }
     }
 
-    let mouseSens = Math.max(0.2, Math.min(3.0, parseFloat(readPref('bq.mouseSens', '1.0')) || 1.0));
+    const DEFAULT_QUAKE_SENS = 3.0;
+    let mouseSens = Math.max(
+      1.0,
+      Math.min(10.0, parseFloat(readPref('bq.quakeSens', String(DEFAULT_QUAKE_SENS))) || DEFAULT_QUAKE_SENS),
+    );
     let invertY = readPref('bq.invertY', '0') === '1';
     let masterVolPct = Math.max(0, Math.min(100, parseInt(readPref('bq.masterVol', '85'), 10)));
     if (!Number.isFinite(masterVolPct)) masterVolPct = 85;
 
     sensSlider.value = mouseSens.toFixed(1);
-    sensVal.textContent = `${mouseSens.toFixed(1)}x`;
+    sensVal.textContent = mouseSens.toFixed(1);
     invertYBox.checked = invertY;
     volSlider.value = String(masterVolPct);
     volVal.textContent = `${masterVolPct}%`;
@@ -605,6 +609,7 @@
 
     function updateStatusHud(st, opts = {}) {
       if (!st) return;
+      audio.updateAmbient(st);
       const fromExplicitLoad = Boolean(opts.fromExplicitLoad);
       const mapName = st.map_name || 'demo';
       const prevMapName = lastMapName;
@@ -701,7 +706,7 @@
         } else {
           const res = mainEngine.loadPak(bytes);
           ms = performance.now() - t0;
-          status = res.status;
+          status = mainEngine.hud();
           maps = res.maps;
           blitPixels(res.pixels);
         }
@@ -714,10 +719,12 @@
         lastStatusMessage = '';
         clearAllInputs();
         setPaused(false);
-        const { wavCount } = audio.loadPak(bytes);
+        const { wavCount, ambientCount } = audio.loadPak(bytes);
         populateMapSelect(maps, status.map_name);
         updateStatusHud(status, { fromExplicitLoad: true });
-        const sfxInfo = wavCount > 0 ? `${wavCount} PAK WAVs` : 'Synth SFX';
+        const sfxInfo = wavCount > 0
+          ? `${wavCount} PAK WAVs · ${ambientCount} ambient loops`
+          : 'Synth SFX';
         setNotice(`Loaded ${label} (${status.map_name}, ${maps.length} map${maps.length === 1 ? '' : 's'}) in ${ms.toFixed(1)}ms · ${sfxInfo}`);
         return true;
       } catch (err) {
@@ -751,7 +758,7 @@
         } else {
           const res = mainEngine.loadMap(mapName);
           ms = performance.now() - t0;
-          status = res.status;
+          status = mainEngine.hud();
           blitPixels(res.pixels);
         }
 
@@ -813,7 +820,9 @@
     let lastTurnBit = 0;
     let lastLookBit = 0;
 
-    const BASE_SENS_MRAD_PER_PX = 2.4;
+    // Authentic QuakeSpasm m_yaw / m_pitch = 0.022 deg/count (0.383972 mrad per sensitivity unit).
+    // At Quake default sensitivity 3.0: 3.0 * 0.383972 = 1.1519 mrad/px.
+    const QUAKE_M_YAW_MRAD = (0.022 * Math.PI / 180) * 1000;
     // Full 360° per-frame sanity cap; engine wrap_angle/pitch clamp handles arbitrary deltas cleanly.
     const MAX_DELTA_MRAD = 6283;
     // Reject only physically impossible OS warp glitches (> 4000px), never legitimate coalesced swipes.
@@ -889,6 +898,7 @@
         case 'ControlRight': return BTN.FIRE;
         case 'ShiftLeft':
         case 'ShiftRight': return BTN.RUN;
+        case 'Tab': return BTN.SCOREBOARD;
         default: return 0;
       }
     }
@@ -931,7 +941,7 @@
         return;
       }
 
-      if ((e.code === 'Tab' || e.code === 'KeyM') && !e.repeat) {
+      if (e.code === 'KeyM' && !e.repeat) {
         e.preventDefault();
         blurFocusedControl();
         cycleMap();
@@ -976,6 +986,9 @@
     });
 
     window.addEventListener('keyup', (e) => {
+      if (e.code === 'Tab') {
+        e.preventDefault();
+      }
       if (e.key === 'Meta' || e.key === 'Alt') {
         clearAllInputs();
         return;
@@ -1046,7 +1059,7 @@
       if (paused || !lastAlive) return;
       if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
       if (Math.abs(dx) > MAX_IMPOSSIBLE_SPIKE_PX || Math.abs(dy) > MAX_IMPOSSIBLE_SPIKE_PX) return;
-      const scale = BASE_SENS_MRAD_PER_PX * mouseSens;
+      const scale = QUAKE_M_YAW_MRAD * mouseSens;
       // Quake yaw: +CCW (left), -CW (right); pitch: +down, -up
       pendingYawMrad += -dx * scale;
       pendingPitchMrad += (invertY ? -dy : dy) * scale;
@@ -1076,7 +1089,7 @@
         const dy = e.clientY - lastDragY;
         lastDragX = e.clientX;
         lastDragY = e.clientY;
-        accumulateMouseDelta(dx * 1.4, dy * 1.4);
+        accumulateMouseDelta(dx, dy);
       }
     }, { passive: true });
 
@@ -1125,9 +1138,9 @@
 
     // Settings controls
     sensSlider.addEventListener('input', () => {
-      mouseSens = Math.max(0.2, Math.min(3.0, parseFloat(sensSlider.value) || 1.0));
-      sensVal.textContent = `${mouseSens.toFixed(1)}x`;
-      writePref('bq.mouseSens', mouseSens.toFixed(1));
+      mouseSens = Math.max(1.0, Math.min(10.0, parseFloat(sensSlider.value) || DEFAULT_QUAKE_SENS));
+      sensVal.textContent = mouseSens.toFixed(1);
+      writePref('bq.quakeSens', mouseSens.toFixed(1));
     });
     sensSlider.addEventListener('change', () => sensSlider.blur());
 
@@ -1374,10 +1387,10 @@
         const renderMs = performance.now() - t0;
         blitPixels(pixels);
 
-        // Throttle status() (which hashes the 256KB framebuffer + JSON parses) & DOM writes to ~12.5 Hz
+        // Throttle lightweight hud() (no 256KB framebuffer hash) & DOM writes to ~12.5 Hz
         if (ts - lastHudTs >= 80) {
           lastHudTs = ts;
-          updateStatusHud(mainEngine.status());
+          updateStatusHud(mainEngine.hud());
         }
         recordFramePerf(ts, renderMs);
       } else {
@@ -1415,7 +1428,7 @@
         try {
           mainEngine = await BloodQuakeWasm.load('./bloodquake.wasm');
           const initRes = mainEngine.init(null);
-          initStatus = initRes.status;
+          initStatus = mainEngine.hud();
           initMaps = initRes.maps;
           blitPixels(initRes.pixels);
           elFps.title = 'Main-thread Wasm fallback';
@@ -1435,6 +1448,14 @@
       const modeTag = workerClient ? 'Worker' : 'Main-Thread';
       setNotice(`Ready in built-in demo map (${initStatus.map_name}, ${modeTag}) · Drop pak0.pak to play Quake 1`);
       refreshAudioUi();
+
+      globalThis.__bloodquakeDebug = () => ({
+        mode: workerClient ? 'worker' : 'main',
+        map: lastMapName,
+        pak: pakLabel,
+        sens: mouseSens,
+        audio: audio.getStats(),
+      });
 
       requestAnimationFrame(tickLoop);
 

@@ -10,8 +10,8 @@ priv const VIEW_H_I64: i64 = 176
 priv const HALF_W: f64 = 160.0
 priv const HALF_H: f64 = 88.0
 priv const PROJ_X: f64 = 160.0
-priv const PROJ_Y: f64 = 160.0
-priv const TOP_SLOPE: f64 = 0.55 // HALF_H / PROJ_Y = 88.0 / 160.0
+priv const PROJ_Y: f64 = 133.33333333333334 // Authentic 4:3 CRT pixel aspect (1.2) on 320x200
+priv const TOP_SLOPE: f64 = 0.66 // HALF_H / PROJ_Y = 88.0 / 133.33333333333334
 priv const NEAR_Z: f64 = 2.0
 priv const VIEWMODEL_NEAR_Z: f64 = 1.0
 priv const SPAN_SUBDIV: u64 = 16
@@ -101,6 +101,14 @@ pub struct RenderSubmodel {
     pub model_idx: u64
     pub origin: Vec3
     pub visible: bool = true
+    pub frame: u8 = 0
+}
+
+/// Dynamic world point light (rockets, explosions, muzzle flashes, Quad Damage).
+@derive(Copy)
+pub struct RenderDLight {
+    pub origin: Vec3
+    pub radius: f64
 }
 
 /// World-space 3D `.mdl` alias entity (enemies, pickups, projectiles).
@@ -147,9 +155,18 @@ pub struct HudState {
     pub alive: bool = true
     pub kills: u32 = 0
     pub total_monsters: u32 = 0
+    pub secrets_found: u32 = 0
+    pub total_secrets: u32 = 0
+    pub level_time: f64 = 0.0
     pub level_name: str = ""
     pub message: str = ""
     pub message_timer: f64 = 0.0
+    pub show_scoreboard: bool = false
+    pub view_roll: f64 = 0.0
+    pub punch_pitch: f64 = 0.0
+    pub pentagram_active: bool = false
+    pub intermission: bool = false
+    pub sigils_mask: u32 = 0
 }
 
 /// 3D visual combat & world effect kinds rendered deterministically in Z-buffered 3D space.
@@ -181,6 +198,7 @@ pub struct RenderScene {
     pub submodels: Vec<RenderSubmodel> = []
     pub entities: Vec<RenderEntity> = []
     pub effects: Vec<RenderEffect> = []
+    pub dlights: Vec<RenderDLight> = []
     pub view_weapon: RenderViewWeapon = RenderViewWeapon {}
     pub hud: HudState = HudState {}
 }
@@ -232,6 +250,9 @@ priv struct HudPicCache {
     wad_entries: u64
     wad_bytes: u64
     sbar: i32
+    ibar: i32
+    scorebar: i32
+    disc: i32
     num: Vec<i32>
     num_minus: i32
     anum: Vec<i32>
@@ -244,6 +265,9 @@ priv struct HudPicCache {
     face_quad: i32
     armor: Vec<i32>
     ammo: Vec<i32>
+    inv_wpn: Vec<i32>
+    inv2_wpn: Vec<i32>
+    sigil: Vec<i32>
     key_silver: i32
     key_gold: i32
     pow_quad: i32
@@ -266,6 +290,8 @@ pub struct RenderScratch {
     proj_verts: Vec<ScreenVert>
     face_lm: Vec<i64>
     lightstyles: Vec<i64>
+    lightstyles_u32: Vec<u32>
+    active_dlights: Vec<RenderDLight>
     mdl_cam: Vec<ClipVert>
     turb_sin: Vec<i32>
     col_kx: Vec<f64>
@@ -283,6 +309,7 @@ pub struct RenderScratch {
     tex_anim_off: Vec<u64>
     tex_anim_len: Vec<u64>
     tex_anim_frames: Vec<u64>
+    tex_alt_idx: Vec<i32>
     tex_invisible: Vec<u8>
     tex_pow2: Vec<u8>
     tex_w_shift: Vec<u32>
@@ -296,6 +323,9 @@ priv fn empty_hud_pic_cache() -> HudPicCache {
         wad_entries: 0
         wad_bytes: 0
         sbar: -1
+        ibar: -1
+        scorebar: -1
+        disc: -1
         num: Vec.filled<i32>(10, -1)
         num_minus: -1
         anum: Vec.filled<i32>(10, -1)
@@ -308,6 +338,9 @@ priv fn empty_hud_pic_cache() -> HudPicCache {
         face_quad: -1
         armor: Vec.filled<i32>(3, -1)
         ammo: Vec.filled<i32>(4, -1)
+        inv_wpn: Vec.filled<i32>(7, -1)
+        inv2_wpn: Vec.filled<i32>(7, -1)
+        sigil: Vec.filled<i32>(4, -1)
         key_silver: -1
         key_gold: -1
         pow_quad: -1
@@ -350,6 +383,8 @@ pub fn RenderScratch.new() -> RenderScratch {
         proj_verts: Vec.with_capacity<ScreenVert>(64)
         face_lm: Vec.filled<i64>(1024, 32768)
         lightstyles: Vec.filled<i64>(64, 264)
+        lightstyles_u32: Vec.filled<u32>(64, 264)
+        active_dlights: Vec.with_capacity<RenderDLight>(16)
         mdl_cam: Vec.with_capacity<ClipVert>(1024)
         turb_sin
         col_kx
@@ -367,6 +402,7 @@ pub fn RenderScratch.new() -> RenderScratch {
         tex_anim_off: []
         tex_anim_len: []
         tex_anim_frames: []
+        tex_alt_idx: []
         tex_invisible: []
         tex_pow2: []
         tex_w_shift: []
@@ -543,34 +579,44 @@ pub fn render_frame(
 
     // 3. Evaluate animated Quake lightstyles (1..11; 0 and 12..63 are always constant 'm' = 264)
     for s in 1..12 {
-        scratch.lightstyles[s] = eval_lightstyle(s.to_u8(), safe_time)
+        let ls = eval_lightstyle(s.to_u8(), safe_time)
+        scratch.lightstyles[s] = ls
+        scratch.lightstyles_u32[s] = if ls > 0 { ls.to_u32() } else { 0 }
     }
 
-    // 4. Build camera basis and world-space view frustum planes
-    let cam = build_camera_ctx(scene.cam_pos, scene.cam_yaw, scene.cam_pitch, safe_time)
+    // 4. Build camera basis (with V_CalcRoll strafe roll & punch_pitch recoil) and frustum planes
+    let safe_roll = if scene.hud.view_roll == scene.hud.view_roll {
+        clamp_f64(scene.hud.view_roll, -0.25, 0.25)
+    } else {
+        0.0
+    }
+    let safe_punch = if scene.hud.punch_pitch == scene.hud.punch_pitch {
+        clamp_f64(scene.hud.punch_pitch, -0.35, 0.35)
+    } else {
+        0.0
+    }
+    let eff_pitch = clamp_f64(scene.cam_pitch + safe_punch, -1.4835, 1.4835)
+    let cam = build_camera_ctx(scene.cam_pos, scene.cam_yaw, eff_pitch, safe_roll, safe_time)
+
+    // 4b. Collect active per-frame dynamic lights (up to 16, zero heap alloc)
+    collect_active_dlights(scene, cam, mut scratch)
 
     // 5. Bump monotonic face-seen stamp (O(1) deduplication across leaves)
     ensure_face_seen(bsp.faces.len(), mut scratch)
 
-    // 6. World BSP model 0 traversal with PVS visibility + frustum AABB culling
+    // 6. World BSP model 0 traversal with FatPVS visibility + frustum AABB culling
     render_bsp_world(bsp, cam, mut scratch, mut fb)
 
-    // 7. Active brush submodels (func_door, func_plat, func_button, etc.)
+    // 7. Active brush submodels (func_door, func_plat, func_button, func_wall, etc.)
     for sub in scene.submodels {
         if sub.visible && sub.model_idx > 0 && sub.model_idx < bsp.models.len() {
-            render_bsp_submodel(bsp, sub.model_idx, sub.origin, cam, mut scratch, mut fb)
+            render_bsp_submodel(bsp, sub.model_idx, sub.origin, sub.frame != 0, cam, mut scratch, mut fb)
         }
     }
 
-    // 8. World-space 3D .mdl entities (enemies, pickups, torches, rockets)
-    let need_dlight = scene.view_weapon.muzzle_flash || !scene.effects.is_empty()
+    // 8. World-space 3D .mdl entities (enemies, pickups, torches, rockets) lit by R_LightPoint + dlights
     for ent in scene.entities {
-        let dlight = if need_dlight {
-            compute_entity_dlight_boost(ent.origin, cam.pos, scene.view_weapon.muzzle_flash, scene.effects)
-        } else {
-            0.0
-        }
-        render_world_entity(models, ent, cam, dlight, mut scratch, mut fb)
+        render_world_entity(bsp, models, ent, cam, mut scratch, mut fb)
     }
 
     // 8a. Fill only uncovered background pixels (zbuf == 0) before alpha-blended effects & view weapon
@@ -581,8 +627,11 @@ pub fn render_frame(
         render_effects(scene.effects, cam, scratch, mut fb)
     }
 
-    // 9. First-person view weapon (.mdl in camera space, depth-isolated above world)
-    render_view_weapon(models, scene.view_weapon, safe_time, mut scratch, mut fb)
+    // 9. First-person view weapon (.mdl in camera space, hidden when dead, invisible, or in intermission)
+    let hide_vm = !scene.hud.alive || (scene.hud.items_mask & ITEM_INVIS) != 0 || scene.hud.intermission
+    if !hide_vm {
+        render_view_weapon(bsp, models, scene.view_weapon, cam, safe_time, mut scratch, mut fb)
+    }
 
     // 10. Underwater screen warp & tint when camera is submerged
     if scene.underwater_contents == CONTENTS_WATER
@@ -599,18 +648,65 @@ pub fn render_frame(
         apply_viewport_blends(eff_pain, scene.hud.pickup_flash, scene.hud.items_mask, mut fb)
     }
 
-    // 12. Subtle crosshair & transient HUD message / level label
-    if scene.hud.show_crosshair && scene.hud.alive {
+    // 12. Subtle crosshair & transient HUD message / IBAR / scoreboard / intermission overlays
+    if scene.hud.show_crosshair && scene.hud.alive && !scene.hud.intermission {
         draw_crosshair(mut fb)
     }
     draw_viewport_overlays(scene.hud, scratch, mut fb)
 
-    // 13. Quake status bar (y = 176..200)
+    // 13. Quake status bar / scorebar (y = 176..200)
     draw_status_bar(scene.hud, scratch, mut fb)
 }
 
-priv fn build_camera_ctx(pos: Vec3, yaw: f64, pitch: f64, time: f64) -> CameraCtx {
-    let basis = angles_to_basis(yaw, pitch, 0.0)
+priv fn collect_active_dlights(scene: RenderScene, cam: CameraCtx, mut scratch: RenderScratch) -> () {
+    scratch.active_dlights.clear()
+    let has_cam_dl = false
+    for dl in scene.dlights {
+        if scratch.active_dlights.len() >= 16 {
+            break
+        }
+        if dl.radius > 1.0
+            && dl.radius == dl.radius
+            && dl.origin.x == dl.origin.x
+            && dl.origin.y == dl.origin.y
+            && dl.origin.z == dl.origin.z
+        {
+            if dl.origin.dist_sq(cam.pos) < 2304.0 {
+                has_cam_dl = true
+            }
+            scratch.active_dlights.push(dl)
+        }
+    }
+    if scene.view_weapon.muzzle_flash && !has_cam_dl && scratch.active_dlights.len() < 16 {
+        scratch.active_dlights.push(RenderDLight {
+            origin: cam.pos.add_scaled(cam.fwd, 16.0)
+            radius: 220.0
+        })
+    }
+    if scene.dlights.is_empty() && !scene.effects.is_empty() {
+        for fx in scene.effects {
+            if scratch.active_dlights.len() >= 16 {
+                break
+            }
+            if fx.kind == FX_EXPLOSION || fx.kind == FX_MUZZLE || fx.kind == FX_LIGHTNING {
+                let dur = max_f64(fx.duration, 0.01)
+                let life = clamp_f64(1.0 - fx.age / dur, 0.0, 1.0)
+                if life > 0.01 {
+                    let r = if fx.kind == FX_EXPLOSION {
+                        max_f64(fx.radius * 6.0, 220.0) * life
+                    } else {
+                        180.0 * life
+                    }
+                    scratch.active_dlights.push(RenderDLight { origin: fx.origin, radius: r })
+                }
+            }
+        }
+    }
+}
+
+priv fn build_camera_ctx(pos: Vec3, yaw: f64, pitch: f64, roll: f64, time: f64) -> CameraCtx {
+    // Negate roll so positive V_CalcRoll (strafing right) tilts camera right per Quake AngleVectors.
+    let basis = angles_to_basis(yaw, pitch, -roll)
     let fwd = basis.forward
     let right = basis.right
     let up = basis.up
@@ -734,8 +830,14 @@ priv fn compute_palette_sig(assets: QuakeAssets) -> u64 {
 }
 
 priv fn quake_gamma_u8(v: u8) -> u8 {
-    let f = v.to_f64()
-    clamp_u8_i64(floor_i64(f * 0.68 + det_sqrt(f) * 5.12 + 0.5))
+    // Deterministic power-law gamma (v_gamma = 0.875 = 7/8 via det_sqrt, bit-exact Native == Wasm)
+    if v == 0 {
+        return 0
+    }
+    let x = v.to_f64() * (1.0 / 255.0)
+    let x8 = det_sqrt(det_sqrt(det_sqrt(x)))
+    let g = if x8 > 0.000001 { x / x8 } else { x }
+    clamp_u8_i64(floor_i64(g * 255.0 + 0.5))
 }
 
 priv fn ensure_palette_luts(assets: QuakeAssets, mut scratch: RenderScratch) -> () {
@@ -858,6 +960,7 @@ priv fn ensure_tex_anim_cache(bsp: BspMap, mut scratch: RenderScratch) -> () {
     scratch.tex_anim_off.clear()
     scratch.tex_anim_len.clear()
     scratch.tex_anim_frames.clear()
+    scratch.tex_alt_idx.clear()
     scratch.tex_invisible.clear()
     scratch.tex_pow2.clear()
     scratch.tex_w_shift.clear()
@@ -879,18 +982,26 @@ priv fn ensure_tex_anim_cache(bsp: BspMap, mut scratch: RenderScratch) -> () {
         if grp < 0 {
             scratch.tex_anim_off.push(0)
             scratch.tex_anim_len.push(0)
+            scratch.tex_alt_idx.push(-1)
             continue
         }
+        let alt_grp = if grp == 0 { 1 } else { 0 }
+        let alt_first: i32 = -1
         for s in 0..10 {
             slots[s] = -1
         }
         for j in 0..n {
             let name_j = bsp.textures[j].name
             let (gj, sj) = anim_tex_group_slot(name_j)
-            if gj == grp && sj >= 0 && sj < 10 && anim_tex_suffix_eq(name_i, name_j) {
-                slots[sj.to_u64()] = j.to_i64()
+            if sj >= 0 && sj < 10 && anim_tex_suffix_eq(name_i, name_j) {
+                if gj == grp {
+                    slots[sj.to_u64()] = j.to_i64()
+                } else if gj == alt_grp && (alt_first < 0 || sj == 0) {
+                    alt_first = j.to_i32()
+                }
             }
         }
+        scratch.tex_alt_idx.push(alt_first)
         let off = scratch.tex_anim_frames.len()
         let count: u64 = 0
         for step in 0..10 {
@@ -963,6 +1074,9 @@ priv fn ensure_hud_pic_cache(wad: Wad2, mut scratch: RenderScratch) -> () {
 
     let pics: Vec<QPic> = []
     hc.sbar = add_cached_pic(wad, "SBAR", "sbar", mut pics)
+    hc.ibar = add_cached_pic(wad, "IBAR", "ibar", mut pics)
+    hc.scorebar = add_cached_pic(wad, "SCOREBAR", "scorebar", mut pics)
+    hc.disc = add_cached_pic(wad, "DISC", "disc", mut pics)
     for d in 0..10 {
         hc.num[d] = add_cached_pic(wad, "NUM_$d", "num_$d", mut pics)
         hc.anum[d] = add_cached_pic(wad, "ANUM_$d", "anum_$d", mut pics)
@@ -985,6 +1099,24 @@ priv fn ensure_hud_pic_cache(wad: Wad2, mut scratch: RenderScratch) -> () {
     hc.ammo[1] = add_cached_pic(wad, "SB_NAILS", "sb_nails", mut pics)
     hc.ammo[2] = add_cached_pic(wad, "SB_ROCKET", "sb_rocket", mut pics)
     hc.ammo[3] = add_cached_pic(wad, "SB_CELLS", "sb_cells", mut pics)
+    hc.inv_wpn[0] = add_cached_pic(wad, "INV_SHOTGUN", "inv_shotgun", mut pics)
+    hc.inv_wpn[1] = add_cached_pic(wad, "INV_SSHOTGUN", "inv_sshotgun", mut pics)
+    hc.inv_wpn[2] = add_cached_pic(wad, "INV_NAILGUN", "inv_nailgun", mut pics)
+    hc.inv_wpn[3] = add_cached_pic(wad, "INV_SNAILGUN", "inv_snailgun", mut pics)
+    hc.inv_wpn[4] = add_cached_pic(wad, "INV_RLAUNCH", "inv_rlaunch", mut pics)
+    hc.inv_wpn[5] = add_cached_pic(wad, "INV_SRLAUNCH", "inv_srlaunch", mut pics)
+    hc.inv_wpn[6] = add_cached_pic(wad, "INV_LIGHTNG", "inv_lightng", mut pics)
+    hc.inv2_wpn[0] = add_cached_pic(wad, "INV2_SHOTGUN", "inv2_shotgun", mut pics)
+    hc.inv2_wpn[1] = add_cached_pic(wad, "INV2_SSHOTGUN", "inv2_sshotgun", mut pics)
+    hc.inv2_wpn[2] = add_cached_pic(wad, "INV2_NAILGUN", "inv2_nailgun", mut pics)
+    hc.inv2_wpn[3] = add_cached_pic(wad, "INV2_SNAILGUN", "inv2_snailgun", mut pics)
+    hc.inv2_wpn[4] = add_cached_pic(wad, "INV2_RLAUNCH", "inv2_rlaunch", mut pics)
+    hc.inv2_wpn[5] = add_cached_pic(wad, "INV2_SRLAUNCH", "inv2_srlaunch", mut pics)
+    hc.inv2_wpn[6] = add_cached_pic(wad, "INV2_LIGHTNG", "inv2_lightng", mut pics)
+    hc.sigil[0] = add_cached_pic(wad, "SB_SIGIL1", "sb_sigil1", mut pics)
+    hc.sigil[1] = add_cached_pic(wad, "SB_SIGIL2", "sb_sigil2", mut pics)
+    hc.sigil[2] = add_cached_pic(wad, "SB_SIGIL3", "sb_sigil3", mut pics)
+    hc.sigil[3] = add_cached_pic(wad, "SB_SIGIL4", "sb_sigil4", mut pics)
     hc.key_silver = add_cached_pic(wad, "SB_KEY1", "sb_key1", mut pics)
     hc.key_gold = add_cached_pic(wad, "SB_KEY2", "sb_key2", mut pics)
     hc.pow_quad = add_cached_pic(wad, "SB_QUAD", "sb_quad", mut pics)
@@ -1017,19 +1149,25 @@ priv fn render_bsp_world(
         let start = world.first_face.to_u64()
         let end = min_u64(start + world.num_faces.to_u64(), bsp.faces.len())
         for fi in start..end {
-            render_bsp_face(bsp, fi, world_origin, cam, mut scratch, mut fb)
+            render_bsp_face(bsp, fi, world_origin, false, cam, mut scratch, mut fb)
         }
         return
     }
 
-    // Find camera leaf and decompress PVS
+    // Find camera leaf and decompress FatPVS (NoVis fallback when camera is in SOLID/SKY leaf)
     let cam_leaf = bsp.find_leaf(cam.pos)
-    let use_pvs = cam_leaf > 0
+    let cam_contents = if cam_leaf > 0 && cam_leaf < bsp.leaves.len() {
+        bsp.leaves[cam_leaf].contents
+    } else {
+        CONTENTS_SOLID
+    }
+    let use_pvs = !bsp.visibility.is_empty()
+        && cam_leaf > 0
         && cam_leaf < bsp.leaves.len()
-        && bsp.leaves[cam_leaf].visofs >= 0
-        && !bsp.visibility.is_empty()
+        && cam_contents != CONTENTS_SOLID
+        && cam_contents != CONTENTS_SKY
     if use_pvs {
-        bsp.decompress_pvs_into(cam_leaf, mut scratch.pvs_buf)
+        bsp.fat_pvs_into(cam.pos, 8.0, mut scratch.pvs_buf)
     }
 
     // Front-to-back iterative BSP traversal (maximizes early-Z rejection)
@@ -1074,7 +1212,7 @@ priv fn render_bsp_world(
                 let fi = bsp.marksurfaces[ms_idx].to_u64()
                 if fi < num_seen && scratch.face_seen[fi] != stamp {
                     scratch.face_seen[fi] = stamp
-                    render_bsp_face(bsp, fi, world_origin, cam, mut scratch, mut fb)
+                    render_bsp_face(bsp, fi, world_origin, false, cam, mut scratch, mut fb)
                 }
             }
             continue
@@ -1126,6 +1264,7 @@ priv fn render_bsp_submodel(
     bsp: BspMap,
     model_idx: u64,
     origin: Vec3,
+    alt_frame: bool,
     cam: CameraCtx,
     mut scratch: RenderScratch,
     mut fb: Framebuffer
@@ -1142,7 +1281,7 @@ priv fn render_bsp_submodel(
     let start = m.first_face.to_u64()
     let end = min_u64(start + m.num_faces.to_u64(), bsp.faces.len())
     for fi in start..end {
-        render_bsp_face(bsp, fi, total_off, cam, mut scratch, mut fb)
+        render_bsp_face(bsp, fi, total_off, alt_frame, cam, mut scratch, mut fb)
     }
 }
 
@@ -1161,14 +1300,12 @@ priv struct FaceLmCtx {
     min_t: f64
     max_ls: f64
     max_lt: f64
-    k_num: f32
-    k_den: f32
+    k_scale: f32
     const_cm: f64
 }
 
 priv fn prepare_face_lm_ctx(bsp: BspMap, face: BspFace, scratch: RenderScratch) -> FaceLmCtx {
-    let default_num: f32 = 1290240.0
-    let default_den: f32 = 20480.0
+    let zero_scale: f32 = 0.0
     let none = FaceLmCtx {
         mode: LM_MODE_NONE
         built: true
@@ -1179,8 +1316,7 @@ priv fn prepare_face_lm_ctx(bsp: BspMap, face: BspFace, scratch: RenderScratch) 
         min_t: 0.0
         max_ls: 0.0
         max_lt: 0.0
-        k_num: default_num
-        k_den: default_den
+        k_scale: zero_scale
         const_cm: 24.0
     }
     if face.lightofs < 0 || face.lm_w == 0 || face.lm_h == 0 || face.style0 == 255 {
@@ -1202,37 +1338,33 @@ priv fn prepare_face_lm_ctx(bsp: BspMap, face: BspFace, scratch: RenderScratch) 
     let max_lt = (lh - 1).to_f64()
 
     if face.style1 == 255 {
-        // Fast path (~90% of Quake BSP faces): single lightstyle sampled directly from bsp.lightmaps
+        // Fast path (~90% of Quake BSP faces): linear WinQuake r_surf.c mapping (rows 0..14 overbright reachable!)
         let mult = scratch.lightstyles[(face.style0 & 63).to_u64()]
         if mult <= 0 {
             return FaceLmCtx {
                 mode: LM_MODE_CONST
                 built: true
                 lw, lh, base_off, min_s, min_t, max_ls, max_lt
-                k_num: default_num
-                k_den: default_den
-                const_cm: 62.0
+                k_scale: zero_scale
+                const_cm: 63.0
             }
         }
         if lw == 1 && lh == 1 {
             let bl = (bsp.lightmaps[base_off].to_i64() * mult).to_f64()
-            let cm = clamp_f64(1290240.0 / (20480.0 + bl), 0.0, 62.0)
+            let cm = clamp_f64((65280.0 - bl) * 0.0009765625, 0.0, 63.0)
             return FaceLmCtx {
                 mode: LM_MODE_CONST
                 built: true
                 lw, lh, base_off, min_s, min_t, max_ls, max_lt
-                k_num: default_num
-                k_den: default_den
+                k_scale: zero_scale
                 const_cm: cm
             }
         }
-        let inv_mult = 1.0 / mult.to_f64()
         return FaceLmCtx {
             mode: LM_MODE_SINGLE
             built: true
             lw, lh, base_off, min_s, min_t, max_ls, max_lt
-            k_num: (1290240.0 * inv_mult).to_f32()
-            k_den: (20480.0 * inv_mult).to_f32()
+            k_scale: (-(mult.to_f64() * 0.0009765625)).to_f32()
             const_cm: 24.0
         }
     }
@@ -1242,9 +1374,105 @@ priv fn prepare_face_lm_ctx(bsp: BspMap, face: BspFace, scratch: RenderScratch) 
         mode: LM_MODE_MULTI
         built: false
         lw, lh, base_off, min_s, min_t, max_ls, max_lt
-        k_num: default_num
-        k_den: default_den
+        k_scale: zero_scale
         const_cm: 24.0
+    }
+}
+
+priv fn face_dlight_peak_hit(
+    plane: Plane,
+    face: BspFace,
+    model_origin: Vec3,
+    ti: BspTexInfo,
+    dlights: Vec<RenderDLight>
+) -> f64 {
+    let peak: f64 = 0.0
+    let min_s = face.tex_min_s.to_f64()
+    let min_t = face.tex_min_t.to_f64()
+    let ext_s = max_f64(face.extents_s.to_f64(), 0.0)
+    let ext_t = max_f64(face.extents_t.to_f64(), 0.0)
+    for dl in dlights {
+        let local_o = dl.origin.sub(model_origin)
+        let dist = plane.dist_to(local_o)
+        // Reject dlights on the back side of the face so light never bleeds through solid walls
+        let signed_d = if face.side == 0 { dist } else { -dist }
+        if signed_d < -1.0 || signed_d >= dl.radius {
+            continue
+        }
+        let adist = std.f64.abs(dist)
+        let rad = dl.radius - adist
+        let imp = local_o.add_scaled(plane.normal, -dist)
+        let ls = imp.dot(ti.s_axis) + ti.s_offset - min_s
+        let lt = imp.dot(ti.t_axis) + ti.t_offset - min_t
+        let cs = clamp_f64(ls, 0.0, ext_s)
+        let ct = clamp_f64(lt, 0.0, ext_t)
+        let ds = ls - cs
+        let dt = lt - ct
+        let d2 = ds * ds + dt * dt + dist * dist
+        if d2 < dl.radius * dl.radius {
+            let hit_strength = rad - det_sqrt(ds * ds + dt * dt)
+            if hit_strength > peak {
+                peak = hit_strength
+            }
+        }
+    }
+    peak
+}
+
+/// Accumulates QuakeSpasm `R_AddDynamicLights` into `scratch.face_lm` for one lightmapped face.
+@inline(never)
+@overflow(wrap)
+priv fn add_face_dlights(
+    plane: Plane,
+    face: BspFace,
+    model_origin: Vec3,
+    ti: BspTexInfo,
+    mut scratch: RenderScratch
+) -> () {
+    let lm_w = face.lm_w.to_u64()
+    let lm_h = face.lm_h.to_u64()
+    let lm_size = lm_w * lm_h
+    if lm_size == 0 || lm_size > scratch.face_lm.len() {
+        return
+    }
+    let min_s = face.tex_min_s.to_f64()
+    let min_t = face.tex_min_t.to_f64()
+    let ext_s = max_f64(face.extents_s.to_f64(), 0.0)
+    let ext_t = max_f64(face.extents_t.to_f64(), 0.0)
+    let n_dl = scratch.active_dlights.len()
+    for dli in 0..n_dl {
+        let dl = scratch.active_dlights[dli]
+        let local_o = dl.origin.sub(model_origin)
+        let dist = plane.dist_to(local_o)
+        let signed_d = if face.side == 0 { dist } else { -dist }
+        if signed_d < -1.0 || signed_d >= dl.radius {
+            continue
+        }
+        let adist = std.f64.abs(dist)
+        let rad = dl.radius - adist
+        let imp = local_o.add_scaled(plane.normal, -dist)
+        let ls = imp.dot(ti.s_axis) + ti.s_offset - min_s
+        let lt = imp.dot(ti.t_axis) + ti.t_offset - min_t
+        let cs = clamp_f64(ls, 0.0, ext_s)
+        let ct = clamp_f64(lt, 0.0, ext_t)
+        let ds = ls - cs
+        let dt = lt - ct
+        if ds * ds + dt * dt + dist * dist >= dl.radius * dl.radius {
+            continue
+        }
+        let dst = scratch.face_lm.slice_mut(0, lm_size)
+        for ti_y in 0..lm_h {
+            let td = std.f64.abs(lt - (ti_y * 16).to_f64())
+            let row = ti_y * lm_w
+            for si_x in 0..lm_w {
+                let sd = std.f64.abs(ls - (si_x * 16).to_f64())
+                let d_approx = if sd > td { sd + td * 0.5 } else { td + sd * 0.5 }
+                if d_approx < rad {
+                    let add = ((rad - d_approx) * 256.0).to_i64()
+                    dst[row + si_x] = dst[row + si_x] + add
+                }
+            }
+        }
     }
 }
 
@@ -1252,6 +1480,7 @@ priv fn render_bsp_face(
     bsp: BspMap,
     face_idx: u64,
     model_origin: Vec3,
+    alt_frame: bool,
     cam: CameraCtx,
     mut scratch: RenderScratch,
     mut fb: Framebuffer
@@ -1265,18 +1494,6 @@ priv fn render_bsp_face(
         return
     }
 
-    // Plane backface culling in model-local space
-    let local_cam = cam.pos.sub(model_origin)
-    let plane_idx = face.plane_idx.to_u64()
-    if plane_idx < bsp.planes.len() {
-        let d = bsp.planes[plane_idx].dist_to(local_cam)
-        if face.side == 0 {
-            if d <= 0.001 { return }
-        } else if d >= -0.001 {
-            return
-        }
-    }
-
     let ti_idx = face.texinfo_idx.to_u64()
     if ti_idx >= bsp.texinfos.len() {
         return
@@ -1284,8 +1501,18 @@ priv fn render_bsp_face(
     let ti = bsp.texinfos[ti_idx]
     let tex_idx_i = ti.miptex
     let has_tex = tex_idx_i >= 0 && tex_idx_i.to_u64() < bsp.textures.len()
+    let base_tex_idx: u64 = if has_tex {
+        let raw_idx = tex_idx_i.to_u64()
+        if alt_frame && raw_idx < scratch.tex_alt_idx.len() && scratch.tex_alt_idx[raw_idx] >= 0 {
+            scratch.tex_alt_idx[raw_idx].to_u64()
+        } else {
+            raw_idx
+        }
+    } else {
+        0
+    }
     let tex_idx: u64 = if has_tex {
-        resolve_animated_tex(tex_idx_i.to_u64(), cam.time, scratch)
+        resolve_animated_tex(base_tex_idx, cam.time, scratch)
     } else {
         0
     }
@@ -1294,6 +1521,18 @@ priv fn render_bsp_face(
     }
     let is_sky = has_tex && bsp.textures[tex_idx].is_sky
     let is_liquid = has_tex && bsp.textures[tex_idx].is_liquid
+
+    // Plane backface culling in model-local space (skip culling on liquid faces so underwater underside renders!)
+    let local_cam = cam.pos.sub(model_origin)
+    let plane_idx = face.plane_idx.to_u64()
+    if !is_liquid && plane_idx < bsp.planes.len() {
+        let d = bsp.planes[plane_idx].dist_to(local_cam)
+        if face.side == 0 {
+            if d <= 0.001 { return }
+        } else if d >= -0.001 {
+            return
+        }
+    }
 
     // Build camera-space polygon from surfedges with 5-bit frustum outcodes
     scratch.clip_a.clear()
@@ -1414,15 +1653,14 @@ priv fn render_bsp_face(
     }
 
     // Prepare lightweight lightmap context (zero heap/buffer work for ~95% single-style or const faces)
-    let default_num_f: f32 = 1290240.0
-    let default_den_f: f32 = 20480.0
+    let zero_scale_f: f32 = 0.0
     let lm_ctx = if !is_sky && !is_liquid && has_tex {
         prepare_face_lm_ctx(bsp, face, scratch)
     } else {
         FaceLmCtx {
             mode: LM_MODE_NONE, built: true, lw: 0, lh: 0, base_off: 0
             min_s: 0.0, min_t: 0.0, max_ls: 0.0, max_lt: 0.0
-            k_num: default_num_f, k_den: default_den_f, const_cm: 24.0
+            k_scale: zero_scale_f, const_cm: 24.0
         }
     }
     if lm_ctx.mode == LM_MODE_MULTI {
@@ -1430,6 +1668,24 @@ priv fn render_bsp_face(
             lm_ctx.mode = LM_MODE_NONE
         }
         lm_ctx.built = true
+    }
+    // Apply per-luxel QuakeSpasm dynamic lights ONLY when active_dlights touch this face
+    if !is_sky && !is_liquid && has_tex && !scratch.active_dlights.is_empty() && plane_idx < bsp.planes.len() {
+        let dl_hit = face_dlight_peak_hit(bsp.planes[plane_idx], face, model_origin, ti, scratch.active_dlights)
+        if dl_hit > 0.0 {
+            if lm_ctx.mode == LM_MODE_SINGLE || lm_ctx.mode == LM_MODE_CONST {
+                if build_face_lightmap(bsp, face, mut scratch) {
+                    add_face_dlights(bsp.planes[plane_idx], face, model_origin, ti, mut scratch)
+                    lm_ctx.mode = LM_MODE_MULTI
+                    lm_ctx.built = true
+                }
+            } else if lm_ctx.mode == LM_MODE_MULTI && lm_ctx.built {
+                add_face_dlights(bsp.planes[plane_idx], face, model_origin, ti, mut scratch)
+            } else {
+                // Unlit synthetic face fallback: brighten const_cm proportionally to dlight strength
+                lm_ctx.const_cm = clamp_f64(lm_ctx.const_cm - dl_hit * 0.25, 0.0, 63.0)
+            }
+        }
     }
 
     let is_pow2 = has_tex && tex_idx < scratch.tex_pow2.len() && scratch.tex_pow2[tex_idx] != 0
@@ -1527,7 +1783,7 @@ priv fn build_face_lightmap(bsp: BspMap, face: BspFace, mut scratch: RenderScrat
     true
 }
 
-/// Bilinearly samples a single-style raw BSP lightmap directly (zero scratch buffer copy, fast f32 tone-map).
+/// Bilinearly samples a single-style raw BSP lightmap directly (linear WinQuake r_surf.c mapping, zero division!).
 @inline(always)
 @overflow(wrap)
 priv fn sample_lm_single(lm_bytes: [u8], ctx: FaceLmCtx, s: f64, t: f64) -> f64 {
@@ -1549,11 +1805,12 @@ priv fn sample_lm_single(lm_bytes: [u8], ctx: FaceLmCtx, s: f64, t: f64) -> f64 
     let top = v00 + (v10 - v00) * fx
     let bot = v01 + (v11 - v01) * fx
     let bl = top + (bot - top) * fy
-    let cm = ctx.k_num / (ctx.k_den + bl)
-    clamp_f64(cm.to_f64(), 0.0, 62.0)
+    let cm_top: f32 = 63.75
+    let cm = cm_top + bl * ctx.k_scale
+    clamp_f64(cm.to_f64(), 0.0, 63.0)
 }
 
-/// Bilinearly samples combined multi-style lightmap in `face_lm`.
+/// Bilinearly samples combined multi-style/dlight lightmap in `face_lm` (linear WinQuake r_surf.c mapping).
 @inline(always)
 @overflow(wrap)
 priv fn sample_lm_multi(face_lm: [i64], ctx: FaceLmCtx, s: f64, t: f64) -> f64 {
@@ -1577,9 +1834,10 @@ priv fn sample_lm_multi(face_lm: [i64], ctx: FaceLmCtx, s: f64, t: f64) -> f64 {
     let zero_f: f32 = 0.0
     let sum = top + (bot - top) * fy
     let bl = if sum > zero_f { sum } else { zero_f }
-    let num: f32 = 1290240.0
-    let den: f32 = 20480.0
-    clamp_f64((num / (den + bl)).to_f64(), 0.0, 62.0)
+    let cm_top: f32 = 63.75
+    let inv_1024: f32 = 0.0009765625
+    let cm = cm_top - bl * inv_1024
+    clamp_f64(cm.to_f64(), 0.0, 63.0)
 }
 
 @inline(always)
@@ -2218,7 +2476,8 @@ priv fn raster_tri_liquid(
         24
     }
     let cm_base = cm_row << 8
-    let time_phase = fast_floor_i64(time * 96.0).to_i32()
+    // Authentic QuakeSpasm gl_warp.c WARPCALC speed: 128 / PI = 40.74366543152521
+    let time_phase = fast_floor_i64(time * 40.74366543152521).to_i32()
     let tex_mip = tex.pixels.view_range(tex.mip0_off, tex.mip0_off + w0 * h0)
     let zbuf = scratch.zbuf.view_of_mut()
     let rgba = fb.rgba.view_of_mut()
@@ -2857,40 +3116,44 @@ pub fn resolve_mdl_frame_index(mdl: MdlModel, logical_frame: u64, time: f64, pha
     logical_frame % mdl.frames.len()
 }
 
-priv fn compute_entity_dlight_boost(
-    ent_origin: Vec3,
-    cam_pos: Vec3,
-    player_muzzle_flash: bool,
-    effects: Vec<RenderEffect>
-) -> f64 {
-    let boost: f64 = 0.0
-    if player_muzzle_flash {
-        let dsq = ent_origin.dist_sq(cam_pos)
-        if dsq < 57600.0 {
-            let b = (1.0 - std.f64.sqrt(dsq) * (1.0 / 240.0)) * 18.0
-            if b > boost {
-                boost = b
+/// Computes QuakeSpasm `R_SetupAliasLighting` colormap row & Gouraud amplitude from
+/// `R_LightPoint` (when BSP has lightmaps) plus active dynamic lights and ambient floor.
+priv fn sample_entity_light_cm(
+    bsp: BspMap,
+    pos: Vec3,
+    fallback_lv: f64,
+    min_lv: f64,
+    max_cm: f64,
+    dlights: Vec<RenderDLight>,
+    style_scales: [u32]
+) -> (f64, f64) {
+    let lv = fallback_lv
+    if !bsp.lightmaps.is_empty() && !bsp.faces.is_empty() {
+        let sampled = bsp.light_point(pos, style_scales)
+        if sampled >= 0.0 {
+            lv = sampled
+        } else {
+            // Retry slightly above (QuakeSpasm r_alias.c:553) for models slightly sunk into floor
+            let retry = bsp.light_point(vec3(pos.x, pos.y, pos.z + 12.0), style_scales)
+            if retry >= 0.0 {
+                lv = retry
             }
         }
     }
-    for fx in effects {
-        if fx.kind == FX_EXPLOSION || fx.kind == FX_MUZZLE || fx.kind == FX_LIGHTNING {
-            let dur = max_f64(fx.duration, 0.01)
-            let life = clamp_f64(1.0 - fx.age / dur, 0.0, 1.0)
-            if life <= 0.0 {
-                continue
-            }
-            let max_r = max_f64(fx.radius * 5.0, 180.0)
-            let dsq = ent_origin.dist_sq(fx.origin)
-            if dsq < max_r * max_r {
-                let b = (1.0 - std.f64.sqrt(dsq) / max_r) * life * 22.0
-                if b > boost {
-                    boost = b
-                }
+    for dl in dlights {
+        let dsq = pos.dist_sq(dl.origin)
+        let r2 = dl.radius * dl.radius
+        if dsq < r2 {
+            let add = dl.radius - det_sqrt(dsq)
+            if add > 0.0 {
+                lv = lv + add
             }
         }
     }
-    boost
+    lv = max_f64(lv, min_lv)
+    let base_cm = clamp_f64((255.0 - lv) * 0.25, 2.0, max_cm)
+    let ndotl_amp = clamp_f64(4.0 + lv * 0.08, 4.0, 15.0)
+    (base_cm, ndotl_amp)
 }
 
 /// Conservative screen-space Z-box occlusion test: returns true only if EVERY pixel in
@@ -2919,10 +3182,10 @@ priv fn is_screen_box_occluded(
 }
 
 priv fn render_world_entity(
+    bsp: BspMap,
     models: Vec<MdlModel>,
     ent: RenderEntity,
     cam: CameraCtx,
-    dlight_boost: f64,
     mut scratch: RenderScratch,
     mut fb: Framebuffer
 ) -> () {
@@ -3016,15 +3279,18 @@ priv fn render_world_entity(
     let m_fy = ey.dot(cam.fwd) * scale
     let m_fz = ez.dot(cam.fwd) * scale
 
-    // Directional light vector transformed into entity-local space once
+    // Directional light vector transformed into entity-local space once (R_AliasSetupLighting)
     let light_dir = vec3(0.45, 0.35, 0.82)
     let ld_x = ex.dot(light_dir)
     let ld_y = ey.dot(light_dir)
     let ld_z = ez.dot(light_dir)
-    let base_cm: f64 = if ent.fullbright {
-        4.0
+    let (base_cm, ndotl_amp): (f64, f64) = if ent.fullbright {
+        (4.0, 4.0)
     } else {
-        max_f64(28.0 - dlight_boost, 4.0)
+        sample_entity_light_cm(
+            bsp, ent.origin, 140.0, 12.0, 56.0,
+            scratch.active_dlights, scratch.lightstyles_u32.view_of()
+        )
     }
 
     scratch.mdl_cam.clear()
@@ -3039,9 +3305,9 @@ priv fn render_world_entity(
         let n_local = mdl_normal(v.normal_idx)
         let ndotl = n_local.x * ld_x + n_local.y * ld_y + n_local.z * ld_z
         let shade_cm = if ent.fullbright {
-            clamp_f64(4.0 - ndotl * 4.0, 0.0, 12.0)
+            clamp_f64(base_cm - ndotl * ndotl_amp, 0.0, 12.0)
         } else {
-            clamp_f64(base_cm - ndotl * 18.0, 2.0, 52.0)
+            clamp_f64(base_cm - ndotl * ndotl_amp, 0.0, 62.0)
         }
         scratch.mdl_cam.push(ClipVert { cx, cy, cz, s: 0.0, t: 0.0, shade: shade_cm })
     }
@@ -3050,8 +3316,10 @@ priv fn render_world_entity(
 }
 
 priv fn render_view_weapon(
+    bsp: BspMap,
     models: Vec<MdlModel>,
     vw: RenderViewWeapon,
+    cam: CameraCtx,
     time: f64,
     mut scratch: RenderScratch,
     mut fb: Framebuffer
@@ -3080,7 +3348,14 @@ priv fn render_view_weapon(
     let kick_s = det_sin(vw.kick_pitch)
     let idle_bob = det_sin(time * 3.0) * 0.18
     let fwd_bob = vw.bob_y * 0.35
-    let base_cm: f64 = if vw.muzzle_flash { 2.0 } else { 22.0 }
+    let (base_cm, ndotl_amp): (f64, f64) = if vw.muzzle_flash {
+        (2.0, 4.0)
+    } else {
+        sample_entity_light_cm(
+            bsp, cam.pos, 160.0, 24.0, 50.0,
+            scratch.active_dlights, scratch.lightstyles_u32.view_of()
+        )
+    }
     let light_dir = vec3(-0.3, 0.4, 0.86)
 
     scratch.mdl_cam.clear()
@@ -3100,7 +3375,7 @@ priv fn render_view_weapon(
         let shade_cm = if vw.muzzle_flash {
             clamp_f64(2.0 - ndotl * 4.0, 0.0, 10.0)
         } else {
-            clamp_f64(base_cm - ndotl * 14.0, 4.0, 46.0)
+            clamp_f64(base_cm - ndotl * ndotl_amp, 2.0, 56.0)
         }
         scratch.mdl_cam.push(ClipVert { cx, cy, cz, s: 0.0, t: 0.0, shade: shade_cm })
     }
@@ -4181,11 +4456,120 @@ priv fn draw_crosshair(mut fb: Framebuffer) -> () {
     }
 }
 
-priv fn draw_viewport_overlays(hud: HudState, scratch: RenderScratch, mut fb: Framebuffer) -> () {
-    // Active keys & powerups strip at bottom-left just above status bar (Silver/Gold keys + Quad/Pent/Ring/Suit)
-    draw_item_icons(hud.items_mask, scratch, mut fb)
+priv fn draw_conchar_glyph(
+    x: u64,
+    y: u64,
+    ch_code: u64,
+    scratch: RenderScratch,
+    mut fb: Framebuffer
+) -> () {
+    let cc_id = scratch.hud_pics.conchars
+    if cc_id < 0 || cc_id.to_u64() >= scratch.hud_pics.pics.len() {
+        return
+    }
+    let cc = scratch.hud_pics.pics[cc_id.to_u64()]
+    if cc.width != 128 || cc.height != 128 || cc.pixels.len() < 16384 {
+        return
+    }
+    let cell_x = (ch_code & 15) * 8
+    let cell_y = ((ch_code >> 4) & 15) * 8
+    for py in 0..8 {
+        let sy = y + py
+        if sy >= SCREEN_H { continue }
+        for px in 0..8 {
+            let sx = x + px
+            if sx >= SCREEN_W { continue }
+            let raw = cc.pixels[(cell_y + py) * 128 + (cell_x + px)]
+            if raw == 0 || raw == 255 { continue }
+            let rgb = scratch.base_rgb[raw.to_u64()]
+            fb.set_pixel(sx, sy, (rgb & 255).to_u8(), ((rgb >> 8) & 255).to_u8(), ((rgb >> 16) & 255).to_u8())
+        }
+    }
+}
 
-    // Compact weapon slot strip [1..8] at bottom-right just above status bar
+priv fn draw_ibar_ammo_num(x: u64, y: u64, val_raw: i32, scratch: RenderScratch, mut fb: Framebuffer) -> () {
+    let v = clamp_i64(val_raw.to_i64(), 0, 999)
+    let d0 = v / 100
+    let d1 = (v / 10) % 10
+    let d2 = v % 10
+    // Quake sbar.c:651: conchars 18..27 are the authentic gold IBAR ammo digits
+    if d0 > 0 {
+        draw_conchar_glyph(x, y, 18 + d0.to_u64(), scratch, mut fb)
+    }
+    if d0 > 0 || d1 > 0 {
+        draw_conchar_glyph(x + 8, y, 18 + d1.to_u64(), scratch, mut fb)
+    }
+    draw_conchar_glyph(x + 16, y, 18 + d2.to_u64(), scratch, mut fb)
+}
+
+priv fn format_level_time(secs_f: f64) -> str {
+    let safe_t = if secs_f == secs_f && secs_f > 0.0 { secs_f } else { 0.0 }
+    let total_s = floor_i64(safe_t)
+    let mins = total_s / 60
+    let rem_s = total_s - mins * 60
+    let tens = rem_s / 10
+    let units = rem_s - tens * 10
+    "$mins:$tens$units"
+}
+
+/// Draws QuakeSpasm `Sbar_DrawInventory` (`IBAR` at y=152..176) when `gfx.wad` is loaded,
+/// or a crisp bronze weapon/item bar fallback in built-in demo mode.
+priv fn draw_inventory_bar(hud: HudState, scratch: RenderScratch, mut fb: Framebuffer) -> () {
+    let hc = scratch.hud_pics
+    if hc.ibar >= 0 && hc.ibar.to_u64() < hc.pics.len() {
+        let ibar_y: i64 = VIEW_H_I64 - 24 // y = 152
+        blit_qpic_id(hc, hc.ibar, 0, ibar_y, scratch.base_rgb, mut fb)
+
+        // 7 weapon icons (slots 2..8: SG, SSG, NG, SNG, GL, RL, LG) at y = 160
+        for i in 0..7 {
+            let slot = i + 2
+            let bit: u32 = 1 << slot.to_u32()
+            if (hud.owned_weapons & bit) != 0 {
+                let active = hud.active_weapon.to_u64() == slot
+                let pid = if active && hc.inv2_wpn[i] >= 0 { hc.inv2_wpn[i] } else { hc.inv_wpn[i] }
+                blit_qpic_id(hc, pid, (i * 24).to_i64(), ibar_y + 8, scratch.base_rgb, mut fb)
+            }
+        }
+
+        // 4 individual ammo counters at y = 152 (exact sbar.c x = (6*i+1)*8 + 2)
+        draw_ibar_ammo_num(10, (ibar_y).to_u64(), hud.shells, scratch, mut fb)
+        draw_ibar_ammo_num(58, (ibar_y).to_u64(), hud.nails, scratch, mut fb)
+        draw_ibar_ammo_num(106, (ibar_y).to_u64(), hud.rockets, scratch, mut fb)
+        draw_ibar_ammo_num(154, (ibar_y).to_u64(), hud.cells, scratch, mut fb)
+
+        // 6 item icons at y = 160 (sbar.c:663 order: key1, key2, invis, invuln, suit, quad)
+        let iy = ibar_y + 8
+        if (hud.items_mask & ITEM_KEY_SILVER) != 0 {
+            blit_qpic_id(hc, hc.key_silver, 192, iy, scratch.base_rgb, mut fb)
+        }
+        if (hud.items_mask & ITEM_KEY_GOLD) != 0 {
+            blit_qpic_id(hc, hc.key_gold, 208, iy, scratch.base_rgb, mut fb)
+        }
+        if (hud.items_mask & ITEM_INVIS) != 0 {
+            blit_qpic_id(hc, hc.pow_invis, 224, iy, scratch.base_rgb, mut fb)
+        }
+        if (hud.items_mask & ITEM_INVULN) != 0 || hud.pentagram_active {
+            blit_qpic_id(hc, hc.pow_invuln, 240, iy, scratch.base_rgb, mut fb)
+        }
+        if (hud.items_mask & ITEM_SUIT) != 0 {
+            blit_qpic_id(hc, hc.pow_suit, 256, iy, scratch.base_rgb, mut fb)
+        }
+        if (hud.items_mask & ITEM_QUAD) != 0 {
+            blit_qpic_id(hc, hc.pow_quad, 272, iy, scratch.base_rgb, mut fb)
+        }
+
+        // 4 episode sigils at x = 288 + i*8, y = 160
+        for s in 0..4 {
+            let sbit: u32 = 1 << s.to_u32()
+            if (hud.sigils_mask & sbit) != 0 {
+                blit_qpic_id(hc, hc.sigil[s], (288 + s * 8).to_i64(), iy, scratch.base_rgb, mut fb)
+            }
+        }
+        return
+    }
+
+    // Crisp fallback for built-in demo mode (no gfx.wad): bottom-left items + bottom-right weapon slots
+    draw_item_icons(hud.items_mask, scratch, mut fb)
     let bx: u64 = 204
     let by: u64 = VIEW_H - 11
     for slot in 1..=8 {
@@ -4206,6 +4590,45 @@ priv fn draw_viewport_overlays(hud: HudState, scratch: RenderScratch, mut fb: Fr
             draw_glyph_3x5(x + 4, by + 2, ('0' + slot.to_u8()), 84, 78, 72, mut fb)
         }
     }
+}
+
+priv fn draw_scoreboard_overlay(hud: HudState, scratch: RenderScratch, mut fb: Framebuffer) -> () {
+    darken_rect(36, 36, 248, 74, 88, mut fb)
+    draw_rect_outline(36, 36, 248, 74, 184, 142, 82, mut fb)
+    let title = if !hud.level_name.is_empty() { hud.level_name } else { "QUAKE" }
+    draw_centered_line(title, 44, scratch, true, 248, 216, 132, mut fb)
+    let kills_str = "MONSTERS: ${hud.kills} / ${hud.total_monsters}"
+    let sec_str = "SECRETS:  ${hud.secrets_found} / ${hud.total_secrets}"
+    let time_str = "TIME:     ${format_level_time(hud.level_time)}"
+    draw_centered_line(kills_str, 62, scratch, false, 236, 224, 196, mut fb)
+    draw_centered_line(sec_str, 76, scratch, false, 236, 224, 196, mut fb)
+    draw_centered_line(time_str, 90, scratch, false, 236, 224, 196, mut fb)
+}
+
+priv fn draw_intermission_overlay(hud: HudState, scratch: RenderScratch, mut fb: Framebuffer) -> () {
+    darken_rect(28, 30, 264, 96, 76, mut fb)
+    draw_rect_outline(28, 30, 264, 96, 212, 162, 86, mut fb)
+    draw_centered_line("LEVEL COMPLETED", 40, scratch, true, 248, 216, 132, mut fb)
+    if !hud.level_name.is_empty() {
+        draw_centered_line(hud.level_name, 54, scratch, false, 236, 206, 146, mut fb)
+    }
+    let kills_str = "KILLS:   ${hud.kills} / ${hud.total_monsters}"
+    let sec_str = "SECRETS: ${hud.secrets_found} / ${hud.total_secrets}"
+    let time_str = "TIME:    ${format_level_time(hud.level_time)}"
+    draw_centered_line(kills_str, 72, scratch, false, 240, 230, 204, mut fb)
+    draw_centered_line(sec_str, 84, scratch, false, 240, 230, 204, mut fb)
+    draw_centered_line(time_str, 96, scratch, false, 240, 230, 204, mut fb)
+    draw_centered_line("PRESS FIRE TO CONTINUE", 112, scratch, true, 242, 196, 98, mut fb)
+}
+
+priv fn draw_viewport_overlays(hud: HudState, scratch: RenderScratch, mut fb: Framebuffer) -> () {
+    if hud.intermission {
+        draw_intermission_overlay(hud, scratch, mut fb)
+        return
+    }
+
+    // Authentic Quake IBAR (y=152..176 with gfx.wad) or crisp demo fallback
+    draw_inventory_bar(hud, scratch, mut fb)
 
     // Subtle level name in top-left corner with darkened backing for legibility
     if !hud.level_name.is_empty() {
@@ -4216,13 +4639,16 @@ priv fn draw_viewport_overlays(hud: HudState, scratch: RenderScratch, mut fb: Fr
         draw_hud_text_styled(5, 4, hud.level_name, scratch, false, 212, 184, 120, mut fb)
     }
 
-    // Transient centered status message (key needed, secret found, level name, pickups)
-    if hud.alive && hud.message_timer > 0.0 && !hud.message.is_empty() {
+    // Quake Tab Solo Scoreboard overlay
+    if hud.show_scoreboard {
+        draw_scoreboard_overlay(hud, scratch, mut fb)
+    } else if hud.alive && hud.message_timer > 0.0 && !hud.message.is_empty() {
+        // Transient centered status message (key needed, secret found, level name, pickups)
         draw_centered_message_box(hud.message, 18, scratch, true, 248, 224, 148, mut fb)
     }
 
     // Clean persistent death prompt when player is dead
-    if !hud.alive {
+    if !hud.alive && !hud.show_scoreboard {
         darken_rect(36, 56, 248, 48, 96, mut fb)
         draw_rect_outline(36, 56, 248, 48, 186, 48, 36, mut fb)
         draw_centered_line("YOU DIED", 66, scratch, true, 242, 86, 68, mut fb)
@@ -4450,24 +4876,60 @@ priv fn draw_demo_status_bar_bg(mut dst: [u8]) -> () {
     }
 }
 
-priv fn draw_status_bar(hud: HudState, scratch: RenderScratch, mut fb: Framebuffer) -> () {
+priv fn draw_solo_scorebar(hud: HudState, scratch: RenderScratch, mut fb: Framebuffer) -> () {
     let hc = scratch.hud_pics
+    if hc.scorebar >= 0 && hc.scorebar.to_u64() < hc.pics.len() {
+        blit_qpic_id(hc, hc.scorebar, 0, VIEW_H_I64, scratch.base_rgb, mut fb)
+    } else {
+        draw_demo_status_bar_bg(mut fb.rgba.view_of_mut())
+    }
+    let title = if !hud.level_name.is_empty() { hud.level_name } else { "QUAKE" }
+    draw_centered_line(title, VIEW_H + 4, scratch, true, 242, 208, 124, mut fb)
+    let k_str = "Kills:${hud.kills}/${hud.total_monsters}"
+    let s_str = "Secrets:${hud.secrets_found}/${hud.total_secrets}"
+    let t_str = format_level_time(hud.level_time)
+    let cw: u64 = if hc.conchars >= 0 { 8 } else { 5 }
+    draw_hud_text_styled(6, VIEW_H + 13, k_str, scratch, false, 232, 220, 192, mut fb)
+    draw_centered_line(t_str, VIEW_H + 13, scratch, false, 244, 212, 128, mut fb)
+    let sw_px = min_u64(s_str.len() * cw, SCREEN_W - 12)
+    let sx = if SCREEN_W > sw_px + 6 { SCREEN_W - sw_px - 6 } else { 6 }
+    draw_hud_text_styled(sx, VIEW_H + 13, s_str, scratch, false, 232, 220, 192, mut fb)
+}
+
+priv fn draw_status_bar(hud: HudState, scratch: RenderScratch, mut fb: Framebuffer) -> () {
+    if hud.intermission {
+        draw_solo_scorebar(hud, scratch, mut fb)
+        return
+    }
+    if hud.show_scoreboard {
+        draw_solo_scorebar(hud, scratch, mut fb)
+        return
+    }
+
+    let hc = scratch.hud_pics
+    let invuln = hud.pentagram_active || (hud.items_mask & ITEM_INVULN) != 0
     if hc.sbar >= 0 && hc.sbar.to_u64() < hc.pics.len() {
         // Authentic Quake 1 WAD2 status bar (320x24 at y=176..200)
         blit_qpic_id(hc, hc.sbar, 0, VIEW_H_I64, scratch.base_rgb, mut fb)
 
-        // Armor icon + 3-digit value
-        if hud.armor > 0 {
-            let a_idx: u64 = if hud.armor_type == 3 {
-                2
-            } else if hud.armor_type == 2 {
-                1
-            } else {
-                0
+        // Armor slot: Pentagram of Protection displays DISC + red 666 (sbar.c:958-962)
+        if invuln {
+            let icon_id = if hc.disc >= 0 { hc.disc } else { hc.pow_invuln }
+            blit_qpic_id(hc, icon_id, 0, VIEW_H_I64, scratch.base_rgb, mut fb)
+            draw_qpic_num(hc, 666, 24, VIEW_H_I64, true, scratch.base_rgb, mut fb)
+        } else {
+            if hud.armor > 0 {
+                let a_idx: u64 = if hud.armor_type == 3 {
+                    2
+                } else if hud.armor_type == 2 {
+                    1
+                } else {
+                    0
+                }
+                blit_qpic_id(hc, hc.armor[a_idx], 0, VIEW_H_I64, scratch.base_rgb, mut fb)
             }
-            blit_qpic_id(hc, hc.armor[a_idx], 0, VIEW_H_I64, scratch.base_rgb, mut fb)
+            draw_qpic_num(hc, max_i64(hud.armor.to_i64(), 0), 24, VIEW_H_I64, hud.armor <= 25 && hud.armor > 0, scratch.base_rgb, mut fb)
         }
-        draw_qpic_num(hc, max_i64(hud.armor.to_i64(), 0), 24, VIEW_H_I64, hud.armor <= 25 && hud.armor > 0, scratch.base_rgb, mut fb)
 
         // Ranger face at (112, 176): powerup overrides + FACE1..5 / FACE_P1..5
         let health_clamped = clamp_i64(hud.health.to_i64(), 0, 999)
@@ -4502,22 +4964,29 @@ priv fn draw_status_bar(hud: HudState, scratch: RenderScratch, mut fb: Framebuff
     // Crisp Quake gothic bronze/stone status bar fallback for built-in demo mode
     draw_demo_status_bar_bg(mut fb.rgba.view_of_mut())
 
-    // Armor panel
-    draw_text_3x5(10, 180, "ARMOR", 184, 152, 108, mut fb)
-    let (ar, ag, ab): (u8, u8, u8) = if hud.armor_type == 3 {
-        (232, 72, 58)
-    } else if hud.armor_type == 2 {
-        (238, 204, 68)
-    } else if hud.armor_type == 1 {
-        (82, 208, 96)
+    // Armor / Pentagram 666 panel
+    if invuln {
+        draw_text_3x5(10, 180, "PENT", 238, 84, 64, mut fb)
+        draw_rect(76, 182, 14, 12, 118, 28, 22, mut fb)
+        draw_rect_outline(76, 182, 14, 12, 238, 84, 64, mut fb)
+        draw_num_large(12, 188, 666, 238, 66, 52, mut fb)
     } else {
-        (164, 158, 148)
+        draw_text_3x5(10, 180, "ARMOR", 184, 152, 108, mut fb)
+        let (ar, ag, ab): (u8, u8, u8) = if hud.armor_type == 3 {
+            (232, 72, 58)
+        } else if hud.armor_type == 2 {
+            (238, 204, 68)
+        } else if hud.armor_type == 1 {
+            (82, 208, 96)
+        } else {
+            (164, 158, 148)
+        }
+        if hud.armor > 0 {
+            draw_rect(76, 182, 14, 12, ar / 2, ag / 2, ab / 2, mut fb)
+            draw_rect_outline(76, 182, 14, 12, ar, ag, ab, mut fb)
+        }
+        draw_num_large(12, 188, max_i64(hud.armor.to_i64(), 0), ar, ag, ab, mut fb)
     }
-    if hud.armor > 0 {
-        draw_rect(76, 182, 14, 12, ar / 2, ag / 2, ab / 2, mut fb)
-        draw_rect_outline(76, 182, 14, 12, ar, ag, ab, mut fb)
-    }
-    draw_num_large(12, 188, max_i64(hud.armor.to_i64(), 0), ar, ag, ab, mut fb)
 
     // Health panel + Ranger visor badge
     draw_rect(112, 180, 16, 16, 68, 54, 42, mut fb)

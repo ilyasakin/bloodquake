@@ -246,6 +246,10 @@ test "pvs rle decompression and leaf visibility" {
             max_z: 0
             first_marksurface: 0
             num_marksurfaces: 0
+            ambient0: 0
+            ambient1: 0
+            ambient2: 0
+            ambient3: 0
         })
     }
     let models: Vec<BspModel> = []
@@ -438,4 +442,302 @@ test "mdl parser round-trip and group skin/frame unpacking" {
     assert abs_f64(parsed.frames[0].verts[0].pos.z - 120.0) < 0.001
     assert parsed.frames[0].verts[0].normal_idx == 7
     assert abs_f64(parsed.frames[1].verts[0].pos.x - 12.0) < 0.001
+}
+
+test "startsolid zeroes fraction and preserves start endpos for hulls 0, 1, and 2" {
+    let pak = parse_pak(build_demo_pak())?
+    let .Some(bsp_bytes) = pak.get("maps/demo.bsp") else { assert false; return }
+    let bsp = parse_bsp("demo", bsp_bytes)?
+
+    // Central pillar in demo.bsp is [-32..32, -64..0, 0..96].
+    // For hull 1 (pad_xy=16), solid extends to Y=-80; for hull 2 (pad_xy=32), solid extends to Y=-96.
+    // Start embedded inside the pillar clip hull and trace OUT into open Room 1 (-Y):
+    // startsolid MUST be true, allsolid MUST be false, fraction MUST be 0.0, endpos == start!
+    let s1 = vec3(0.0, -70.0, 40.0)
+    let e1 = vec3(0.0, -180.0, 40.0)
+    let tr1 = bsp.trace_hull(1, s1, e1)
+    assert tr1.startsolid && !tr1.allsolid
+    assert tr1.fraction == 0.0
+    assert abs_f64(tr1.endpos.x - s1.x) < 0.0001 && abs_f64(tr1.endpos.y - s1.y) < 0.0001 && abs_f64(tr1.endpos.z - s1.z) < 0.0001
+    assert tr1.hit_model == 0
+
+    let s2 = vec3(0.0, -86.0, 40.0)
+    let e2 = vec3(0.0, -200.0, 40.0)
+    let tr2 = bsp.trace_hull(2, s2, e2)
+    assert tr2.startsolid && !tr2.allsolid
+    assert tr2.fraction == 0.0
+    assert abs_f64(tr2.endpos.x - s2.x) < 0.0001 && abs_f64(tr2.endpos.y - s2.y) < 0.0001 && abs_f64(tr2.endpos.z - s2.z) < 0.0001
+    assert tr2.hit_model == 0
+
+    // Submodel *1 (func_door) hull 1 & 2 partial startsolid moving out into open corridor:
+    let sd1 = vec3(0.0, 160.0, 40.0)
+    let ed1 = vec3(0.0, 100.0, 40.0)
+    let trd1 = bsp.trace_hull_model(1, 1, vec3_zero(), sd1, ed1)
+    assert trd1.startsolid && !trd1.allsolid && trd1.fraction == 0.0 && trd1.hit_model == 1
+    assert abs_f64(trd1.endpos.y - sd1.y) < 0.0001
+
+    let sd2 = vec3(0.0, 140.0, 40.0)
+    let ed2 = vec3(0.0, 80.0, 40.0)
+    let trd2 = bsp.trace_hull_model(1, 2, vec3_zero(), sd2, ed2)
+    assert trd2.startsolid && !trd2.allsolid && trd2.fraction == 0.0 && trd2.hit_model == 1
+    assert abs_f64(trd2.endpos.y - sd2.y) < 0.0001
+}
+
+test "anorms.h exact 162 Quake vertex normals" {
+    // Check exact axis-aligned and boundary entries from QuakeSpasm Quake/anorms.h
+    let n0 = mdl_normal(0)
+    assert abs_f64(n0.x + 0.525731) < 0.00001 && abs_f64(n0.y) < 0.00001 && abs_f64(n0.z - 0.850651) < 0.00001
+
+    let n5 = mdl_normal(5)
+    assert abs_f64(n5.x) < 0.00001 && abs_f64(n5.y) < 0.00001 && abs_f64(n5.z - 1.0) < 0.00001
+
+    let n32 = mdl_normal(32)
+    assert abs_f64(n32.x) < 0.00001 && abs_f64(n32.y - 1.0) < 0.00001 && abs_f64(n32.z) < 0.00001
+
+    let n52 = mdl_normal(52)
+    assert abs_f64(n52.x - 1.0) < 0.00001 && abs_f64(n52.y) < 0.00001 && abs_f64(n52.z) < 0.00001
+
+    let n84 = mdl_normal(84)
+    assert abs_f64(n84.x) < 0.00001 && abs_f64(n84.y) < 0.00001 && abs_f64(n84.z + 1.0) < 0.00001
+
+    let n104 = mdl_normal(104)
+    assert abs_f64(n104.x) < 0.00001 && abs_f64(n104.y + 1.0) < 0.00001 && abs_f64(n104.z) < 0.00001
+
+    let n143 = mdl_normal(143)
+    assert abs_f64(n143.x + 1.0) < 0.00001 && abs_f64(n143.y) < 0.00001 && abs_f64(n143.z) < 0.00001
+
+    let n161 = mdl_normal(161)
+    assert abs_f64(n161.x + 0.688191) < 0.00001 && abs_f64(n161.y + 0.587785) < 0.00001 && abs_f64(n161.z + 0.425325) < 0.00001
+
+    // Out-of-range byte wraps modulo 162
+    let n162 = mdl_normal(162)
+    assert abs_f64(n162.x - n0.x) < 0.00001 && abs_f64(n162.z - n0.z) < 0.00001
+}
+
+test "fat_pvs_into ORs leaves within pad across split planes and handles solid fallback" {
+    // Two-leaf world split at X = 0:
+    // Leaf 0 = solid, Leaf 1 (X >= 0) vis=[0x01] (sees leaf 1), Leaf 2 (X < 0) vis=[0x02] (sees leaf 2)
+    let leaves: Vec<BspLeaf> = [
+        BspLeaf { contents: CONTENTS_SOLID, visofs: -1, min_x: 0, min_y: 0, min_z: 0, max_x: 0, max_y: 0, max_z: 0, first_marksurface: 0, num_marksurfaces: 0, ambient0: 0, ambient1: 0, ambient2: 0, ambient3: 0 },
+        BspLeaf { contents: CONTENTS_EMPTY, visofs: 0, min_x: 0, min_y: -64, min_z: 0, max_x: 64, max_y: 64, max_z: 64, first_marksurface: 0, num_marksurfaces: 0, ambient0: 0, ambient1: 0, ambient2: 0, ambient3: 0 },
+        BspLeaf { contents: CONTENTS_EMPTY, visofs: 1, min_x: -64, min_y: -64, min_z: 0, max_x: 0, max_y: 64, max_z: 64, first_marksurface: 0, num_marksurfaces: 0, ambient0: 0, ambient1: 0, ambient2: 0, ambient3: 0 }
+    ]
+    // Node 0: plane X = 0 -> child0 = -2 (leaf 1), child1 = -3 (leaf 2)
+    // Node 1: plane X = 64 -> child0 = -1 (solid), child1 = 0
+    let planes: Vec<Plane> = [
+        Plane { normal: vec3(1.0, 0.0, 0.0), dist: 0.0, kind: 0 },
+        Plane { normal: vec3(1.0, 0.0, 0.0), dist: 64.0, kind: 0 }
+    ]
+    let nodes: Vec<BspNode> = [
+        BspNode { plane_idx: 0, child0: -2, child1: -3, min_x: -64, min_y: -64, min_z: 0, max_x: 64, max_y: 64, max_z: 64, first_face: 0, num_faces: 0 },
+        BspNode { plane_idx: 1, child0: -1, child1: 0, min_x: -64, min_y: -64, min_z: 0, max_x: 64, max_y: 64, max_z: 64, first_face: 0, num_faces: 0 }
+    ]
+    let models: Vec<BspModel> = [
+        BspModel { mins: vec3(-64.0, -64.0, 0.0), maxs: vec3(64.0, 64.0, 64.0), origin: vec3_zero(), headnode0: 1, headnode1: 0, headnode2: 0, headnode3: 0, visleafs: 2, first_face: 0, num_faces: 0 }
+    ]
+    let bsp = BspMap {
+        name: "fatpvs_test"
+        entities: []
+        planes
+        textures: []
+        vertices: []
+        visibility: [1u8, 2u8]
+        nodes
+        texinfos: []
+        faces: []
+        lightmaps: []
+        clipnodes: []
+        leaves
+        marksurfaces: []
+        edges: []
+        surfedges: []
+        models
+    }
+
+    let out: Vec<u8> = []
+    // Far right (+X): only leaf 1
+    bsp.fat_pvs_into(vec3(20.0, 0.0, 16.0), 8.0, mut out)
+    assert out.len() == 1 && out[0] == 1
+    assert is_leaf_visible(out, 1) && !is_leaf_visible(out, 2)
+
+    // Far left (-X): only leaf 2
+    bsp.fat_pvs_into(vec3(-20.0, 0.0, 16.0), 8.0, mut out)
+    assert out.len() == 1 && out[0] == 2
+    assert !is_leaf_visible(out, 1) && is_leaf_visible(out, 2)
+
+    // Grazing split plane X = 0 within pad=8.0: OR of leaf 1 and leaf 2!
+    bsp.fat_pvs_into(vec3(3.0, 0.0, 16.0), 8.0, mut out)
+    assert out.len() == 1 && out[0] == 3
+    assert is_leaf_visible(out, 1) && is_leaf_visible(out, 2)
+
+    // Deep inside solid (X = 100 > 64 + 8): falls back to all-255 NoVis
+    bsp.fat_pvs_into(vec3(100.0, 0.0, 16.0), 8.0, mut out)
+    assert out.len() == 1 && out[0] == 255
+}
+
+test "light_point samples node-attached and demo bsp lightmaps with lightstyles" {
+    // Synthetic BSP with a single floor plane at Z = 0 on node 0 (`first_face = 0, num_faces = 1`),
+    // 2x2 lightmap (s in [0..16], t in [0..16]) with style0=0 and style1=1:
+    // style0 samples: [40, 80, 120, 160] (avg at (8,8) = 100)
+    // style1 samples: [20, 20, 20, 20]
+    let planes: Vec<Plane> = [
+        Plane { normal: vec3(0.0, 0.0, 1.0), dist: 0.0, kind: 2 }
+    ]
+    let nodes: Vec<BspNode> = [
+        BspNode { plane_idx: 0, child0: -2, child1: -1, min_x: 0, min_y: 0, min_z: 0, max_x: 16, max_y: 16, max_z: 64, first_face: 0, num_faces: 1 }
+    ]
+    let leaves: Vec<BspLeaf> = [
+        BspLeaf { contents: CONTENTS_SOLID, visofs: -1, min_x: 0, min_y: 0, min_z: 0, max_x: 0, max_y: 0, max_z: 0, first_marksurface: 0, num_marksurfaces: 0, ambient0: 0, ambient1: 0, ambient2: 0, ambient3: 0 },
+        BspLeaf { contents: CONTENTS_EMPTY, visofs: -1, min_x: 0, min_y: 0, min_z: 0, max_x: 16, max_y: 16, max_z: 64, first_marksurface: 0, num_marksurfaces: 0, ambient0: 0, ambient1: 0, ambient2: 0, ambient3: 0 }
+    ]
+    let texinfos: Vec<BspTexInfo> = [
+        BspTexInfo { s_axis: vec3(1.0, 0.0, 0.0), s_offset: 0.0, t_axis: vec3(0.0, 1.0, 0.0), t_offset: 0.0, miptex: 0, flags: 0 }
+    ]
+    let faces: Vec<BspFace> = [
+        BspFace {
+            plane_idx: 0, side: 0, first_edge: 0, num_edges: 0, texinfo_idx: 0,
+            style0: 0, style1: 1, style2: 255, style3: 255,
+            lightofs: 0, tex_min_s: 0, tex_min_t: 0, extents_s: 16, extents_t: 16, lm_w: 2, lm_h: 2
+        }
+    ]
+    let models: Vec<BspModel> = [
+        BspModel { mins: vec3(0.0, 0.0, 0.0), maxs: vec3(16.0, 16.0, 64.0), origin: vec3_zero(), headnode0: 0, headnode1: 0, headnode2: 0, headnode3: 0, visleafs: 1, first_face: 0, num_faces: 1 }
+    ]
+    let bsp = BspMap {
+        name: "lightpoint_test"
+        entities: []
+        planes
+        textures: []
+        vertices: []
+        visibility: []
+        nodes
+        texinfos
+        faces
+        lightmaps: [40u8, 80u8, 120u8, 160u8, 20u8, 20u8, 20u8, 20u8]
+        clipnodes: []
+        leaves
+        marksurfaces: []
+        edges: []
+        surfedges: []
+        models
+    }
+
+    // Center (8, 8, 32) with style0=256 (1.0x), style1=0 (off) -> bilinear avg of (40,80,120,160) = 100.0
+    let scales_off: Vec<u32> = [256u32, 0u32]
+    let l_off = bsp.light_point(vec3(8.0, 8.0, 32.0), scales_off)
+    assert abs_f64(l_off - 100.0) < 0.01
+
+    // With style1=256 (1.0x) -> 100.0 + 20.0 = 120.0
+    let scales_on: Vec<u32> = [256u32, 256u32]
+    let l_on = bsp.light_point(vec3(8.0, 8.0, 32.0), scales_on)
+    assert abs_f64(l_on - 120.0) < 0.01
+
+    // Corner (0, 0, 32) with style1=0 -> 40.0
+    let l_c00 = bsp.light_point(vec3(0.0, 0.0, 32.0), scales_off)
+    assert abs_f64(l_c00 - 40.0) < 0.01
+
+    // Outside surface extents -> -1.0 (no hit)
+    let l_miss = bsp.light_point(vec3(100.0, 100.0, 32.0), scales_on)
+    assert l_miss < 0.0
+
+    // Also verify demo.bsp (leaf marksurface fallback): hit over Room 1 floor, miss in void
+    let pak = parse_pak(build_demo_pak())?
+    let .Some(bsp_bytes) = pak.get("maps/demo.bsp") else { assert false; return }
+    let demo = parse_bsp("demo", bsp_bytes)?
+    let demo_scales: Vec<u32> = [264u32, 264u32]
+    let d_hit = demo.light_point(vec3(0.0, -192.0, 48.0), demo_scales)
+    assert d_hit > 50.0 && d_hit <= 255.0
+    let d_void = demo.light_point(vec3(2000.0, 2000.0, 48.0), demo_scales)
+    assert d_void < 0.0
+}
+
+test "dleaf_t ambient_level, entity worldtype/mangle, and pak qpic/ambience helpers" {
+    // Verify demo.bsp encodes and parses dleaf_t.ambient_level[4] on water/lava leaves
+    let pak = parse_pak(build_demo_pak())?
+    let .Some(bsp_bytes) = pak.get("maps/demo.bsp") else { assert false; return }
+    let demo = parse_bsp("demo", bsp_bytes)?
+    let water_leaf = demo.find_leaf(vec3(-192.0, -32.0, -20.0))
+    let lava_leaf = demo.find_leaf(vec3(192.0, -32.0, -20.0))
+    assert demo.leaves[water_leaf].ambient0 == 180
+    assert demo.leaves[water_leaf].ambient3 == 0
+    assert demo.leaves[lava_leaf].ambient3 == 180
+    assert demo.leaves[lava_leaf].ambient0 == 0
+
+    // Minimal binary BSP29 with explicit worldtype, mangle, and all 4 ambient bytes (11, 22, 33, 44)
+    let ent_txt = "{\n\"classname\" \"worldspawn\"\n\"worldtype\" \"2\"\n}\n{\n\"classname\" \"info_intermission\"\n\"origin\" \"10 20 30\"\n\"mangle\" \"15 90 -5\"\n}\n"
+    let l0 = std.bytes.of_str(ent_txt)
+    let leaf_buf = std.bytes.Bytes.new()
+    push_i32_le(mut leaf_buf, CONTENTS_EMPTY)
+    push_i32_le(mut leaf_buf, -1)
+    for _ in 0..6 { push_i16_le(mut leaf_buf, 0) }
+    leaf_buf.push_u16_le(0)
+    leaf_buf.push_u16_le(0)
+    leaf_buf.push_byte(11)
+    leaf_buf.push_byte(22)
+    leaf_buf.push_byte(33)
+    leaf_buf.push_byte(44)
+    let l10 = std.bytes.Bytes.into_vec(move leaf_buf)
+
+    let raw_bsp = std.bytes.Bytes.new()
+    push_i32_le(mut raw_bsp, 29)
+    let cur: u32 = 124
+    let ent_off = cur
+    let ent_len = l0.len().to_u32()
+    cur += ent_len + ((4 - (ent_len & 3)) & 3)
+    let leaf_off = cur
+    let leaf_len = l10.len().to_u32()
+    for li in 0..15 {
+        if li == 0 {
+            raw_bsp.push_u32_le(ent_off)
+            raw_bsp.push_u32_le(ent_len)
+        } else if li == 10 {
+            raw_bsp.push_u32_le(leaf_off)
+            raw_bsp.push_u32_le(leaf_len)
+        } else {
+            raw_bsp.push_u32_le(0)
+            raw_bsp.push_u32_le(0)
+        }
+    }
+    raw_bsp.push_bytes(l0)
+    let pad0 = (4 - (ent_len & 3)) & 3
+    for _ in 0..pad0 { raw_bsp.push_byte(0) }
+    raw_bsp.push_bytes(l10)
+
+    let parsed = parse_bsp("amb_ent_test", std.bytes.Bytes.into_vec(move raw_bsp))?
+    assert parsed.leaves.len() == 1
+    assert parsed.leaves[0].ambient0 == 11
+    assert parsed.leaves[0].ambient1 == 22
+    assert parsed.leaves[0].ambient2 == 33
+    assert parsed.leaves[0].ambient3 == 44
+    assert parsed.entities.len() == 2
+    assert parsed.entities[0].worldtype == 2
+    assert abs_f64(parsed.entities[1].mangle.x - 15.0) < 0.001
+    assert abs_f64(parsed.entities[1].mangle.y - 90.0) < 0.001
+    assert abs_f64(parsed.entities[1].mangle.z + 5.0) < 0.001
+
+    // Standalone QPic `.lmp` + ambience wav listing in PAK
+    let qpic_buf = std.bytes.Bytes.new()
+    qpic_buf.push_u32_le(2)
+    qpic_buf.push_u32_le(2)
+    qpic_buf.push_bytes([1u8, 2u8, 3u8, 4u8])
+    let qpic_vec = std.bytes.Bytes.into_vec(move qpic_buf)
+    let pnames: Vec<str> = [
+        "gfx/ranking.lmp",
+        "gfx/complete.lmp",
+        "sound/ambience/water1.wav",
+        "sound/ambience/wind2.wav"
+    ]
+    let pblobs: Vec<Vec<u8>> = []
+    pblobs.push(qpic_vec.clone())
+    pblobs.push(move qpic_vec)
+    pblobs.push([0u8, 1u8])
+    pblobs.push([2u8, 3u8])
+    let custom_pak = parse_pak(encode_pak(pnames, pblobs))?
+    let amb = custom_pak.list_ambience_wavs()
+    assert amb.len() == 2 && amb[0] == "sound/ambience/water1.wav" && amb[1] == "sound/ambience/wind2.wav"
+    let cassets = QuakeAssets.from_pak(custom_pak)
+    let .Some(rk) = cassets.ranking else { assert false; return }
+    assert rk.width == 2 && rk.height == 2 && rk.pixels[3] == 4
+    assert cassets.complete is .Some(_)
+    assert cassets.inter is .None
 }

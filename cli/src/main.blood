@@ -183,6 +183,7 @@ priv struct PlayInputState {
     hold_fire: u32
     tap_buttons: u32
     weapon_slot: u8
+    show_scoreboard: bool
     cycle_map: bool
     restart_map: bool
     quit: bool
@@ -201,6 +202,7 @@ priv fn clear_play_holds(mut st: PlayInputState) -> () {
     st.hold_fire = 0
     st.tap_buttons = 0
     st.weapon_slot = 0
+    st.show_scoreboard = false
 }
 
 priv fn apply_arrow_code(mut st: PlayInputState, code: u8, shifted: bool) -> () {
@@ -296,7 +298,8 @@ priv fn parse_terminal_bytes(bytes: [u8], mut st: PlayInputState) -> () {
         else if b == '7' { st.weapon_slot = 7 }
         else if b == '8' { st.weapon_slot = 8 }
         else if b == 'r' || b == 'R' { st.restart_map = true }
-        else if b == 'm' || b == 'M' || b == '\t' { st.cycle_map = true }
+        else if b == '\t' { st.show_scoreboard = !st.show_scoreboard }
+        else if b == 'm' || b == 'M' { st.cycle_map = true }
         i += 1
     }
 }
@@ -440,6 +443,7 @@ priv fn run_play_mode(
         hold_fire: 0
         tap_buttons: 0
         weapon_slot: 0
+        show_scoreboard: false
         cycle_map: false
         restart_map: false
         quit: false
@@ -448,7 +452,7 @@ priv fn run_play_mode(
     let prev_draw_cols: u64 = 0
     let prev_draw_rows: u64 = 0
     let running = true
-    let frame_ns: u64 = 16666666 // ~60 Hz Quake step
+    let frame_ns: u64 = 16000000 // 16ms exact match to FIXED_DT_MS
 
     while running {
         let tick_start = std.sys.Clock.now()
@@ -473,7 +477,7 @@ priv fn run_play_mode(
         eng.render()
         let raw_ansi = render_ansi_halfblock_sized(eng.fb_rgba(), draw_cols, draw_rows)
         let ansi = if out_is_tty { raw_ansi.replace("\n", "\r\n") } else { raw_ansi }
-        let st = eng.status()
+        let st = eng.hud_status()
         outbuf.clear()
         if out_is_tty {
             if resized {
@@ -507,7 +511,7 @@ priv fn run_play_mode(
             status_buf.push_str(" | ")
             status_buf.push_str(st.message)
         } else {
-            status_buf.push_str(" | WASD Arrows/IJKL Space:Jump F:Fire E:Use 1-8:Wpn M:Map Q/Esc:Quit ")
+            status_buf.push_str(" | WASD Arrows/IJKL Space:Jump F:Fire E:Use 1-8:Wpn Tab:Scores M:Map Q/Esc:Quit ")
         }
         let status_line = status_buf.to_str() ?? ""
         outbuf.push_str("\x1b[7m")
@@ -609,6 +613,7 @@ priv fn run_play_mode(
         if input.hold_right > 0 { buttons = buttons | bloodquake.BTN_RIGHT; input.hold_right -= 1 }
         if input.hold_run > 0 { buttons = buttons | bloodquake.BTN_RUN; input.hold_run -= 1 }
         if input.hold_fire > 0 { buttons = buttons | bloodquake.BTN_FIRE; input.hold_fire -= 1 }
+        if input.show_scoreboard { buttons = buttons | bloodquake.BTN_SCOREBOARD }
 
         let yaw_mrad: i32 = 0
         if input.hold_turn_left > 0 { yaw_mrad += 42; input.hold_turn_left -= 1 }
