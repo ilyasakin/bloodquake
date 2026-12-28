@@ -1877,3 +1877,177 @@ test "ambush flag, infront sight cone, monster infighting, and 3-ray Thunderbolt
     assert eng.game.intermission_map == "e1m1"
     assert eng.game.next_map.is_empty()
 }
+
+test "SV_CheckWater offsets (-23/+4/+22), CheckWaterJump (hull 0 + no gravity), and swimming up while looking down" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    eng.game.monsters = []
+
+    // 1. Exact SV_CheckWater probe offsets around demo west pool surface (z = -6.0):
+    //    feet = origin.z - 23, waist = origin.z + 4, eyes = origin.z + 22.
+    eng.game.player.origin = vec3(-192.0, -32.0, 18.0) // feet = -5.0 > -6 -> wl=0
+    check_water_state(eng.bsp, mut eng.game.player, mut eng.game.sfx)
+    assert eng.game.player.waterlevel == 0
+
+    eng.game.player.origin = vec3(-192.0, -32.0, 16.0) // feet = -7.0 < -6, waist = 20.0 > -6 -> wl=1
+    check_water_state(eng.bsp, mut eng.game.player, mut eng.game.sfx)
+    assert eng.game.player.waterlevel == 1
+
+    eng.game.player.origin = vec3(-192.0, -32.0, -9.0) // feet = -32 < -6, waist = -5.0 > -6 -> still wl=1 (wading!)
+    check_water_state(eng.bsp, mut eng.game.player, mut eng.game.sfx)
+    assert eng.game.player.waterlevel == 1
+
+    eng.game.player.origin = vec3(-192.0, -32.0, -11.0) // waist = -7.0 < -6, eyes = +11 > -6 -> wl=2
+    check_water_state(eng.bsp, mut eng.game.player, mut eng.game.sfx)
+    assert eng.game.player.waterlevel == 2
+
+    // Demo pool floor is z=-36 (30u deep), so with view_offset=4 (eyes at -8 < -6, feet at -35 > -36) -> wl=3!
+    eng.game.player.origin = vec3(-192.0, -32.0, -12.0)
+    eng.game.player.view_offset = 4.0
+    check_water_state(eng.bsp, mut eng.game.player, mut eng.game.sfx)
+    assert eng.game.player.waterlevel == 3
+    eng.game.player.view_offset = PLAYER_VIEW_OFFSET
+
+    // 2. PlayerJump in liquid (waterlevel >= 2): holding Space while looking STRAIGHT DOWN
+    //    and with jump_released == false MUST still swim UP smoothly (vel.z >= 100 in water)!
+    eng.game.player.origin = vec3(-192.0, -32.0, -11.0)
+    eng.game.player.vel = vec3_zero()
+    eng.game.player.pitch = MIN_PITCH_RAD
+    eng.game.player.jump_released = false
+    eng.set_input(BTN_FWD | BTN_JUMP, 0, 0, 0, 0, 0)
+    eng.step_ms(16)
+    assert eng.game.player.vel.z >= 99.0
+    assert eng.game.player.origin.z > -11.0
+
+    // 3. Authentic CheckWaterJump + FL_WATERJUMP: waist-deep against demo pool rim (x=-128, lip=+6u)
+    //    triggers FL_WATERJUMP (vel.z == 225, no gravity while waterlevel > 0) and climbs cleanly onto dry floor (z=24)!
+    eng.game.player.origin = vec3(-140.0, -32.0, -12.0)
+    eng.game.player.vel = vec3_zero()
+    eng.game.player.yaw = 0.0 // facing +X toward x=-128 rim
+    eng.game.player.pitch = 0.0
+    eng.game.player.waterjump_timer = 0.0
+    let saw_wj_sfx = false
+    let saw_no_grav_rise = false
+    for _ in 0..70 {
+        eng.set_input(BTN_FWD, 0, 0, 0, 0, 0)
+        eng.step_ms(16)
+        if eng.game.player.waterjump_timer > 0.0 && eng.game.player.vel.z >= 224.0 {
+            saw_no_grav_rise = true
+        }
+        while eng.sfx_pop() is .Some(ev) {
+            if ev.id == SFX_WATER_JUMP {
+                saw_wj_sfx = true
+            }
+        }
+    }
+    assert saw_wj_sfx
+    assert saw_no_grav_rise
+    assert eng.game.player.origin.x > -120.0
+    assert eng.game.player.origin.z >= 23.0
+    assert eng.game.player.waterlevel == 0
+    assert eng.game.player.on_ground
+
+    // 4. Water-exit ALSO works when holding Space+W continuously from the back of the demo pool!
+    eng.game.player.origin = vec3(-224.0, -32.0, -12.0)
+    eng.game.player.vel = vec3_zero()
+    eng.game.player.yaw = 0.0
+    eng.game.player.pitch = 0.0
+    eng.game.player.waterjump_timer = 0.0
+    for _ in 0..100 {
+        eng.set_input(BTN_FWD | BTN_JUMP, 0, 0, 0, 0, 0)
+        eng.step_ms(16)
+    }
+    assert eng.game.player.origin.x > -120.0
+    assert eng.game.player.origin.z >= 23.0
+    assert eng.game.player.waterlevel == 0
+}
+
+test "120Hz sub-tick jump release re-arming, pre-land bunnyhop, and 40u crate ledge jump" {
+    let .Ok(eng) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    eng.game.monsters = []
+    eng.game.player.origin = vec3(0.0, -192.0, 24.0)
+    eng.game.player.vel = vec3_zero()
+    eng.game.player.yaw = 0.0
+    eng.game.player.pitch = 0.0
+    eng.game.player.on_ground = true
+
+    // 1. Hold Space at 120Hz (dt=8ms) across full jump -> must jump ONCE (FL_JUMPRELEASED), no pogo!
+    let jumps: u32 = 0
+    for _ in 0..92 {
+        eng.set_input(BTN_JUMP, 0, 0, 0, 0, 0)
+        eng.step_ms(8)
+        while eng.sfx_pop() is .Some(ev) {
+            if ev.id == SFX_JUMP {
+                jumps += 1
+            }
+        }
+    }
+    assert jumps == 1
+    assert eng.game.player.on_ground
+
+    // 2. Release Space for ONE 8ms frame (0 sim ticks!) then immediately re-press on next 8ms frame (1 sim tick)
+    //    -> Engine.pending_jump_release MUST re-arm jump so the tap is NEVER swallowed!
+    eng.set_input(0, 0, 0, 0, 0, 0)
+    eng.step_ms(8) // 0 sim ticks
+    eng.set_input(BTN_JUMP, 0, 0, 0, 0, 0)
+    eng.step_ms(8) // 1 sim tick -> must jump!
+    while eng.sfx_pop() is .Some(ev) {
+        if ev.id == SFX_JUMP {
+            jumps += 1
+        }
+    }
+    assert jumps == 2
+    assert !eng.game.player.on_ground
+
+    // 3. Releasing Space in mid-air and holding before landing triggers immediate jump on landing!
+    eng.set_input(0, 0, 0, 0, 0, 0)
+    eng.step_ms(16)
+    let landed_rejumped = false
+    for _ in 0..60 {
+        eng.set_input(BTN_JUMP, 0, 0, 0, 0, 0)
+        eng.step_ms(16)
+        while eng.sfx_pop() is .Some(ev) {
+            if ev.id == SFX_JUMP {
+                landed_rejumped = true
+            }
+        }
+    }
+    assert landed_rejumped
+
+    // 4. Standard 270 u/s jump clears a 40u solid BSP submodel ledge cleanly (max jump height ~45.56u)!
+    //    Position demo's real BSP plat (model_idx=2, bounds [-48..48, 304..384, 0..16]) as a fixed 40u ledge (top z=40).
+    let .Ok(eng2) = try Engine.from_demo() else {
+        assert false
+        return
+    }
+    eng2.game.monsters = []
+    let plat_found = false
+    for b in mut eng2.game.brushes {
+        if b.kind == BRUSH_PLAT && b.model_idx > 0 {
+            b.kind = BRUSH_WALL
+            b.origin = vec3(0.0, 0.0, 24.0) // top surface at z = 16 + 24 = 40.0!
+            b.solid = true
+            plat_found = true
+        }
+    }
+    assert plat_found
+    eng2.game.player.origin = vec3(0.0, 280.0, 24.0) // standing 24u south of ledge edge (y=304)
+    eng2.game.player.vel = vec3_zero()
+    eng2.game.player.yaw = PI * 0.5 // facing +Y toward y=304 ledge
+    eng2.game.player.pitch = 0.0
+    eng2.game.player.on_ground = true
+    eng2.set_input(BTN_FWD | BTN_JUMP, 0, 0, 0, 0, 0)
+    eng2.step_ms(16)
+    for _ in 0..45 {
+        eng2.set_input(BTN_FWD, 0, 0, 0, 0, 0)
+        eng2.step_ms(16)
+    }
+    assert eng2.game.player.origin.y >= 304.0
+    assert eng2.game.player.origin.z >= 63.0
+    assert eng2.game.player.on_ground
+}

@@ -2751,8 +2751,9 @@ priv fn slide_move_ent(
     (pos, vel, hit_wall)
 }
 
-/// Quake `PM_StepSlideMove` (ground-only!): tries regular slide AND a step-up (up to 18 units) for stairs.
-priv fn step_slide_move_ent(
+/// Quake `SV_WalkMove` / `PM_StepSlideMove`: tries regular slide AND a step-up (up to 18 units) for stairs/rims.
+/// When `require_floor` is true (in-water / waterjump step-up), only accepts a step onto a solid walkable floor.
+priv fn step_slide_move_ent_opts(
     bsp: BspMap,
     brushes: Vec<BrushEntity>,
     monsters: Vec<Monster>,
@@ -2760,7 +2761,8 @@ priv fn step_slide_move_ent(
     player: Player,
     start_pos: Vec3,
     start_vel: Vec3,
-    dt: f64
+    dt: f64,
+    require_floor: bool
 ) -> (Vec3, Vec3, f64) {
     let p_mins = vec3(-PLAYER_HALF_XY, -PLAYER_HALF_XY, PLAYER_MIN_Z)
     let p_maxs = vec3(PLAYER_HALF_XY, PLAYER_HALF_XY, PLAYER_MAX_Z)
@@ -2787,10 +2789,15 @@ priv fn step_slide_move_ent(
         return (down_pos, down_vel, 0.0)
     }
 
-    // Slide horizontally from raised origin
+    // Slide horizontally from raised origin (zero Z in water/airborne step trial so down-trace reaches start_pos.z)
+    let trial_vel = if require_floor {
+        vec3(start_vel.x, start_vel.y, 0.0)
+    } else {
+        start_vel
+    }
     let (step_pos_hi, step_vel, _) = slide_move_ent(
         bsp, brushes, monsters, barrels, player, 1, p_mins, p_maxs, -1, false,
-        up_start, start_vel, dt
+        up_start, trial_vel, dt
     )
 
     // Trace back down to land on the step
@@ -2808,11 +2815,30 @@ priv fn step_slide_move_ent(
     let down_dist_sq = (down_pos.x - start_pos.x) * (down_pos.x - start_pos.x) + (down_pos.y - start_pos.y) * (down_pos.y - start_pos.y)
     let step_dist_sq = (step_pos.x - start_pos.x) * (step_pos.x - start_pos.x) + (step_pos.y - start_pos.y) * (step_pos.y - start_pos.y)
 
-    if step_dist_sq > down_dist_sq + 0.01 && (land_tr.fraction >= 1.0 || land_tr.plane.normal.z >= 0.7) {
+    let floor_ok = if require_floor {
+        land_tr.fraction < 1.0 && !land_tr.startsolid && land_tr.plane.normal.z >= 0.7
+    } else {
+        land_tr.fraction >= 1.0 || land_tr.plane.normal.z >= 0.7
+    }
+    if step_dist_sq > down_dist_sq + 0.01 && floor_ok {
         let step_dz = step_pos.z - start_pos.z
         return (step_pos, vec3(step_vel.x, step_vel.y, down_vel.z), max_f64(step_dz, 0.0))
     }
     (down_pos, down_vel, 0.0)
+}
+
+/// Quake `PM_StepSlideMove` (ground): tries regular slide AND a step-up (up to 18 units) for stairs.
+priv fn step_slide_move_ent(
+    bsp: BspMap,
+    brushes: Vec<BrushEntity>,
+    monsters: Vec<Monster>,
+    barrels: Vec<ExploBox>,
+    player: Player,
+    start_pos: Vec3,
+    start_vel: Vec3,
+    dt: f64
+) -> (Vec3, Vec3, f64) {
+    step_slide_move_ent_opts(bsp, brushes, monsters, barrels, player, start_pos, start_vel, dt, false)
 }
 
 /// Quake `PM_FlyMove` sliding collision across up to 4 clip planes (world + brushes).
@@ -2880,22 +2906,28 @@ priv fn is_liquid(c: i32) -> bool {
     c == CONTENTS_WATER || c == CONTENTS_SLIME || c == CONTENTS_LAVA
 }
 
+/// Authentic Quake `SV_CheckWater` (`sv_phys.c`):
+/// level 1 = feet (`origin.z + mins.z + 1` = `-23`),
+/// level 2 = waist (`origin.z + (mins.z + maxs.z) * 0.5` = `+4`),
+/// level 3 = eyes (`origin.z + view_offset` = `+22`).
 priv fn check_water_state(bsp: BspMap, mut player: Player, mut sfx: SfxRing) -> () {
     let old_wl = player.waterlevel
-    let c_feet = bsp.point_contents(vec3(player.origin.x, player.origin.y, player.origin.z - 22.0))
-    let c_waist = bsp.point_contents(player.origin)
+    let c_feet = bsp.point_contents(vec3(player.origin.x, player.origin.y, player.origin.z + PLAYER_MIN_Z + 1.0))
+    let c_waist = bsp.point_contents(vec3(player.origin.x, player.origin.y, player.origin.z + (PLAYER_MIN_Z + PLAYER_MAX_Z) * 0.5))
     let c_eyes = bsp.point_contents(vec3(player.origin.x, player.origin.y, player.origin.z + player.view_offset))
 
     player.eye_contents = c_eyes
-    if is_liquid(c_eyes) {
-        player.waterlevel = 3
-        player.watertype = c_eyes
-    } else if is_liquid(c_waist) {
-        player.waterlevel = 2
-        player.watertype = c_waist
-    } else if is_liquid(c_feet) {
+    if is_liquid(c_feet) {
         player.waterlevel = 1
         player.watertype = c_feet
+        if is_liquid(c_waist) {
+            player.waterlevel = 2
+            player.watertype = c_waist
+            if is_liquid(c_eyes) {
+                player.waterlevel = 3
+                player.watertype = c_eyes
+            }
+        }
     } else {
         player.waterlevel = 0
         player.watertype = CONTENTS_EMPTY
@@ -3114,6 +3146,49 @@ priv fn snapshot_prev_render_state(mut game: GameState) -> () {
     }
 }
 
+/// Authentic QuakeC `CheckWaterJump` (`qc/client.qc:865`):
+/// Traces hull 0 (point trace, NOT hull 1!) 24u along `dir` at waist (`+8u`, fallback `+0u` for flush rims)
+/// and eye-clearance (`+24u` = `PLAYER_MAX_Z - 8`) against world + solid brush submodels.
+/// Returns `.Some(movedir)` (`-wall_normal_xy * 50`, fallback `dir * 50`) when a climbable lip is detected.
+priv fn check_water_jump_dir(bsp: BspMap, brushes: Vec<BrushEntity>, origin: Vec3, dir: Vec3) -> Option<Vec3> {
+    let start_lo = vec3(origin.x, origin.y, origin.z + 8.0)
+    let end_lo = start_lo.add_scaled(dir, 24.0)
+    let (low_tr, _) = trace_world_and_brushes(bsp, brushes, 0, start_lo, end_lo)
+    let hit_lo = low_tr.fraction < 1.0 && (low_tr.startsolid || low_tr.plane.normal.z < 0.7)
+    let best_tr = low_tr
+    if !hit_lo {
+        let start_mid = origin
+        let end_mid = start_mid.add_scaled(dir, 24.0)
+        let (mid_tr, _) = trace_world_and_brushes(bsp, brushes, 0, start_mid, end_mid)
+        if mid_tr.fraction < 1.0 && (mid_tr.startsolid || mid_tr.plane.normal.z < 0.7) {
+            hit_lo = true
+            best_tr = mid_tr
+        }
+    }
+    if !hit_lo {
+        return .None
+    }
+
+    let start_hi = vec3(origin.x, origin.y, origin.z + PLAYER_MAX_Z - 8.0)
+    let end_hi = start_hi.add_scaled(dir, 24.0)
+    let (hi_tr, _) = trace_world_and_brushes(bsp, brushes, 0, start_hi, end_hi)
+    if hi_tr.allsolid || hi_tr.startsolid || hi_tr.fraction < 1.0 {
+        return .None
+    }
+
+    let movedir = if !best_tr.startsolid && !best_tr.allsolid {
+        let wn = vec3(best_tr.plane.normal.x, best_tr.plane.normal.y, 0.0)
+        if wn.len_sq() > 0.01 {
+            wn.normalize().scale(-50.0)
+        } else {
+            dir.scale(50.0)
+        }
+    } else {
+        dir.scale(50.0)
+    }
+    .Some(movedir)
+}
+
 priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, dt: f64) -> () {
     // Decay visual timers
     if game.player.pain_flash > 0.0 {
@@ -3203,10 +3278,10 @@ priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, 
     let p_mins = vec3(-PLAYER_HALF_XY, -PLAYER_HALF_XY, PLAYER_MIN_Z)
     let p_maxs = vec3(PLAYER_HALF_XY, PLAYER_HALF_XY, PLAYER_MAX_Z)
 
-    // Authentic Quake FL_WATERJUMP (`Quake/sv_user.c:285-296`)
+    // Authentic Quake FL_WATERJUMP (`Quake/sv_user.c:SV_WaterJump` + `Quake/sv_phys.c:SV_Physics_Client`)
     if game.player.waterjump_timer > 0.0 {
         game.player.waterjump_timer = max_f64(game.player.waterjump_timer - dt, 0.0)
-        if game.player.waterlevel == 0 || game.player.waterjump_timer <= 0.0 {
+        if game.player.waterlevel == 0 || game.player.waterjump_timer <= 0.0 || game.player.vel.z <= 0.0 {
             game.player.waterjump_timer = 0.0
         } else {
             game.player.vel = vec3(game.player.waterjump_dir.x, game.player.waterjump_dir.y, game.player.vel.z)
@@ -3214,21 +3289,22 @@ priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, 
     }
 
     if game.player.waterjump_timer > 0.0 {
-        game.player.vel = vec3(game.player.vel.x, game.player.vel.y, game.player.vel.z - SV_GRAVITY * dt * 0.5)
+        // Authentic Quake `sv_phys.c:SV_Physics_Client` + `SV_WalkMove`:
+        // NO gravity while FL_WATERJUMP is active, and `SV_WalkMove` skips stair-step during FL_WATERJUMP.
         let (npos, nvel, _) = slide_move_ent(
             bsp, game.brushes, game.monsters, game.barrels, game.player,
             1, p_mins, p_maxs, -1, false,
             game.player.origin, game.player.vel, dt
         )
         game.player.origin = npos
-        game.player.vel = vec3(nvel.x, nvel.y, nvel.z - SV_GRAVITY * dt * 0.5)
-        check_ground(bsp, game.brushes, mut game)
+        game.player.vel = nvel
+        game.player.on_ground = false
+        game.player.ground_brush_idx = -1
+        game.player.jump_flag = 0.0
     } else if game.player.waterlevel >= 2 {
         // Authentic Quake `SV_WaterMove` (`sv_user.c:236-282`): friction = SV_FRICTION (4.0), accel = SV_ACCELERATE (10.0)
         let wishvel = basis.forward.scale(fmove * SV_MAXSPEED).add_scaled(basis.right, smove * SV_MAXSPEED)
-        if (inp.buttons & BTN_JUMP) != 0 {
-            wishvel = vec3(wishvel.x, wishvel.y, wishvel.z + 200.0)
-        } else if abs_f64(fmove) < 0.01 && abs_f64(smove) < 0.01 {
+        if abs_f64(fmove) < 0.01 && abs_f64(smove) < 0.01 && (inp.buttons & BTN_JUMP) == 0 {
             wishvel = vec3(wishvel.x, wishvel.y, wishvel.z - 60.0)
         }
         let wishspeed = min_f64(wishvel.len(), SV_MAXSPEED) * 0.7
@@ -3252,29 +3328,60 @@ priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, 
             }
         }
 
-        // Authentic `CheckWaterJump` (`qc/client.qc:865`): waist-deep at a ledge -> launch out with FL_WATERJUMP!
-        if game.player.waterlevel == 2 && (fmove > 0.1 || (inp.buttons & BTN_JUMP) != 0) {
-            let start_lo = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z + 8.0)
-            let end_lo = start_lo.add_scaled(flat_fwd, 24.0)
-            let (low_tr, _) = trace_world_and_brushes(bsp, game.brushes, 1, start_lo, end_lo)
-            let start_hi = vec3(game.player.origin.x, game.player.origin.y, game.player.origin.z + 24.0)
-            let end_hi = start_hi.add_scaled(flat_fwd, 24.0)
-            let (hi_tr, _) = trace_world_and_brushes(bsp, game.brushes, 1, start_hi, end_hi)
-            if low_tr.fraction < 1.0 && !hi_tr.allsolid && !hi_tr.startsolid && hi_tr.fraction >= 1.0 {
+        // Authentic Quake `qc/client.qc:PlayerJump` in liquid (waterlevel >= 2):
+        // Holding Space ALWAYS swims upward (100 water / 80 slime / 50 lava), never blocked by FL_JUMPRELEASED or look pitch!
+        if (inp.buttons & BTN_JUMP) != 0 {
+            let swim_up = if game.player.watertype == CONTENTS_WATER {
+                100.0
+            } else if game.player.watertype == CONTENTS_SLIME {
+                80.0
+            } else {
+                50.0
+            }
+            game.player.vel = vec3(game.player.vel.x, game.player.vel.y, max_f64(game.player.vel.z, swim_up))
+        }
+
+        // Authentic `CheckWaterJump` (`qc/client.qc:865`): waist-deep at a climbable ledge -> launch out with FL_WATERJUMP!
+        if game.player.waterlevel == 2 && fmove >= -0.1 {
+            let wj_dir = check_water_jump_dir(bsp, game.brushes, game.player.origin, flat_fwd)
+            if wj_dir.is_none() && (abs_f64(fmove) > 0.1 || abs_f64(smove) > 0.1) {
+                let move_xy = flat_fwd.scale(fmove).add_scaled(flat_right, smove)
+                let move_len = move_xy.len_xy()
+                if move_len > 0.1 {
+                    let move_dir = vec3(move_xy.x / move_len, move_xy.y / move_len, 0.0)
+                    wj_dir = check_water_jump_dir(bsp, game.brushes, game.player.origin, move_dir)
+                }
+            }
+            if wj_dir is .Some(movedir) {
                 game.player.waterjump_timer = 2.0
-                game.player.waterjump_dir = flat_fwd.scale(50.0)
-                game.player.vel = vec3(flat_fwd.x * 50.0, flat_fwd.y * 50.0, 225.0)
+                game.player.waterjump_dir = movedir
+                game.player.vel = vec3(movedir.x, movedir.y, 225.0)
+                game.player.jump_released = false
                 game.sfx.push(SFX_WATER_JUMP, 200, 0)
             }
         }
 
-        let (npos, nvel, _) = slide_move_ent(
-            bsp, game.brushes, game.monsters, game.barrels, game.player,
-            1, p_mins, p_maxs, -1, false,
-            game.player.origin, game.player.vel, dt
-        )
-        game.player.origin = npos
-        game.player.vel = nvel
+        // Authentic Quake `sv_phys.c:SV_WalkMove`: 18u stair-step IS permitted while `waterlevel > 0`
+        // unless FL_WATERJUMP just triggered on this tick.
+        if game.player.waterjump_timer > 0.0 {
+            let (npos, nvel, _) = slide_move_ent(
+                bsp, game.brushes, game.monsters, game.barrels, game.player,
+                1, p_mins, p_maxs, -1, false,
+                game.player.origin, game.player.vel, dt
+            )
+            game.player.origin = npos
+            game.player.vel = nvel
+        } else {
+            let (npos, nvel, step_dz) = step_slide_move_ent_opts(
+                bsp, game.brushes, game.monsters, game.barrels, game.player,
+                game.player.origin, game.player.vel, dt, true
+            )
+            game.player.origin = npos
+            game.player.vel = nvel
+            if step_dz > 0.5 {
+                game.player.step_smooth = min_f64(game.player.step_smooth + step_dz, STEP_SIZE)
+            }
+        }
         game.player.on_ground = false
         game.player.ground_brush_idx = -1
         game.player.jump_flag = 0.0
@@ -3292,7 +3399,8 @@ priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, 
         let jumped_this_tick = false
         if game.player.on_ground && (inp.buttons & BTN_JUMP) != 0 && game.player.jump_released {
             game.player.jump_released = false
-            game.player.vel = vec3(game.player.vel.x, game.player.vel.y, JUMP_VELOCITY)
+            let jump_z = max_f64(game.player.vel.z, 0.0) + JUMP_VELOCITY
+            game.player.vel = vec3(game.player.vel.x, game.player.vel.y, jump_z)
             game.player.on_ground = false
             game.player.ground_brush_idx = -1
             jumped_this_tick = true
@@ -3339,12 +3447,26 @@ priv fn step_player_physics(bsp: BspMap, mut game: GameState, inp: PlayerInput, 
             }
             // Half-step gravity (Quake SV_AddGravity symmetry)
             game.player.vel = vec3(game.player.vel.x, game.player.vel.y, game.player.vel.z - SV_GRAVITY * dt * 0.5)
-            // Authentic Quake `SV_WalkMove`: NEVER stair-step while airborne! Use `slide_move_ent` only.
-            let (npos, nvel, _) = slide_move_ent(
-                bsp, game.brushes, game.monsters, game.barrels, game.player,
-                1, p_mins, p_maxs, -1, false,
-                game.player.origin, game.player.vel, dt
-            )
+            // Authentic Quake `sv_phys.c:SV_WalkMove`:
+            // `if (!oldonground && ent->v.waterlevel == 0) return;`
+            // No stair-stepping while airborne on dry land; allow 18u step-up when feet are still in liquid (`waterlevel > 0`).
+            let (npos, nvel) = if game.player.waterlevel > 0 {
+                let (sp, sv, sdz) = step_slide_move_ent_opts(
+                    bsp, game.brushes, game.monsters, game.barrels, game.player,
+                    game.player.origin, game.player.vel, dt, true
+                )
+                if sdz > 0.5 {
+                    game.player.step_smooth = min_f64(game.player.step_smooth + sdz, STEP_SIZE)
+                }
+                (sp, sv)
+            } else {
+                let (sp, sv, _) = slide_move_ent(
+                    bsp, game.brushes, game.monsters, game.barrels, game.player,
+                    1, p_mins, p_maxs, -1, false,
+                    game.player.origin, game.player.vel, dt
+                )
+                (sp, sv)
+            }
             game.player.origin = npos
             game.player.vel = vec3(nvel.x, nvel.y, nvel.z - SV_GRAVITY * dt * 0.5)
             if game.player.vel.z < game.player.jump_flag {

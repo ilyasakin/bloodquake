@@ -82,6 +82,7 @@ pub struct Engine {
     pub fb: Framebuffer
     pub input: PlayerInput
     pub pending_buttons: u32
+    pub pending_jump_release: bool
     pub pending_yaw_mrad: i32
     pub pending_pitch_mrad: i32
     pub pending_weapon_slot: u8
@@ -293,6 +294,7 @@ pub fn Engine.from_pak_bytes(bytes: Vec<u8>) -> Engine fails { PakError } {
         fb
         input: PlayerInput.zero()
         pending_buttons: 0
+        pending_jump_release: false
         pending_yaw_mrad: 0
         pending_pitch_mrad: 0
         pending_weapon_slot: 0
@@ -315,6 +317,7 @@ pub fn Engine.load_pak_bytes(mut eng: Engine, bytes: Vec<u8>) -> () fails { PakE
     eng.fb = fresh.fb
     eng.input = PlayerInput.zero()
     eng.pending_buttons = 0
+    eng.pending_jump_release = false
     eng.pending_yaw_mrad = 0
     eng.pending_pitch_mrad = 0
     eng.pending_weapon_slot = 0
@@ -336,6 +339,7 @@ pub fn Engine.load_map(mut eng: Engine, name: str) -> () fails { PakError } {
     eng.game = game
     eng.input = PlayerInput.zero()
     eng.pending_buttons = 0
+    eng.pending_jump_release = false
     eng.pending_yaw_mrad = 0
     eng.pending_pitch_mrad = 0
     eng.pending_weapon_slot = 0
@@ -361,6 +365,9 @@ pub fn Engine.set_input(
 ) -> () {
     eng.input.buttons = buttons
     eng.pending_buttons = eng.pending_buttons | (buttons & (BTN_JUMP | BTN_FIRE | BTN_USE))
+    if (buttons & BTN_JUMP) == 0 {
+        eng.pending_jump_release = true
+    }
     eng.input.move_fwd = move_fwd
     eng.input.move_side = move_side
     eng.pending_yaw_mrad += yaw_delta_mrad
@@ -442,6 +449,10 @@ pub fn Engine.step_ms(mut eng: Engine, dt_ms: u32) -> () {
 
     while eng.accum_ms >= FIXED_DT_MS {
         eng.accum_ms -= FIXED_DT_MS
+        if eng.pending_jump_release && (eng.input.buttons & BTN_JUMP) != 0 {
+            eng.game.player.jump_released = true
+            eng.pending_jump_release = false
+        }
         let tick_inp = PlayerInput {
             buttons: eng.input.buttons | eng.pending_buttons
             move_fwd: eng.input.move_fwd
@@ -454,12 +465,17 @@ pub fn Engine.step_ms(mut eng: Engine, dt_ms: u32) -> () {
         eng.pending_weapon_slot = 0
 
         step_game_tick(eng.bsp, mut eng.game, tick_inp)
+        if (eng.input.buttons & BTN_JUMP) == 0 {
+            eng.game.player.jump_released = true
+            eng.pending_jump_release = false
+        }
 
         if !eng.game.next_map.is_empty() {
             let target = eng.game.next_map.clone()
             eng.game.next_map = ""
             eng.accum_ms = 0
             eng.pending_buttons = 0
+            eng.pending_jump_release = false
             transition_to_next_map(mut eng, target)
             break
         }
@@ -467,6 +483,7 @@ pub fn Engine.step_ms(mut eng: Engine, dt_ms: u32) -> () {
             eng.game.respawn_requested = false
             eng.accum_ms = 0
             eng.pending_buttons = 0
+            eng.pending_jump_release = false
             let fresh_game = GameState.from_bsp_opts(eng.bsp, eng.game.skill, eng.game.is_registered, eng.game.completed_episodes)
             eng.game = fresh_game
             break

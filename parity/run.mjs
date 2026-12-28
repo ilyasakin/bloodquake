@@ -1675,59 +1675,61 @@ async function main() {
     });
 
     // P1-05: e1m3 underwater looking up through double-sided water surface + leaf ambient0
+    const PLAYTHROUGH_E1M3_UNDERWATER_WELL = [
+      seg(30, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+      seg(25, 0, 0, 0, 0, 0, 0),
+      seg(1, 0, 0, 0, 1571, 0, 0),
+      seg(90, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+      seg(20, 0, 0, 0, 0, 0, 0),
+      seg(1, 0, 0, 0, 1571, 0, 0),
+      seg(50, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+      seg(2, BTN_FIRE, 0, 0, 0, 0, 2),
+      seg(34, 0, 0, 0, 0, 0, 0),
+      seg(2, BTN_FIRE, 0, 0, 0, 0, 2),
+      seg(34, 0, 0, 0, 0, 0, 0),
+      seg(2, BTN_FIRE, 0, 0, 0, 0, 2),
+      seg(34, 0, 0, 0, 0, 0, 0),
+      seg(2, BTN_FIRE, 0, 0, 0, 0, 2),
+      seg(34, 0, 0, 0, 0, 0, 0),
+      seg(25, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+      seg(20, 0, 0, 0, 0, 0, 0),
+      seg(1, 0, 0, 0, 1571, 0, 0),
+      seg(125, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+      seg(20, 0, 0, 0, 0, 0, 2),
+      seg(2, BTN_FIRE, 0, 0, 0, 0, 2), // shoot button *87 -> lower t12 stairs
+      seg(65, 0, 0, 0, 0, 0, 0),
+      seg(60, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+      seg(15, 0, 0, 0, 0, 0, 0),
+      seg(1, 0, 0, 0, -1571, 0, 0),
+      seg(80, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+      seg(1, 0, 0, 0, 1571, 0, 0),
+      seg(80, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+      seg(15, 0, 0, 0, 0, 0, 0),
+      seg(1, 0, 0, 0, -1571, 0, 0),
+      seg(120, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+      seg(15, 0, 0, 0, 0, 0, 0),
+      seg(1, 0, 0, 0, -1571, 0, 0),
+      seg(100, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+      seg(1, 0, 0, 0, -1571, 0, 0),
+      seg(120, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+      seg(40, 0, 0, 0, 0, 0, 0),
+      seg(1, 0, 0, 0, 3142, 0, 0),
+      seg(65, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+      seg(15, 0, 0, 0, 0, 0, 0),
+      seg(1, 0, 0, 0, 1571, 0, 0),
+      seg(80, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+      seg(1, 0, 0, 0, 1571, 0, 0),
+      seg(20, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // step right over e1m3 underwater well (y~-550)
+      seg(90, 0, 0, 0, 0, 0, 0), // sink deep underwater (z~-428)
+      seg(1, 0, 0, 0, 0, -850, 0), // look UP (+850 mrad) at double-sided water surface!
+      seg(5, 0, 0, 0, 0, 0, 0),
+    ];
+
     runPlaythroughCheck('qs-p1: e1m3 underwater double-sided liquid looking up', {
       pakPath,
       pakBytes,
       mapName: 'e1m3',
-      segments: [
-        seg(30, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
-        seg(25, 0, 0, 0, 0, 0, 0),
-        seg(1, 0, 0, 0, 1571, 0, 0),
-        seg(90, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
-        seg(20, 0, 0, 0, 0, 0, 0),
-        seg(1, 0, 0, 0, 1571, 0, 0),
-        seg(50, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
-        seg(2, BTN_FIRE, 0, 0, 0, 0, 2),
-        seg(34, 0, 0, 0, 0, 0, 0),
-        seg(2, BTN_FIRE, 0, 0, 0, 0, 2),
-        seg(34, 0, 0, 0, 0, 0, 0),
-        seg(2, BTN_FIRE, 0, 0, 0, 0, 2),
-        seg(34, 0, 0, 0, 0, 0, 0),
-        seg(2, BTN_FIRE, 0, 0, 0, 0, 2),
-        seg(34, 0, 0, 0, 0, 0, 0),
-        seg(25, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
-        seg(20, 0, 0, 0, 0, 0, 0),
-        seg(1, 0, 0, 0, 1571, 0, 0),
-        seg(125, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
-        seg(20, 0, 0, 0, 0, 0, 2),
-        seg(2, BTN_FIRE, 0, 0, 0, 0, 2), // shoot button *87 -> lower t12 stairs
-        seg(65, 0, 0, 0, 0, 0, 0),
-        seg(60, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
-        seg(15, 0, 0, 0, 0, 0, 0),
-        seg(1, 0, 0, 0, -1571, 0, 0),
-        seg(80, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
-        seg(1, 0, 0, 0, 1571, 0, 0),
-        seg(80, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
-        seg(15, 0, 0, 0, 0, 0, 0),
-        seg(1, 0, 0, 0, -1571, 0, 0),
-        seg(120, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
-        seg(15, 0, 0, 0, 0, 0, 0),
-        seg(1, 0, 0, 0, -1571, 0, 0),
-        seg(100, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
-        seg(1, 0, 0, 0, -1571, 0, 0),
-        seg(120, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
-        seg(40, 0, 0, 0, 0, 0, 0),
-        seg(1, 0, 0, 0, 3142, 0, 0),
-        seg(65, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
-        seg(15, 0, 0, 0, 0, 0, 0),
-        seg(1, 0, 0, 0, 1571, 0, 0),
-        seg(80, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
-        seg(1, 0, 0, 0, 1571, 0, 0),
-        seg(60, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // dive into e1m3 underwater well
-        seg(40, 0, 0, 0, 0, 0, 0),
-        seg(1, 0, 0, 0, 0, -850, 0), // look UP (+850 mrad) at double-sided water surface!
-        seg(5, 0, 0, 0, 0, 0, 0),
-      ],
+      segments: PLAYTHROUGH_E1M3_UNDERWATER_WELL,
       pngName: 'e1m3_underwater_lookup.png',
       verify: (st, wRes) => {
         if (!st.underwater) {
@@ -1735,6 +1737,93 @@ async function main() {
         }
         if (wRes.hud.ambient0 < 100) {
           throw new Error(`expected strong water leaf ambient0 >= 100, got ${wRes.hud.ambient0}`);
+        }
+      },
+    });
+
+    // Water-exit & jumping parity verification across real Shareware pools (start, e1m2, e1m3) + demo pool
+    runPlaythroughCheck('water-exit: demo west pool CheckWaterJump -> dry floor', {
+      pakPath: null,
+      pakBytes: null,
+      mapName: 'demo',
+      segments: [
+        seg(35, BTN_FWD, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 1571, 0, 0),
+        seg(45, BTN_FWD, 0, 0, 0, 0, 0), // drop into demo west water pool (z=-11)
+        seg(20, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 3142, 0, 0), // turn +X toward x=-128 rim (lip=6u)
+        seg(55, BTN_FWD, 0, 0, 0, 0, 0), // authentic FL_WATERJUMP out onto Room 1 floor
+        seg(20, 0, 0, 0, 0, 0, 0),
+      ],
+      verify: (st, wRes) => {
+        if (st.player_x <= -128 || st.player_z < 23 || st.underwater) {
+          throw new Error(`failed to exit demo water pool: pos=(${st.player_x},${st.player_y},${st.player_z}) uw=${st.underwater}`);
+        }
+        if (!wRes.sfxIds.includes(SFX_ID.WATER_JUMP)) {
+          throw new Error(`expected SFX_WATER_JUMP (${SFX_ID.WATER_JUMP}), got [${wRes.sfxIds.join(',')}]`);
+        }
+      },
+    });
+
+    runPlaythroughCheck('water-exit: start Episode 4 deep pool (looking DOWN + Space+W)', {
+      pakPath,
+      pakBytes,
+      mapName: 'start',
+      segments: [
+        ...PLAYTHROUGH_START_TO_HUB,
+        seg(1, 0, 0, 0, -1571, 0, 0), // face +X into Episode 4 deep pool (wz=96, floor=0, lip=8u at x=1280)
+        seg(180, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(50, 0, 0, 0, 0, 0, 0), // submerged at z~27 (underwater=true)
+        seg(1, 0, 0, 0, 3142, 700, 0), // turn -X AND look DOWN 40 deg!
+        seg(140, BTN_FWD | BTN_JUMP, 0, 0, 0, 0, 0), // Space swims up even looking down -> FL_WATERJUMP onto z=104 (origin.z=128)!
+        seg(25, 0, 0, 0, 0, 0, 0),
+      ],
+      verify: (st, wRes) => {
+        if (st.underwater || st.player_x > 1260 || st.player_z < 115) {
+          throw new Error(`failed to exit start pool: pos=(${st.player_x},${st.player_y},${st.player_z}) uw=${st.underwater}`);
+        }
+        if (!wRes.sfxIds.includes(SFX_ID.WATER_JUMP)) {
+          throw new Error(`expected SFX_WATER_JUMP (${SFX_ID.WATER_JUMP}), got [${wRes.sfxIds.join(',')}]`);
+        }
+      },
+    });
+
+    runPlaythroughCheck('water-exit: e1m2 castle moat deep dive -> surface & exit', {
+      pakPath,
+      pakBytes,
+      mapName: 'e1m2',
+      segments: [
+        seg(105, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0),
+        seg(15, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 1571, 0, 0),
+        seg(35, BTN_FWD | BTN_RUN, 0, 0, 0, 0, 0), // drop into deep moat (z~93, uw=true)
+        seg(55, 0, 0, 0, 0, 0, 0),
+        seg(1, 0, 0, 0, 3142, 0, 0), // face -X toward exit ledge
+        seg(35, BTN_JUMP, 0, 0, 0, 0, 0), // swim up to surface
+        seg(60, BTN_FWD, 0, 0, 0, 0, 0), // climb out onto dry ledge (z>=175)
+        seg(25, 0, 0, 0, 0, 0, 0),
+      ],
+      verify: (st) => {
+        if (st.underwater || st.player_z < 175) {
+          throw new Error(`failed to exit e1m2 moat: pos=(${st.player_x},${st.player_y},${st.player_z}) uw=${st.underwater}`);
+        }
+      },
+    });
+
+    runPlaythroughCheck('water-exit: e1m3 underwater well -> swim back up & exit', {
+      pakPath,
+      pakBytes,
+      mapName: 'e1m3',
+      segments: [
+        ...PLAYTHROUGH_E1M3_UNDERWATER_WELL,
+        seg(1, 0, 0, 0, 0, 850, 0), // level pitch
+        seg(65, BTN_JUMP, 0, 0, 0, 0, 0), // swim back up out of deep well
+        seg(55, BTN_FWD, 0, 0, 0, 0, 0), // exit onto surrounding floor
+        seg(15, 0, 0, 0, 0, 0, 0),
+      ],
+      verify: (st) => {
+        if (st.underwater || st.player_z < -375) {
+          throw new Error(`failed to exit e1m3 well: pos=(${st.player_x},${st.player_y},${st.player_z}) uw=${st.underwater}`);
         }
       },
     });
