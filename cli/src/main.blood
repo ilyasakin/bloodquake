@@ -304,7 +304,7 @@ priv fn parse_terminal_bytes(bytes: [u8], mut st: PlayInputState) -> () {
     }
 }
 
-priv fn query_term_size() -> (u64, u64) needs { std.sys.Tty } {
+priv fn query_term_size() -> (u64, u64) needs { std.sys.Tty, std.os.Libc } {
     let fd = std.os.from_raw(1)
     let ws: (u64, u64) = try {
         let s = std.sys.Tty.winsize(fd)?
@@ -340,7 +340,7 @@ priv fn cycle_engine_map(mut eng: bloodquake.Engine) -> () {
 priv fn run_play_mode(
     pak_path: Option<str>,
     map_name: Option<str>,
-) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Clock, std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Clock, std.sys.Poll, std.sys.Signals, std.os.Libc } fails { std.sys.IoError } {
     let eng = try {
         load_engine(pak_path, map_name)?
     } catch {
@@ -725,7 +725,7 @@ priv fn parse_pak_and_map_flags(args: Vec<str>, start_idx: u64) -> (Option<str>,
 }
 
 pub fn main() -> u8 fails { std.sys.IoError } {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let args = std.os.args()
         if args.len() >= 1 && args[0] == "--play" {
             let (pak_path, map_name) = parse_pak_and_map_flags(args, 1)

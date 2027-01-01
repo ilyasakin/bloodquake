@@ -43,7 +43,7 @@ A real, playable **Quake 1 (`.pak` / BSP29 / `.mdl`) true-3D software engine** w
 
 ### 1. Check, Test, Lint & Build (Release)
 
-Requires Blood `0.0.25` (`$HOME/.blood/bin/blood`), `wasm-ld` (LLVM `lld` or `rust-lld`), and Node.js:
+Requires Blood `0.0.30` (`$HOME/.blood/bin/blood`), `wasm-ld` (LLVM `lld` or `rust-lld`), and Node.js:
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"

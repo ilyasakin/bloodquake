@@ -3,6 +3,7 @@ Package {
     version: "0.1.0"
     entry: "bloodquake.cli.main"
     caps: [.Stdio, .Env, .Fs, .Tty, .Clock, .Process]
+    ffi: Ffi {}
     deps: [
         Dep { name: "bloodquake", caps: [] }
     ]
